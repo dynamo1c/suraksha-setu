@@ -9,7 +9,7 @@ from collections import defaultdict
 from datetime import datetime
 from typing import Optional
 
-from sqlalchemy import func, select
+from sqlalchemy import func, select, text
 from sqlalchemy.orm import Session
 
 from .. import models as m
@@ -89,7 +89,13 @@ def unit_key(c: m.Citizen) -> str:
     return f"g:{c.group_id}" if c.group_id else f"c:{c.id}"
 
 
+ALLOCATION_LOCK = 724_001   # any constant; shared by every API worker
+
+
 def run_allocation(db: Session, em: m.Emergency) -> dict:
+    # One allocation at a time: background rebalances and the "allocate now" button can
+    # otherwise read the same state and both hand out the same free shelter places.
+    db.execute(text("SELECT pg_advisory_xact_lock(:k)"), {"k": ALLOCATION_LOCK})
     zones = hazard_zones(db, em)
     people = {p.id: p for p in person_statuses(db, em, zones)}
     inside = checked_in(db, em)

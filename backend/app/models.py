@@ -107,6 +107,9 @@ class Assignment(Base):
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
 
+Index("ux_assignments_emergency_unit", Assignment.emergency_id, Assignment.unit_key, unique=True)
+
+
 class CheckIn(Base):
     __tablename__ = "checkins"
     id: Mapped[int] = mapped_column(primary_key=True)
