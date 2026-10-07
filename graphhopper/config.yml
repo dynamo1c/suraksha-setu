@@ -1,0 +1,57 @@
+# GraphHopper 11.1 config for Suraksha Setu (Chennai metro).
+#
+# Two profiles: foot (citizens walking to shelters) and car (rescue vehicles).
+# Blocked / flooded roads are NOT baked into the graph. The backend sends them
+# with every request as a custom_model (areas + "priority multiply_by 0") and
+# "ch.disable": true, so a road marked blocked is avoided on the very next route.
+#  - CH  (contraction hierarchies): very fast routes when nothing is blocked.
+#  - LM  (landmarks): keeps the per-request custom-model routes fast too.
+#
+# If you change the map file or this config, delete the graph cache volume:
+#   docker compose down && docker volume rm suraksha-setu_ghcache
+graphhopper:
+  datareader.file: /data/chennai.osm.pbf
+  graph.location: /gh/graph-cache
+
+  profiles:
+    - name: foot
+      custom_model_files: [foot.json]
+    - name: car
+      custom_model_files: [car.json]
+
+  profiles_ch:
+    - profile: foot
+    - profile: car
+
+  profiles_lm:
+    - profile: foot
+    - profile: car
+
+  graph.encoded_values: car_access, car_average_speed, road_access, foot_access, foot_average_speed, foot_priority, foot_road_access, hike_rating, mtb_rating, road_class, country
+
+  # Must be set in GH 11. Empty: foot needs footways/steps, car needs motorways.
+  import.osm.ignored_highways: ""
+  prepare.min_network_size: 200
+  prepare.subnetworks.threads: 1
+  routing.snap_preventions_default: tunnel, bridge, ferry
+  routing.non_ch.max_waypoint_distance: 1000000
+  graph.dataaccess.default_type: RAM_STORE
+
+server:
+  application_connectors:
+    - type: http
+      port: 8989
+      bind_host: 0.0.0.0
+      max_request_header_size: 50k
+  request_log:
+    appenders: []
+  admin_connectors:
+    - type: http
+      port: 8990
+      bind_host: 0.0.0.0
+
+logging:
+  appenders:
+    - type: console
+      time_zone: UTC
+      log_format: "%d{yyyy-MM-dd HH:mm:ss.SSS} %-5level %logger{36} - %msg%n"

@@ -23,8 +23,17 @@ services:
         condition: service_healthy
     restart: unless-stopped
 
-  # Routing engine (GraphHopper) is added on day 2 together with the Chennai map extract.
-  # Until then the API uses straight-line distance x 1.3, so everything still works.
+  # Routing engine. Needs data/osm/chennai.osm.pbf (see README). First start builds the
+  # routing graph (~1-3 min); after that it starts in seconds. If it is down, the API
+  # falls back to straight-line distance x 1.3, so everything still works.
+  graphhopper:
+    build: ./graphhopper
+    ports: ["8989:8989"]
+    volumes:
+      - ./data/osm:/data:ro
+      - ghcache:/gh/graph-cache
+    restart: unless-stopped
 
 volumes:
   dbdata:
+  ghcache:

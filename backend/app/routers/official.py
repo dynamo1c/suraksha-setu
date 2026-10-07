@@ -4,7 +4,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Optional
 
-from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
@@ -12,7 +12,7 @@ from sqlalchemy.orm import Session
 from .. import models as m
 from ..core import stranded as st
 from ..db import get_db
-from ..services import clock, engine, live
+from ..services import clock, engine, live, routing
 from ..services.geom import circle_wkt, point_wkt, polygon_wkt, to_geojson_polygon, to_latlon
 from .common import rebalance_in_background
 
@@ -204,6 +204,16 @@ def block_road(body: RoadBlockIn, bg: BackgroundTasks, db: Session = Depends(get
     if r.status in ("blocked", "flooded"):
         bg.add_task(rebalance_in_background, "road blocked")
     return {"id": r.id}
+
+
+@router.get("/route")
+def safe_route(from_lat: float, from_lon: float, to_lat: float, to_lon: float,
+               profile: str = Query("car", pattern="^(car|foot)$"), db: Session = Depends(get_db)):
+    """Safe route avoiding every blocked/flooded road, e.g. a rescue team to a task."""
+    r = routing.route((from_lat, from_lon), (to_lat, to_lon), engine.blocked_areas(db), profile)
+    if r is None:
+        raise HTTPException(409, "no safe route: every way in is blocked")
+    return r
 
 
 @router.patch("/roads/{rid}")

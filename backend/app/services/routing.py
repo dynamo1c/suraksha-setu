@@ -10,6 +10,7 @@ straight-line x 1.3 so the rest of the system keeps working.
 from __future__ import annotations
 
 import logging
+import time
 from functools import lru_cache
 from typing import Optional, Sequence
 
@@ -55,28 +56,59 @@ def _fallback(a: LatLon, b: LatLon, blocked: Sequence[list[LatLon]]) -> Optional
     return {"distance_m": d, "time_s": d / 1.2, "points": [a, b], "fallback": True}
 
 
+_client: Optional[httpx.Client] = None
+_down_until = 0.0            # circuit breaker: skip GraphHopper until this time (monotonic)
+RETRY_AFTER_S = 30.0
+
+
+def _http() -> httpx.Client:
+    """One keep-alive connection pool for all route calls (allocation makes thousands)."""
+    global _client
+    if _client is None:
+        _client = httpx.Client(base_url=settings.graphhopper_url, timeout=10)
+    return _client
+
+
 def route(a: LatLon, b: LatLon, blocked: Sequence[list[LatLon]] = (), profile: str = "foot") -> Optional[dict]:
-    """Return {"distance_m", "time_s", "points": [(lat, lon), ...]} or None if no safe route."""
-    if not settings.graphhopper_url:
+    """Return {"distance_m", "time_s", "points": [(lat, lon), ...]} or None if no safe route.
+
+    Tested against GraphHopper 11.1. A start point inside a blocked area is allowed (the
+    person has to get out); a destination inside one is not.
+    """
+    if any(point_in_polygon(b, ring) for ring in blocked):
+        return None                                  # the shelter itself is cut off
+    global _down_until
+    if not settings.graphhopper_url or time.monotonic() < _down_until:
         return _fallback(a, b, blocked)
     body = {
         "points": [[a[1], a[0]], [b[1], b[0]]],
         "profile": profile,
         "points_encoded": False,
         "instructions": True,
-        "ch.disable": True,
     }
     cm = _custom_model(blocked)
     if cm:
         body["custom_model"] = cm
+        body["ch.disable"] = True                    # GH: per-request custom models need the flexible mode
     try:
-        r = httpx.post(f"{settings.graphhopper_url}/route", json=body, timeout=10)
+        r = _http().post("/route", json=body)
     except httpx.HTTPError as e:
-        log.warning("GraphHopper unreachable (%s); using straight line", e)
+        # A dead host costs seconds per call; one allocation makes thousands of calls.
+        _down_until = time.monotonic() + RETRY_AFTER_S
+        log.warning("GraphHopper unreachable (%s); straight-line fallback for %.0f s", e, RETRY_AFTER_S)
         return _fallback(a, b, blocked)
     if r.status_code != 200:
-        return None                                  # usually "no route found" = cut off by blocks
+        err = r.json() if r.headers.get("content-type", "").startswith("application/json") else {}
+        if any("ConnectionNotFound" in (h.get("details") or "") for h in err.get("hints", [])):
+            return None                              # every road to the shelter is blocked
+        log.warning("GraphHopper error %s (%s); using straight line", r.status_code, err.get("message"))
+        return _fallback(a, b, blocked)
     path = r.json()["paths"][0]
+    # GH snaps the shelter to the nearest usable road. If the last stretch from that road to
+    # the shelter runs through a blocked area, the route only reaches the edge of the flood.
+    snapped = path.get("snapped_waypoints", {}).get("coordinates") or []
+    if snapped and crosses_blocked((snapped[-1][1], snapped[-1][0]), b, blocked):
+        return None
     return {
         "distance_m": path["distance"],
         "time_s": path["time"] / 1000,
