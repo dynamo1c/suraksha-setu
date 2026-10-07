@@ -1,0 +1,118 @@
+// Small helpers for talking to the Suraksha Setu API.
+import { useEffect, useRef, useState } from 'react'
+
+export async function api(method, path, body) {
+  const res = await fetch(path, {
+    method,
+    headers: body !== undefined ? { 'Content-Type': 'application/json' } : undefined,
+    body: body !== undefined ? JSON.stringify(body) : undefined,
+  })
+  const data = res.status === 204 ? null : await res.json().catch(() => null)
+  if (!res.ok) throw new Error(data?.detail || `${method} ${path} failed (${res.status})`)
+  return data
+}
+
+export const get = (path) => api('GET', path)
+
+// Everything the map and side panels show, fetched together.
+const SOURCES = {
+  clock: '/api/ops/clock',
+  emergency: '/api/emergencies/active',
+  hazards: '/api/hazards',
+  shelters: '/api/shelters',
+  roads: '/api/roads',
+  sensors: '/api/sensors',
+  storm: '/api/data/storm',
+  rivers: '/api/data/rivers',
+  severity: '/api/data/severity',
+}
+
+/**
+ * Keeps the dashboard data fresh. Data depends on the replay clock, which moves
+ * by itself, so we poll every `everyMs`; WebSocket events trigger an immediate refresh.
+ */
+export function useLiveData(everyMs = 5000) {
+  const [data, setData] = useState({})
+  const [error, setError] = useState(null)
+  const [connected, setConnected] = useState(false)
+  const busy = useRef(false)
+
+  const refresh = useRef(async () => {})
+  refresh.current = async () => {
+    if (busy.current) return
+    busy.current = true
+    try {
+      const entries = await Promise.all(
+        Object.entries(SOURCES).map(async ([k, p]) => [k, await get(p).catch(() => null)]),
+      )
+      setData(Object.fromEntries(entries))
+      setError(entries.every(([, v]) => v === null) ? 'API not reachable' : null)
+    } finally {
+      busy.current = false
+    }
+  }
+
+  useEffect(() => {
+    refresh.current()
+    const timer = setInterval(() => refresh.current(), everyMs)
+
+    let ws
+    let retry
+    const open = () => {
+      ws = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws`)
+      ws.onopen = () => setConnected(true)
+      ws.onmessage = () => refresh.current()
+      ws.onclose = () => {
+        setConnected(false)
+        retry = setTimeout(open, 3000)
+      }
+    }
+    open()
+    return () => {
+      clearInterval(timer)
+      clearTimeout(retry)
+      if (ws) {
+        ws.onclose = null
+        ws.close()
+      }
+    }
+  }, [everyMs])
+
+  return { data, error, connected, refresh: () => refresh.current() }
+}
+
+// ---------- formatting ----------
+
+const IST_OFFSET_MS = 5.5 * 3600 * 1000
+
+/** "4 Dec 2023, 17:30 IST" */
+export function fmtIST(iso) {
+  if (!iso) return '-'
+  const d = new Date(new Date(iso).getTime() + IST_OFFSET_MS)
+  const mon = d.toLocaleString('en-GB', { month: 'short', timeZone: 'UTC' })
+  const hh = String(d.getUTCHours()).padStart(2, '0')
+  const mm = String(d.getUTCMinutes()).padStart(2, '0')
+  return `${d.getUTCDate()} ${mon} ${d.getUTCFullYear()}, ${hh}:${mm} IST`
+}
+
+/** IST wall-clock text like "2023-12-04T17:30" to a UTC ISO string. */
+export function istToUtcIso(local) {
+  return new Date(new Date(local + ':00Z').getTime() - IST_OFFSET_MS).toISOString()
+}
+
+export const IMD_GRADES = {
+  D: 'Depression',
+  DD: 'Deep Depression',
+  CS: 'Cyclonic Storm',
+  SCS: 'Severe Cyclonic Storm',
+  VSCS: 'Very Severe Cyclonic Storm',
+  ESCS: 'Extremely Severe Cyclonic Storm',
+  SUCS: 'Super Cyclonic Storm',
+}
+
+export const LEVEL_COLORS = {
+  LOW: '#2e9d57',
+  MODERATE: '#e0b100',
+  HIGH: '#ec7a1c',
+  SEVERE: '#d7263d',
+}
