@@ -167,3 +167,68 @@ class RescueTask(Base):
     notes: Mapped[str] = mapped_column(Text, default="")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+# ---------- official hazard data (Phase 1: before the disaster) ----------
+# Loaded by scripts/load_michaung.py. Read endpoints only return rows up to the
+# replay clock's "now", so a replayed cyclone unfolds as if it were live.
+
+class StormPoint(Base):
+    """Cyclone best-track point (IBTrACS; IMD New Delhi values where available)."""
+    __tablename__ = "storm_points"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    storm: Mapped[str] = mapped_column(String(40), index=True)             # e.g. "MICHAUNG 2023"
+    at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
+    location = mapped_column(Geometry("POINT", srid=4326))
+    wind_kt: Mapped[Optional[float]] = mapped_column(Float)                # max sustained wind, knots
+    pressure_hpa: Mapped[Optional[float]] = mapped_column(Float)
+    grade: Mapped[str] = mapped_column(String(10), default="")             # IMD: D, DD, CS, SCS, VSCS, ...
+    agency: Mapped[str] = mapped_column(String(12), default="")            # newdelhi | jtwc
+    dist_to_land_km: Mapped[Optional[float]] = mapped_column(Float)
+
+
+Index("ux_storm_points", StormPoint.storm, StormPoint.at, unique=True)
+
+
+class WeatherPoint(Base):
+    """A grid point where hourly weather is available (Open-Meteo, ECMWF IFS 9 km)."""
+    __tablename__ = "weather_points"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    name: Mapped[str] = mapped_column(String(40), unique=True)             # e.g. "12.95N 80.25E"
+    location = mapped_column(Geometry("POINT", srid=4326))
+
+
+class WeatherObs(Base):
+    __tablename__ = "weather_obs"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    point_id: Mapped[int] = mapped_column(ForeignKey("weather_points.id", ondelete="CASCADE"))
+    at: Mapped[datetime] = mapped_column(DateTime(timezone=True))          # end of the hour (UTC)
+    precip_mm: Mapped[Optional[float]] = mapped_column(Float)              # rain in the hour ending at `at`
+    wind_kmh: Mapped[Optional[float]] = mapped_column(Float)
+    gust_kmh: Mapped[Optional[float]] = mapped_column(Float)
+    pressure_hpa: Mapped[Optional[float]] = mapped_column(Float)           # mean sea level
+    humidity_pct: Mapped[Optional[float]] = mapped_column(Float)
+
+
+Index("ux_weather_obs", WeatherObs.point_id, WeatherObs.at, unique=True)
+
+
+class RiverPoint(Base):
+    """A river location with daily discharge (Open-Meteo Flood API = GloFAS, ~5 km grid)."""
+    __tablename__ = "river_points"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    name: Mapped[str] = mapped_column(String(60), unique=True)
+    location = mapped_column(Geometry("POINT", srid=4326))                 # the GloFAS cell actually used
+    normal_m3s: Mapped[float] = mapped_column(Float)                       # pre-event median (baseline)
+    note: Mapped[str] = mapped_column(String(200), default="")
+
+
+class RiverObs(Base):
+    __tablename__ = "river_obs"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    river_id: Mapped[int] = mapped_column(ForeignKey("river_points.id", ondelete="CASCADE"))
+    at: Mapped[datetime] = mapped_column(DateTime(timezone=True))          # start of the day (UTC)
+    discharge_m3s: Mapped[Optional[float]] = mapped_column(Float)
+
+
+Index("ux_river_obs", RiverObs.river_id, RiverObs.at, unique=True)

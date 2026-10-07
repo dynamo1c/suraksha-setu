@@ -14,7 +14,7 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from .config import settings
 from .db import SessionLocal, init_db
-from .routers import citizens, gateway, official
+from .routers import citizens, data, gateway, official
 from .services import clock, engine, live
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
@@ -58,6 +58,7 @@ app.add_middleware(CORSMiddleware, allow_origins=settings.cors_origins.split(","
 app.include_router(citizens.router)
 app.include_router(official.router)
 app.include_router(gateway.router)
+app.include_router(data.router)
 
 
 @app.get("/api/health")
