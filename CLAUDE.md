@@ -35,31 +35,48 @@ An integrated disaster management system for **cyclones and floods** that works 
 
 ## Tech stack (decided)
 - Backend: Python FastAPI + PostgreSQL/PostGIS (docker-compose). **Built — see below.**
-- Routing: self-hosted GraphHopper with per-request blocked areas (custom_model `areas` + `priority multiply_by 0`, `ch.disable`). Not set up yet; backend falls back to straight-line ×1.3 and refuses straight paths crossing blocked areas.
+- Routing: self-hosted **GraphHopper 11.1** (own image in `graphhopper/`, official jar) on a Chennai OSM clip, profiles `foot` + `car`, CH + LM. Blocked areas sent per request as custom_model `areas` + `priority multiply_by 0` with `ch.disable: true` (still required in 11.1). **Working.** Falls back to straight-line ×1.3 (refusing paths through blocked areas) when GH is down; circuit breaker skips GH for 30 s after a failure.
 - Dashboard: React + MapLibre (OpenStreetMap).
 - Citizen app: Flutter (Android), offline tiles (OSM), local storage, SMS fallback.
 - Data (free, no key, verified): Open-Meteo archive API `https://archive-api.open-meteo.com/v1/archive` (hourly precip, wind, gusts, pressure; Dec 2023 covered), Open-Meteo Flood API `/v1/flood` (GloFAS river_discharge, daily, 1984→), IBTrACS v4 (Michaung track), SRTM elevation, OSM.
 
-## Current state of the code (day 1 done)
+## Current state of the code (end of 7 Oct session: backend verified + all Day-2 work done)
 ```
-backend/app/core/         pure-Python logic, 20 unit tests passing (python -m unittest discover -s tests, from backend/)
+backend/app/core/         pure-Python logic, 27 unit tests passing (python -m unittest discover -s tests, from backend/)
   allocator.py            groups never split, capacity respected, highest hazard first, rebalance keeps valid assignments (pass 1) before placing newcomers
   stranded.py             per-person explainable score (SOS=100; hazard 45*severity; silence up to 30; seen-once +10; low battery +5; dwell-in-zone 15–30; outage halves silence), RESCUE ≥60, WATCH ≥30; leader clustering ≤300 m (single-linkage was rejected: it chained 100 people into 3 tasks)
+  severity.py             area score 0..1: rain_24h (IMD bands) .45, hourly intensity .15, gust .15, river vs Nov-median normal .25 faded 3→8 km; LOW/MODERATE/HIGH/SEVERE at .2/.4/.6; reasons list
   reconciliation.py, sms.py, geo.py
-backend/app/services/     engine.py (DB↔core glue), routing.py, clock.py (replay clock), live.py (WebSocket), geom.py (lat/lon ↔ PostGIS lon/lat)
-backend/app/routers/      citizens.py (X-Citizen-Token auth), official.py (/api/...), gateway.py (SMS + sensors, shared secrets)
-scripts/smoke_test.py     end-to-end test, ~27 checks on a mini Velachery scenario
-docker-compose.yml        db (postgis/postgis:16-3.4) + api
+backend/app/services/     engine.py (DB↔core glue; allocation serialized by a pg advisory lock), routing.py (GH 11.1 client), clock.py (replay clock), live.py (WebSocket), geom.py
+backend/app/routers/      citizens.py (X-Citizen-Token auth), official.py (/api/..., incl. GET /api/route car|foot), gateway.py (SMS + sensors), data.py (/api/data/*: storm, weather, rivers, severity, import; reads limited to replay-clock now)
+backend/app/db.py         init_db + UPGRADES list (idempotent ALTERs for older DBs; no Alembic)
+graphhopper/              Dockerfile + config.yml (GH 11.1, foot+car, CH+LM; `import.osm.ignored_highways: ""` is mandatory in 11)
+scripts/smoke_test.py     end-to-end, 25 checks (needs a fresh DB): 25/25 with and without GraphHopper
+scripts/route_demo.py     proves a route goes around a road blocked via POST /api/roads (foot + car)
+scripts/load_michaung.py  stdlib-only loader, caches to data/raw/, --offline works; POSTs /api/data/import (replace-style)
+scripts/seed_demo.py      re-runnable: sets clock 2023-12-03T12:00Z, declares emergency, 7 approx. hazard zones, 36 "DEMO" shelters (15,650 places)
+docker-compose.yml        db (postgis 16-3.4) + api + graphhopper (volume ghcache; map from ./data/osm)
+data/ (git-ignored)       osm/southern-zone.osm.pbf (Geofabrik, 6 Oct 2026) → osm/chennai.osm.pbf (bbox 79.90,12.65,80.40,13.40; 23 MB; osmium in a debian container); raw/ = IBTrACS + Open-Meteo + GloFAS caches
 ```
-**Never run against a real database yet** (the planning environment couldn't install packages or run Docker). First job: `docker compose up -d --build`, then `python scripts/smoke_test.py` on a fresh DB, and fix whatever fails.
+**Fresh demo setup:** `docker compose down -v && docker compose up -d --build`, then `python scripts/load_michaung.py --offline`, then `python scripts/seed_demo.py`.
 
-Known gaps / ideas noted: allocator only routes to the nearest N=5 shelters per group; SMS HELP from feature phones has no location → listed at `/api/ops/sos-callbacks` for call-back; no auth on official endpoints yet (add a simple login before demo).
+Data facts (verified): Michaung has 49 track points; peak 55 kt, SCS, 986 hPa (IMD); closest ~74 km from Chennai on 4 Dec 06Z. ECMWF IFS archive (pinned `models=ecmwf_ifs`) gives 190–235 mm on 4 Dec IST. GloFAS cells: Adyar 13.025,80.225 (normal 30.8 → peak 694 on 5 Dec), Cooum 13.075,80.225 (20.8 → 589), Kosasthalaiyar 13.225,80.275 (47.9 → 2079 on 6 Dec). Pallikaranai has no GloFAS channel, so it uses the nearest channel cell 12.925,80.175 (inflow catchment, 11.8 → 160). River obs are stamped at day start (GloFAS is a forecast product, known in advance). City severity peaks ~4 Dec 12Z (17:30 IST).
+
+Machine: Windows 11, Python 3.14 on host, 32 GB RAM. Docker Desktop 4.94 is installed **per-user** at `%LOCALAPPDATA%\Programs\DockerDesktop` and its `resources\bin` was not on PATH in the first session (prepend it, or restart the app). Node 24. No Flutter/Java yet (Flutter needed by 12 Oct).
+
+Known gaps / to do:
+- **Rescue task IDs churn**: run_detector deletes and recreates open tasks every 60 s, so an official clicking "assign" can hit a vanished id. Fix before building the dashboard rescue queue: keep the id when the same people are still clustered.
+- Allocator does not exclude shelters inside hazard zones (seed keeps them outside); consider excluding/penalising.
+- Severity is computed live and NOT written into hazard_zones.severity (officials stay in control); could add an "apply suggested severity" button.
+- Allocation = up to 5 route calls per unit (~10 ms each with GH): ~2,000 people ≈ 10–40 s per full rebalance. Parallelise route calls if the simulator shows it's too slow.
+- SMS HELP from feature phones has no location → `/api/ops/sos-callbacks`. No auth on official endpoints yet (add a simple login before demo; must also cover /api/data/import).
+- Git commits are authored as this PC's global identity `dynamo1c <gtanmay6u@gmail.com>`; asked the user to confirm.
 
 ## Schedule (deadline 24 Oct)
 | Days | Work |
 |---|---|
-| 7 Oct | Order hardware. Backend ✅ (verify with smoke test) |
-| 7–8 Oct | GraphHopper on Chennai OSM extract; Michaung data loader (Open-Meteo + IBTrACS) |
+| 7 Oct | Order hardware. Backend verified ✅ (25/25). GraphHopper ✅, Michaung loader ✅, demo seed ✅ (Day-2 work finished a day early) |
+| 8 Oct | Buffer day: fix rescue-task id churn, then start the dashboard early |
 | 9–11 Oct | Dashboard: map + data layers, shelters, road marking, declare emergency, rescue queue |
 | 12–15 Oct | Flutter app: normal mode, groups, emergency mode, offline map/route, pings, check-in, SOS, contacts |
 | 16–17 Oct | Wire allocator rebalancing + detector into UI end-to-end |

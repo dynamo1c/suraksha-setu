@@ -75,6 +75,7 @@ class HazardZone(Base):
     __tablename__ = "hazard_zones"
     id: Mapped[int] = mapped_column(primary_key=True)
     emergency_id: Mapped[int] = mapped_column(ForeignKey("emergencies.id"), index=True)
+    name: Mapped[str] = mapped_column(String(80), default="")              # e.g. "Velachery (approx.)"
     kind: Mapped[str] = mapped_column(String(20), default="flood")         # flood | surge | landslide | wind
     severity: Mapped[float] = mapped_column(Float, default=0.5)            # 0..1
     area = mapped_column(Geometry("POLYGON", srid=4326))

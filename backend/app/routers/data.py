@@ -252,7 +252,7 @@ def severity(db: Session = Depends(get_db)):
         for z in db.scalars(select(m.HazardZone).where(m.HazardZone.emergency_id == em.id)).all():
             ring = to_ring(z.area)
             at = centroid(ring[:-1] if len(ring) > 1 and ring[0] == ring[-1] else ring)
-            zone_out.append({"hazard_zone_id": z.id, "kind": z.kind, "official_severity": z.severity,
+            zone_out.append({"hazard_zone_id": z.id, "name": z.name, "kind": z.kind, "official_severity": z.severity,
                              "lat": at[0], "lon": at[1], **rate(at, _nearest(at, cells))})
 
     worst = max(cell_out, key=lambda c: c["score"], default=None)

@@ -30,6 +30,7 @@ class EmergencyIn(BaseModel):
 
 
 class HazardIn(BaseModel):
+    name: str = Field(default="", max_length=80)
     kind: str = "flood"
     severity: float = Field(ge=0, le=1)
     area: LatLonList = Field(min_length=3)
@@ -72,7 +73,7 @@ def add_hazard(body: HazardIn, bg: BackgroundTasks, db: Session = Depends(get_db
     em = engine.active_emergency(db)
     if not em:
         raise HTTPException(409, "declare an emergency first")
-    z = m.HazardZone(emergency_id=em.id, kind=body.kind, severity=body.severity,
+    z = m.HazardZone(emergency_id=em.id, name=body.name, kind=body.kind, severity=body.severity,
                      area=polygon_wkt(body.area), source=body.source, updated_at=clock.now())
     db.add(z)
     db.commit()
@@ -86,7 +87,7 @@ def list_hazards(db: Session = Depends(get_db)):
     em = engine.active_emergency(db)
     if not em:
         return []
-    return [{"id": z.id, "kind": z.kind, "severity": z.severity, "source": z.source,
+    return [{"id": z.id, "name": z.name, "kind": z.kind, "severity": z.severity, "source": z.source,
              "area": to_geojson_polygon(z.area)}
             for z in db.scalars(select(m.HazardZone).where(m.HazardZone.emergency_id == em.id)).all()]
 

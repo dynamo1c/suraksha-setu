@@ -38,6 +38,19 @@ cd backend
 python -m unittest discover -s tests -v
 ```
 
+**Routing map (once):** download `southern-zone-latest.osm.pbf` from https://download.geofabrik.de/asia/india/southern-zone.html into `data/osm/southern-zone.osm.pbf`, then clip it to Chennai:
+```bash
+docker run --rm -v "$PWD/data/osm:/data" debian:bookworm-slim sh -c "apt-get update -qq && apt-get install -y -qq osmium-tool && osmium extract --bbox 79.90,12.65,80.40,13.40 --strategy complete_ways --overwrite -o /data/chennai.osm.pbf /data/southern-zone.osm.pbf"
+```
+GraphHopper builds its routing graph on first start (~30 s). Without the map the API still works with straight-line routing.
+
+**Demo data** (Cyclone Michaung replay, Chennai, Dec 2023):
+```bash
+python scripts/load_michaung.py      # track, weather, rivers (cached in data/raw; --offline after the first run)
+python scripts/seed_demo.py          # emergency zone, approximate flood zones, 36 DEMO shelters
+python scripts/route_demo.py         # proves routes go around a blocked road
+```
+
 **End-to-end smoke test** (needs the API running on a fresh database):
 ```bash
 docker compose down -v && docker compose up -d --build
