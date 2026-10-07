@@ -1,0 +1,166 @@
+"""Database tables. Geometry is stored in PostGIS as SRID 4326 (lon, lat order!)."""
+from __future__ import annotations
+
+from datetime import datetime, timezone
+from typing import Optional
+
+from geoalchemy2 import Geometry
+from sqlalchemy import JSON, Boolean, DateTime, Float, ForeignKey, Index, Integer, String, Text
+from sqlalchemy.orm import Mapped, mapped_column
+
+from .db import Base
+
+
+def utcnow() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+class Group(Base):
+    """A family or travel group that must stay together in one shelter."""
+    __tablename__ = "groups"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    code: Mapped[str] = mapped_column(String(8), unique=True, index=True)   # shared by family members
+    name: Mapped[str] = mapped_column(String(80), default="")
+
+
+class Citizen(Base):
+    __tablename__ = "citizens"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    name: Mapped[str] = mapped_column(String(80))
+    phone: Mapped[str] = mapped_column(String(15), unique=True, index=True)
+    token: Mapped[str] = mapped_column(String(43), unique=True, index=True)   # device auth for the app
+    language: Mapped[str] = mapped_column(String(5), default="en")
+    group_id: Mapped[Optional[int]] = mapped_column(ForeignKey("groups.id"), index=True)
+    home_pincode: Mapped[Optional[str]] = mapped_column(String(6))
+    smartphone: Mapped[bool] = mapped_column(Boolean, default=True)
+    # Needs recorded for aftermath planning and supplies, NOT used for shelter allocation.
+    elderly: Mapped[int] = mapped_column(Integer, default=0)
+    disabled: Mapped[int] = mapped_column(Integer, default=0)
+    pregnant: Mapped[int] = mapped_column(Integer, default=0)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    # Emergency-time status (reset when a new emergency is declared)
+    marked_safe_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
+    sos_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
+    sos_note: Mapped[Optional[str]] = mapped_column(Text)
+
+
+class Ping(Base):
+    """A location report. Only accepted while an emergency is active (privacy by design)."""
+    __tablename__ = "pings"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    citizen_id: Mapped[int] = mapped_column(ForeignKey("citizens.id"), index=True)
+    emergency_id: Mapped[int] = mapped_column(ForeignKey("emergencies.id"), index=True)
+    location = mapped_column(Geometry("POINT", srid=4326))
+    battery_pct: Mapped[Optional[int]] = mapped_column(Integer)
+    source: Mapped[str] = mapped_column(String(10), default="app")         # app | sms | queued
+    sent_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))       # when the phone recorded it
+    received_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+Index("ix_pings_citizen_sent", Ping.citizen_id, Ping.sent_at)
+
+
+class Emergency(Base):
+    __tablename__ = "emergencies"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    name: Mapped[str] = mapped_column(String(120))
+    kind: Mapped[str] = mapped_column(String(20), default="cyclone")      # cyclone | flood
+    zone = mapped_column(Geometry("POLYGON", srid=4326))                   # emergency mode applies inside
+    active: Mapped[bool] = mapped_column(Boolean, default=True)
+    declared_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    ended_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
+
+
+class HazardZone(Base):
+    __tablename__ = "hazard_zones"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    emergency_id: Mapped[int] = mapped_column(ForeignKey("emergencies.id"), index=True)
+    kind: Mapped[str] = mapped_column(String(20), default="flood")         # flood | surge | landslide | wind
+    severity: Mapped[float] = mapped_column(Float, default=0.5)            # 0..1
+    area = mapped_column(Geometry("POLYGON", srid=4326))
+    source: Mapped[str] = mapped_column(String(20), default="official")    # official | model | sensor
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class Shelter(Base):
+    __tablename__ = "shelters"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    name: Mapped[str] = mapped_column(String(120))
+    address: Mapped[str] = mapped_column(String(200), default="")
+    pincode: Mapped[Optional[str]] = mapped_column(String(6), index=True)
+    location = mapped_column(Geometry("POINT", srid=4326))
+    capacity: Mapped[int] = mapped_column(Integer)
+    status: Mapped[str] = mapped_column(String(10), default="open")        # open | closed
+    contact_phone: Mapped[Optional[str]] = mapped_column(String(15))
+    supplies: Mapped[dict] = mapped_column(JSON, default=dict)             # e.g. {"water_l": 2000, "food_packets": 500}
+
+
+class Assignment(Base):
+    """Current shelter for a group (or a single citizen without a group)."""
+    __tablename__ = "assignments"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    emergency_id: Mapped[int] = mapped_column(ForeignKey("emergencies.id"), index=True)
+    unit_key: Mapped[str] = mapped_column(String(20), index=True)          # "g:<group_id>" or "c:<citizen_id>"
+    shelter_id: Mapped[Optional[int]] = mapped_column(ForeignKey("shelters.id"))
+    distance_m: Mapped[Optional[float]] = mapped_column(Float)
+    reason: Mapped[str] = mapped_column(String(60), default="")
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class CheckIn(Base):
+    __tablename__ = "checkins"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    emergency_id: Mapped[int] = mapped_column(ForeignKey("emergencies.id"), index=True)
+    citizen_id: Mapped[int] = mapped_column(ForeignKey("citizens.id"), index=True)
+    shelter_id: Mapped[int] = mapped_column(ForeignKey("shelters.id"))
+    method: Mapped[str] = mapped_column(String(10), default="auto")        # auto | confirm | official
+    at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class RoadBlock(Base):
+    """A road segment or area that must be avoided by routing."""
+    __tablename__ = "road_blocks"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    area = mapped_column(Geometry("POLYGON", srid=4326))                   # buffered road segment or drawn area
+    status: Mapped[str] = mapped_column(String(10), default="blocked")     # blocked | flooded | risky | cleared
+    source: Mapped[str] = mapped_column(String(10), default="official")    # official | sensor | ai | report
+    note: Mapped[str] = mapped_column(String(200), default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class SensorNode(Base):
+    __tablename__ = "sensor_nodes"
+    id: Mapped[str] = mapped_column(String(20), primary_key=True)         # e.g. "SN-01"
+    name: Mapped[str] = mapped_column(String(80), default="")
+    location = mapped_column(Geometry("POINT", srid=4326))
+    road_block_radius_m: Mapped[float] = mapped_column(Float, default=60)
+    flood_threshold_cm: Mapped[float] = mapped_column(Float, default=30)   # water above this = road impassable
+    road_block_id: Mapped[Optional[int]] = mapped_column(ForeignKey("road_blocks.id"))
+
+
+class SensorReading(Base):
+    __tablename__ = "sensor_readings"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    node_id: Mapped[str] = mapped_column(ForeignKey("sensor_nodes.id"), index=True)
+    water_cm: Mapped[float] = mapped_column(Float)
+    battery_v: Mapped[Optional[float]] = mapped_column(Float)
+    rssi: Mapped[Optional[int]] = mapped_column(Integer)
+    at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class RescueTask(Base):
+    __tablename__ = "rescue_tasks"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    emergency_id: Mapped[int] = mapped_column(ForeignKey("emergencies.id"), index=True)
+    location = mapped_column(Geometry("POINT", srid=4326))
+    citizen_ids: Mapped[list] = mapped_column(JSON)
+    priority: Mapped[float] = mapped_column(Float)
+    max_score: Mapped[float] = mapped_column(Float)
+    outage_area: Mapped[bool] = mapped_column(Boolean, default=False)
+    reasons: Mapped[list] = mapped_column(JSON, default=list)
+    status: Mapped[str] = mapped_column(String(12), default="open")        # open | assigned | en_route | done | false_alarm
+    team: Mapped[Optional[str]] = mapped_column(String(40))
+    notes: Mapped[str] = mapped_column(Text, default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)

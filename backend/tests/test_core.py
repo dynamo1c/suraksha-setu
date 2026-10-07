@@ -1,0 +1,169 @@
+"""Tests for the core algorithms. Run with:  python -m unittest discover -s tests"""
+import os
+import sys
+import unittest
+from datetime import datetime, timedelta, timezone
+
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
+
+from app.core import allocator as al  # noqa: E402
+from app.core import sms  # noqa: E402
+from app.core import stranded as st  # noqa: E402
+from app.core.geo import haversine_m, point_in_polygon  # noqa: E402
+from app.core.reconciliation import reconcile  # noqa: E402
+
+NOW = datetime(2023, 12, 4, 12, 0, tzinfo=timezone.utc)
+VELACHERY = (12.9791, 80.2209)
+# A rough box around Velachery as a severe flood zone
+FLOOD = st.HazardZone("Z1", [(12.970, 80.210), (12.970, 80.232), (12.990, 80.232), (12.990, 80.210)], 0.9)
+
+
+class GeoTests(unittest.TestCase):
+    def test_haversine_known_distance(self):
+        # Chennai Central to Chennai airport is ~14.5 km straight-line
+        d = haversine_m((13.0827, 80.2752), (12.9941, 80.1709))
+        self.assertTrue(14_000 < d < 15_000, d)
+
+    def test_point_in_polygon(self):
+        self.assertTrue(point_in_polygon(VELACHERY, FLOOD.polygon))
+        self.assertFalse(point_in_polygon((13.08, 80.27), FLOOD.polygon))
+
+
+class AllocatorTests(unittest.TestCase):
+    def setUp(self):
+        self.near = al.Shelter("S-near", (12.981, 80.222), capacity=10)
+        self.far = al.Shelter("S-far", (12.995, 80.240), capacity=100)
+
+    def test_group_is_never_split(self):
+        units = [al.Unit("fam", VELACHERY, size=6), al.Unit("solo", VELACHERY, size=5)]
+        r = al.allocate(units, [self.near, self.far])
+        self.assertIsNotNone(r.assignments["fam"].shelter_id)
+        self.assertIsNotNone(r.assignments["solo"].shelter_id)
+        for sid, load in r.load.items():
+            cap = {"S-near": 10, "S-far": 100}[sid]
+            self.assertLessEqual(load, cap)
+
+    def test_highest_hazard_placed_first(self):
+        tiny = al.Shelter("S-tiny", (12.980, 80.221), capacity=3)
+        units = [al.Unit("low", VELACHERY, 3, hazard=0.1), al.Unit("high", VELACHERY, 3, hazard=0.9)]
+        r = al.allocate(units, [tiny, self.far])
+        self.assertEqual(r.assignments["high"].shelter_id, "S-tiny")
+        self.assertEqual(r.assignments["low"].shelter_id, "S-far")
+
+    def test_unreachable_shelters_skipped(self):
+        def blocked(a, b):
+            return None if b == self.near.location else al.straight_line_distance(a, b)
+        r = al.allocate([al.Unit("u", VELACHERY, 2)], [self.near, self.far], distance_fn=blocked)
+        self.assertEqual(r.assignments["u"].shelter_id, "S-far")
+
+    def test_no_capacity_reported(self):
+        r = al.allocate([al.Unit("big", VELACHERY, 500)], [self.near, self.far])
+        self.assertIsNone(r.assignments["big"].shelter_id)
+        self.assertIn("full", r.assignments["big"].reason)
+
+    def test_rebalance_moves_only_affected_units(self):
+        a, b = al.Shelter("A", (12.980, 80.221), 50), al.Shelter("B", (12.990, 80.230), 50)
+        units = [al.Unit(f"u{i}", VELACHERY, 2) for i in range(10)]
+        first = al.allocate(units, [a, b])
+        prev = {k: v.shelter_id for k, v in first.assignments.items()}
+        a.open = False   # shelter A closes (e.g. flooded)
+        second = al.rebalance(units, [a, b], prev)
+        moved = {u for u, s in prev.items() if s == "A"}
+        self.assertEqual(set(second.changed), moved)
+        self.assertTrue(all(x.shelter_id == "B" for x in second.assignments.values()))
+
+    def test_rebalance_keeps_existing_before_newcomers(self):
+        s = al.Shelter("S", (12.980, 80.221), 4)
+        old = al.Unit("old", VELACHERY, 4, hazard=0.1)
+        new = al.Unit("new", VELACHERY, 4, hazard=0.9)
+        r = al.rebalance([old, new], [s], {"old": "S"})
+        self.assertEqual(r.assignments["old"].shelter_id, "S")
+        self.assertIsNone(r.assignments["new"].shelter_id)
+
+
+def person(pid, loc=VELACHERY, ago_min=0, pings=10, battery=80, **kw):
+    return st.PersonStatus(pid, loc, NOW - timedelta(minutes=ago_min), ping_count=pings,
+                           battery_pct=battery, **kw)
+
+
+class StrandedTests(unittest.TestCase):
+    def test_sos_is_top_priority(self):
+        a = st.assess(person("p", sos=True), [FLOOD], NOW)
+        self.assertEqual((a.status, a.score), ("RESCUE", 100.0))
+
+    def test_checked_in_is_safe(self):
+        a = st.assess(person("p", ago_min=500, checked_in=True), [FLOOD], NOW)
+        self.assertEqual(a.status, "SAFE")
+
+    def test_silent_in_severe_flood_zone_needs_rescue(self):
+        a = st.assess(person("p", ago_min=120), [FLOOD], NOW)
+        self.assertEqual(a.status, "RESCUE", a)
+
+    def test_active_phone_in_flood_zone_is_ok_at_first(self):
+        a = st.assess(person("p", ago_min=5), [FLOOD], NOW)
+        self.assertEqual(a.status, "WATCH" if a.score >= st.WATCH_THRESHOLD else "OK")
+        self.assertNotEqual(a.status, "RESCUE")
+
+    def test_stuck_in_zone_escalates(self):
+        a = st.assess(person("p", ago_min=5, dwell_in_hazard_s=4 * 3600), [FLOOD], NOW)
+        self.assertEqual(a.status, "RESCUE", a)
+
+    def test_silent_outside_hazard_is_watch_not_rescue(self):
+        a = st.assess(person("p", loc=(13.08, 80.27), ago_min=120), [FLOOD], NOW)
+        self.assertEqual(a.status, "WATCH", a)
+
+    def test_area_outage_lowers_individual_weight(self):
+        crowd = [person(f"p{i}", loc=(12.9791 + i * 1e-4, 80.2209), ago_min=60) for i in range(10)]
+        alone = st.assess(person("x", ago_min=60), [FLOOD], NOW)
+        res = st.assess_all(crowd, [FLOOD], NOW)
+        self.assertTrue(all(a.outage_area for a in res.values()))
+        self.assertLess(res["p0"].score, alone.score)
+
+    def test_clustering_merges_neighbours_into_one_task(self):
+        people = [person(f"a{i}", loc=(12.9791 + i * 5e-4, 80.2209), ago_min=180, pings=1) for i in range(5)]
+        people += [person("b0", loc=(12.9850, 80.2300), ago_min=180, pings=1)]
+        res = st.assess_all(people, [FLOOD], NOW)
+        tasks = st.cluster(people, res)
+        self.assertEqual(len(tasks), 2)
+        self.assertEqual(tasks[0].people, 5)                 # bigger cluster ranks first
+        self.assertGreater(tasks[0].priority, tasks[1].priority)
+
+    def test_dwell_time(self):
+        pings = [(NOW - timedelta(minutes=m), VELACHERY) for m in (90, 60, 30, 0)]
+        pings.insert(0, (NOW - timedelta(minutes=120), (13.08, 80.27)))   # was outside earlier
+        self.assertEqual(st.dwell_time_s(pings, [FLOOD]), 90 * 60)
+
+
+class SmsTests(unittest.TestCase):
+    def test_ping_roundtrip(self):
+        text = sms.format_ping(12.97912, 80.22091, 42, NOW)
+        self.assertLessEqual(len(text), 160)
+        c = sms.parse(text)
+        self.assertEqual((c.kind, c.battery_pct, c.sent_at), ("PING", 42, NOW))
+        self.assertAlmostEqual(c.lat, 12.97912)
+
+    def test_commands(self):
+        self.assertEqual(sms.parse("help water rising").kind, "HELP")
+        self.assertEqual(sms.parse("help water rising").text, "water rising")
+        self.assertEqual(sms.parse("Shelter 600042").pincode, "600042")
+        self.assertEqual(sms.parse("safe").kind, "SAFE")
+        self.assertEqual(sms.parse("hello").kind, "UNKNOWN")
+        self.assertIsNone(sms.reply_for(sms.parse(text := sms.format_ping(1.0, 2.0, 3, NOW))), text)
+        self.assertIn("pincode", sms.reply_for(sms.parse("SHELTER")))
+
+
+class ReconciliationTests(unittest.TestCase):
+    def test_counts_and_split_groups(self):
+        people = [person("a", checked_in=True), person("b", ago_min=180, pings=1), person("c", marked_safe=True)]
+        res = st.assess_all(people, [FLOOD], NOW)
+        r = reconcile(res, {"a"}, {"a": "Velachery", "b": "Velachery", "c": "Adyar"},
+                      {"a": "fam1", "b": "fam1"})
+        self.assertEqual(r.counts["in_shelter"], 1)
+        self.assertEqual(r.counts["needs_rescue"], 1)
+        self.assertEqual(r.counts["safe_elsewhere"], 1)
+        self.assertEqual(r.split_groups, ["fam1"])
+        self.assertEqual(r.by_area[0].area, "Velachery")
+
+
+if __name__ == "__main__":
+    unittest.main()

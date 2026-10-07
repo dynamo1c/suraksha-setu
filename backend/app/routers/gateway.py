@@ -1,0 +1,165 @@
+"""Inbound SMS (from the Android gateway phone) and field sensors (via the LoRa gateway)."""
+from __future__ import annotations
+
+import re
+import secrets
+from datetime import datetime
+from typing import Optional
+
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException
+from pydantic import BaseModel, Field
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from .. import models as m
+from ..config import settings
+from ..core import sms
+from ..db import get_db
+from ..services import clock, engine, live
+from ..services.geom import circle_wkt, point_wkt, to_latlon
+from .common import rebalance_in_background
+
+router = APIRouter(prefix="/api", tags=["gateways"])
+
+
+# ---------- SMS ----------
+
+class SmsIn(BaseModel):
+    from_number: str
+    body: str
+    secret: str
+    received_at: Optional[datetime] = None
+
+
+def _normalise(number: str) -> str:
+    digits = re.sub(r"\D", "", number)
+    return digits[-10:]
+
+
+def _shelter_line(s: m.Shelter) -> str:
+    phone = f" ph {s.contact_phone}" if s.contact_phone else ""
+    return f"{s.name}, {s.address}{phone}"[:120]
+
+
+@router.post("/sms/inbound")
+def sms_inbound(body: SmsIn, db: Session = Depends(get_db)):
+    if not secrets.compare_digest(body.secret, settings.sms_gateway_secret):
+        raise HTTPException(403)
+    phone = _normalise(body.from_number)
+    cmd = sms.parse(body.body)
+    em = engine.active_emergency(db)
+    c = db.scalars(select(m.Citizen).where(m.Citizen.phone == phone)).first()
+
+    # Feature-phone users may never have registered: create a minimal record so they can be tracked.
+    if c is None and cmd.kind in {"HELP", "SAFE", "SHELTER", "PING"}:
+        pin = cmd.pincode or (re.search(r"\b\d{6}\b", cmd.text).group(0) if re.search(r"\b\d{6}\b", cmd.text) else None)
+        c = m.Citizen(name=f"SMS {phone[-4:]}", phone=phone, token=secrets.token_urlsafe(32),
+                      smartphone=False, home_pincode=pin)
+        db.add(c)
+        db.commit()
+
+    shelter_line = None
+    if cmd.kind == "PING" and c and em:
+        engine.record_ping(db, em, c, cmd.lat, cmd.lon, cmd.battery_pct, cmd.sent_at, "sms")
+        live.publish("ping_sms", {"citizen_id": c.id})
+    elif cmd.kind == "HELP" and c:
+        c.sos_at, c.sos_note = clock.now(), f"[SMS] {cmd.text}"
+        db.commit()
+        live.publish("sos", {"citizen_id": c.id, "name": c.name, "phone": phone, "note": cmd.text, "via": "sms"})
+    elif cmd.kind == "SAFE" and c:
+        c.marked_safe_at = clock.now()
+        db.commit()
+        live.publish("safe", {"citizen_id": c.id, "via": "sms"})
+    elif cmd.kind == "SHELTER" and cmd.pincode:
+        options = db.scalars(select(m.Shelter).where(m.Shelter.pincode == cmd.pincode,
+                                                     m.Shelter.status == "open")).all()
+        if options:
+            shelter_line = _shelter_line(max(options, key=lambda s: s.capacity))
+    elif cmd.kind == "STATUS" and c and em:
+        a = engine.assignment_for(db, em, c)
+        if a and a.shelter_id:
+            shelter_line = _shelter_line(db.get(m.Shelter, a.shelter_id))
+
+    return {"kind": cmd.kind, "reply": sms.reply_for(cmd, shelter_line)}
+
+
+# ---------- field sensors ----------
+
+class NodeIn(BaseModel):
+    id: str = Field(pattern=r"^[A-Za-z0-9_-]{1,20}$")
+    name: str = ""
+    lat: float
+    lon: float
+    flood_threshold_cm: float = 30
+    road_block_radius_m: float = 60
+
+
+class ReadingIn(BaseModel):
+    node_id: str
+    water_cm: float
+    battery_v: Optional[float] = None
+    rssi: Optional[int] = None
+    secret: str
+
+
+CLEAR_RATIO = 0.7   # hysteresis: clear only once water drops below 70 % of the threshold
+
+
+@router.post("/sensors/nodes")
+def register_node(body: NodeIn, db: Session = Depends(get_db)):
+    n = db.get(m.SensorNode, body.id) or m.SensorNode(id=body.id)
+    n.name, n.location = body.name, point_wkt(body.lat, body.lon)
+    n.flood_threshold_cm, n.road_block_radius_m = body.flood_threshold_cm, body.road_block_radius_m
+    db.add(n)
+    db.commit()
+    return {"ok": True}
+
+
+@router.get("/sensors")
+def list_nodes(db: Session = Depends(get_db)):
+    out = []
+    for n in db.scalars(select(m.SensorNode)).all():
+        last = db.scalars(select(m.SensorReading).where(m.SensorReading.node_id == n.id)
+                          .order_by(m.SensorReading.at.desc())).first()
+        lat, lon = to_latlon(n.location)
+        block = db.get(m.RoadBlock, n.road_block_id) if n.road_block_id else None
+        out.append({"id": n.id, "name": n.name, "lat": lat, "lon": lon, "threshold_cm": n.flood_threshold_cm,
+                    "water_cm": last.water_cm if last else None, "battery_v": last.battery_v if last else None,
+                    "rssi": last.rssi if last else None, "at": last.at if last else None,
+                    "road_status": block.status if block else "clear"})
+    return out
+
+
+@router.post("/sensors/readings")
+def sensor_reading(body: ReadingIn, bg: BackgroundTasks, db: Session = Depends(get_db)):
+    if not secrets.compare_digest(body.secret, settings.sensor_secret):
+        raise HTTPException(403)
+    n = db.get(m.SensorNode, body.node_id)
+    if not n:
+        raise HTTPException(404, "unknown sensor node; register it first")
+    db.add(m.SensorReading(node_id=n.id, water_cm=body.water_cm, battery_v=body.battery_v,
+                           rssi=body.rssi, at=clock.now()))
+
+    block = db.get(m.RoadBlock, n.road_block_id) if n.road_block_id else None
+    changed = None
+    if body.water_cm >= n.flood_threshold_cm and (block is None or block.status == "cleared"):
+        if block is None:
+            lat, lon = to_latlon(n.location)
+            block = m.RoadBlock(area=circle_wkt(lat, lon, n.road_block_radius_m), source="sensor",
+                                note=f"Sensor {n.id}: water {body.water_cm:.0f} cm", created_at=clock.now())
+            db.add(block)
+            db.flush()
+            n.road_block_id = block.id
+        block.status, block.updated_at = "flooded", clock.now()
+        block.note = f"Sensor {n.id}: water {body.water_cm:.0f} cm"
+        changed = "flooded"
+    elif block is not None and block.status == "flooded" and body.water_cm < n.flood_threshold_cm * CLEAR_RATIO:
+        block.status, block.updated_at = "cleared", clock.now()
+        changed = "cleared"
+    db.commit()
+
+    live.publish("sensor", {"node_id": n.id, "water_cm": body.water_cm, "road": changed})
+    if changed:
+        live.publish("road", {"id": block.id, "status": block.status, "source": "sensor"})
+        bg.add_task(rebalance_in_background, f"sensor {n.id}: road {changed}")
+    return {"ok": True, "road": changed}

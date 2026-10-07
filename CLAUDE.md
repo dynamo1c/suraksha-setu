@@ -1,0 +1,106 @@
+# CLAUDE.md — Suraksha Setu (handoff from claude.ai planning chat, 7 Oct 2026)
+
+Read this first. It carries everything decided so far; the original chat is not available here.
+
+## The competition
+- **Seva First Innovation Challenge 2026, South Zone edition** (Ministry of Education / MIC), https://sevafirst.mic.gov.in/
+- **Level 2 (ITI/Polytechnic), Track A (Product/Technology)** — a *working prototype* is expected; judges at this level expect hands-on engineering/electronics.
+- **Theme 05 Surakshit Bharat** (Safety systems, Digital services).
+- **Hard deadline: 24 Oct 2026.** Aim to submit 23 Oct. Submission = online abstract + PDF pitch deck (≤20 MB) + public demo video link. Assume it can't be edited after submitting.
+- Judged on 6 criteria: Problem clarity, Originality, Demonstrated feasibility, Cost (per unit / per cycle, who pays), Beneficiary impact (who, how many, how much), Scalability (other districts).
+- Solo developer (the user), Polytechnic student. Has a laptop + desktop, **2 Android phones** (one for the app, one as SMS gateway), lab access for ESP32/Arduino.
+
+## The idea (user's vision — keep it whole, they want the FULL system, not a cut-down scope)
+An integrated disaster management system for **cyclones and floods** that works *alongside* existing government infrastructure.
+- **Phase 1 – before:** pull existing official data (IMD, INCOIS, CWC-type data; for the demo, free public/historical sources), show forecasts, severity, alerts on one dashboard. We do NOT try to out-predict IMD — we consume forecasts and turn them into action. The user agreed.
+- **Phase 2 – during:** evacuation, guidance and rescue, driven by a citizen app + an official/rescue dashboard.
+
+### Components
+1. **Command Dashboard (web, officials + rescue teams):** live/replayed cyclone track, wind, rain, pressure, river level, surge; severity per zone; declare emergency zone; shelters CRUD + live occupancy; mark roads blocked/flooded (plus sensor + AI risk + survivor reports); rescue queue (officials assign teams, teams update status); reconciliation (registered vs checked-in vs unaccounted, by area).
+2. **Citizen App (Android, two modes):**
+   - *Normal mode* (good network): forecasts/alerts, preparedness info, emergency contacts, family/group code. When a warning is issued it pre-downloads the offline pack (offline map tiles, shelters, safe route).
+   - *Emergency mode* (little/no network): stripped-down, battery-saving UI — assigned shelter + offline route, big I'm Safe / Need Help buttons, one-tap 112/108/101/1070/1077, "Have you reached the shelter?" prompt, location pings over data → SMS fallback → queued.
+   - Pitch line: app could be preloaded on phones.
+3. **SMS layer:** Android phone as gateway. Feature phones text `SAFE`, `HELP [msg]`, `SHELTER <pincode>`, `STATUS`. App sends `SS <lat> <lon> <battery> <unix_ts>` pings when no data.
+4. **Brain (backend):** shelter allocator, route safety (blocked areas + simple explainable AI road-risk score from elevation/rainfall/distance to river-coast/past flood points), stranded detector, reconciliation.
+5. **Field hardware:** ESP32 + JSN-SR04T waterproof ultrasonic + SX1278 LoRa (no cell network needed). Water above threshold → road auto-marked flooded on the dashboard. Parts to order: 2× ESP32, 2× SX1278, 1× JSN-SR04T, battery.
+
+### Decisions the user made
+- Shelter allocation keeps **families/groups together** only. Elderly / disabled / pregnant counts are **recorded for aftermath & supplies, NOT used in allocation**.
+- Check-in: **automatic by location**, plus an in-app "have you reached?" confirmation.
+- Location tracking permission is given beforehand, but **location is only tracked/stored during a declared emergency** (privacy by design — judges will ask).
+- Stranded detection must handle mass outages: weigh by hazard zone, merge nearby silent phones, detect area-wide silence (outage), SMS fallback. User explicitly wanted this.
+- User wants the system "fast, reliable, works no matter what, efficient" and left tech choices to Claude.
+- **Demo event: Cyclone Michaung, Chennai, Dec 2023** (cyclone + severe urban flooding, people stranded in Velachery/Pallikaranai) — chosen for maximum impact and to show off every feature. Replay real data as if live, with ~2,000 simulated citizens.
+
+## Tech stack (decided)
+- Backend: Python FastAPI + PostgreSQL/PostGIS (docker-compose). **Built — see below.**
+- Routing: self-hosted GraphHopper with per-request blocked areas (custom_model `areas` + `priority multiply_by 0`, `ch.disable`). Not set up yet; backend falls back to straight-line ×1.3 and refuses straight paths crossing blocked areas.
+- Dashboard: React + MapLibre (OpenStreetMap).
+- Citizen app: Flutter (Android), offline tiles (OSM), local storage, SMS fallback.
+- Data (free, no key, verified): Open-Meteo archive API `https://archive-api.open-meteo.com/v1/archive` (hourly precip, wind, gusts, pressure; Dec 2023 covered), Open-Meteo Flood API `/v1/flood` (GloFAS river_discharge, daily, 1984→), IBTrACS v4 (Michaung track), SRTM elevation, OSM.
+
+## Current state of the code (day 1 done)
+```
+backend/app/core/         pure-Python logic, 20 unit tests passing (python -m unittest discover -s tests, from backend/)
+  allocator.py            groups never split, capacity respected, highest hazard first, rebalance keeps valid assignments (pass 1) before placing newcomers
+  stranded.py             per-person explainable score (SOS=100; hazard 45*severity; silence up to 30; seen-once +10; low battery +5; dwell-in-zone 15–30; outage halves silence), RESCUE ≥60, WATCH ≥30; leader clustering ≤300 m (single-linkage was rejected: it chained 100 people into 3 tasks)
+  reconciliation.py, sms.py, geo.py
+backend/app/services/     engine.py (DB↔core glue), routing.py, clock.py (replay clock), live.py (WebSocket), geom.py (lat/lon ↔ PostGIS lon/lat)
+backend/app/routers/      citizens.py (X-Citizen-Token auth), official.py (/api/...), gateway.py (SMS + sensors, shared secrets)
+scripts/smoke_test.py     end-to-end test, ~27 checks on a mini Velachery scenario
+docker-compose.yml        db (postgis/postgis:16-3.4) + api
+```
+**Never run against a real database yet** (the planning environment couldn't install packages or run Docker). First job: `docker compose up -d --build`, then `python scripts/smoke_test.py` on a fresh DB, and fix whatever fails.
+
+Known gaps / ideas noted: allocator only routes to the nearest N=5 shelters per group; SMS HELP from feature phones has no location → listed at `/api/ops/sos-callbacks` for call-back; no auth on official endpoints yet (add a simple login before demo).
+
+## Schedule (deadline 24 Oct)
+| Days | Work |
+|---|---|
+| 7 Oct | Order hardware. Backend ✅ (verify with smoke test) |
+| 7–8 Oct | GraphHopper on Chennai OSM extract; Michaung data loader (Open-Meteo + IBTrACS) |
+| 9–11 Oct | Dashboard: map + data layers, shelters, road marking, declare emergency, rescue queue |
+| 12–15 Oct | Flutter app: normal mode, groups, emergency mode, offline map/route, pings, check-in, SOS, contacts |
+| 16–17 Oct | Wire allocator rebalancing + detector into UI end-to-end |
+| 18 Oct | SMS gateway app/phone + feature-phone commands |
+| 19–20 Oct | ESP32 + LoRa sensor node → dashboard; road risk model |
+| 21 Oct | Simulator (~2,000 citizens) + full end-to-end run |
+| 22 Oct | Record demo video |
+| 23 Oct | Pitch deck + abstract, submit |
+
+## The user's own words (from the planning chat, lightly trimmed)
+
+**Original idea:**
+> we build a integrated disaster management system which can be implemented alongside the existing infrastructure mainly for this demo i was thinking of building the system for cyclones and floods. for cyclone we build a dashboard / system which takes data from the sensor array already built by the gov of india we use that data to predict cyclones storms and all the things we can predict with that data and make it know to public and this was one half. the other half will be the emergency state for when the hurricane or storm is actually taking place ... similar yet dynamic for the flood part as well. so the idea is when the disaster is taking place the evacuation management rescue and guidance of citizen will be aided by a mobile app. in this system officials can mark all the allocated shelters and the people can see these allocated shelters and can be lead to these shelters accordingly. also we can manage the number of people in each shelter based on their location and other factors and shelters can be dynamically allocated. also during disasters some roads can get flooded or face a landslide thus effectively hindering people from reaching safety. we can run predictive ai based on known information that can tell about this route safety and also the officials can mark the roads which arent safe or cant be traversed on their side which they can get to know by survivor reports and emergency surveys. and also i want to add a location logger type function in the case someone has been stranded or a group of people have been stranded in a place but their location has been being logged in that danger zone for sometime or their location data has been logged once during the start and after the data stopped coming. these conditions can trigger an alert for the rescue teams to go in to that place to check and rescue survivors. it also would log the user data and recheck if all the people whose data is present have they made it to some or the other shelter. and also emergency contacts will be added for easy fast dialing to services.
+
+**On prediction:** "i want to build a integrated system with everything in one place. ill take the predictions, query that and make it easier for myself. im not against using whats already there."
+
+**On the silent-phone problem** (outage weighting, grouping, tower check, SMS fallback): "yes ... thats what i had in mind to build."
+
+**On data:** no government feed access — "we will find something like that and build a prototype and a good demo." Wants ALL data available (wind, rainfall, river level, surge) displayed even if not all used in models; use it to analyse severity and assess situations.
+
+**On users:** "mobile app for citizens with normal everyday [mode] with good network, and a resourceful bare minimum but useful ... optimized mode during an emergency, works with less to no network, does what its supposed to do. and an administrator side for officials and rescue teams. the officials can guide the teams based on the alert system, or rescue is directly handled."
+
+**On onboarding:** "we will make a download app and pitch like this can be preloaded onto phones, and sms integration can and shall be done."
+
+**On check-in:** "auto by location, also the people can be prompted on the app like have you reached."
+
+**On allocation:** "families yes. others im not sure — asking and documenting the number of pregnant women, elderly, disabled is needed for aftermath or bringing supplies to injured etc, but i dont feel accounting that would be a good idea for shelter allocation. so only families or groups of people together."
+
+**On privacy:** "the permission will be allowed beforehand but the location of people will only be tracked in the time of emergency. non-emergency times data is irrelevant."
+
+**On tech:** "i want this system of apps to be fast, reliable and should work no matter what ... and efficient."
+
+**On scope:** "i want to bring my idea into the whole thing!!!!" — build everything, not just three features.
+
+**On the demo:** "i want a demo with the most impact and it should show off everything i built."
+
+## Other files
+- `docs/Suraksha_Setu_Project_Plan.docx` — the written plan (system, tech, schedule) from the chat.
+- A Gujarat-edition manual (sfic.co.in) was shared by mistake; the user confirmed they are on the **South Zone** portal with the **24 Oct** deadline. Ignore the Gujarat rules (there "Track A" means a PSU problem).
+- The user had earlier considered (and dropped as "too small") an urban-flood response idea; don't revisit it.
+
+## How to work with this user
+- Explain clearly and simply; they're a diploma student building solo. They're energetic and want the full vision built.
+- Be honest about risks and timing; don't flatter. Keep the deep effort on allocator, stranded detector, offline mode — that's where judges will dig.

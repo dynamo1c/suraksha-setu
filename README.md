@@ -1,0 +1,65 @@
+# Suraksha Setu
+
+Integrated cyclone & flood disaster management — Seva First Innovation Challenge 2026, Theme 05 Surakshit Bharat.
+
+One platform from warning to rescue: official forecasts in, shelters allocated, safe routes out, stranded people found, everyone accounted for. Built to keep working when the network doesn't (offline packs, SMS fallback, LoRa field sensors).
+
+## What's in this folder (day 1)
+
+```
+backend/            FastAPI + PostgreSQL/PostGIS API
+  app/core/         the decision logic — pure Python, unit-tested
+    allocator.py      shelter allocation: groups kept together, capacity, danger-first, minimal-churn rebalance
+    stranded.py       stranded-person scoring, outage detection, rescue-task clustering
+    reconciliation.py who is accounted for, by area; families split between safe/unsafe
+    sms.py            SMS protocol for feature phones and no-data pings
+  app/routers/      citizen app API, official dashboard API, SMS + sensor gateways
+  app/services/     database glue, routing (GraphHopper or safe straight-line fallback), replay clock, live updates
+  tests/            unit tests for the core logic
+scripts/smoke_test.py  end-to-end test of the whole API on a mini Michaung scenario
+docker-compose.yml     database + API
+```
+
+## Run it
+
+**You need:** Docker Desktop (Windows/Mac) or Docker Engine (Linux), and Python 3.10+ for the tests.
+
+```bash
+cp .env.example .env            # on Windows: copy .env.example .env
+docker compose up -d --build
+```
+
+- API docs (try every endpoint in the browser): http://localhost:8000/docs
+- Health check: http://localhost:8000/api/health
+
+**Unit tests** (no Docker needed):
+```bash
+cd backend
+python -m unittest discover -s tests -v
+```
+
+**End-to-end smoke test** (needs the API running on a fresh database):
+```bash
+docker compose down -v && docker compose up -d --build
+python scripts/smoke_test.py
+```
+It should end with `N/N checks passed`. If anything fails, send the output back.
+
+## Key ideas (for the pitch)
+
+| Problem | What Suraksha Setu does |
+|---|---|
+| Towers fail → thousands of phones go silent → alert flood | Each person gets an explainable risk score; area-wide silence is recognised as an outage; nearby people merge into one rescue task (≤300 m, one boat team) |
+| Shelters overflow; families separated | Groups are never split; capacity is never exceeded; people in the worst zones are placed first; when a shelter closes only its people are moved |
+| Roads flood or slide during evacuation | Officials, field sensors (LoRa, no cell network) and survivor reports mark roads; routes avoid them instantly |
+| No data / feature phones | App falls back to SMS pings; anyone can text HELP, SAFE, SHELTER <pincode>, STATUS |
+| Privacy | Location is accepted **only** during a declared emergency and only inside its zone |
+| "Did everyone make it?" | Live reconciliation: in shelter / safe elsewhere / needs rescue / unaccounted, by area |
+
+## Demo replay
+
+The replay clock (`POST /api/ops/clock`) makes the whole system run on Cyclone Michaung time (Chennai, 3–5 Dec 2023), optionally sped up. Data sources (all free, no key): Open-Meteo historical weather and GloFAS flood API, IBTrACS cyclone track, SRTM elevation, OpenStreetMap.
+
+## Next
+
+Day 2: GraphHopper routing on the Chennai map, Michaung data loader. Then the dashboard, the citizen app, SMS gateway, sensor node, simulator.

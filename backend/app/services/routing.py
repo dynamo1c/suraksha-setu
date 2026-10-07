@@ -1,0 +1,110 @@
+"""Safe routing via a self-hosted GraphHopper, with a straight-line fallback.
+
+Blocked or flooded areas are sent with every request as a custom model, so
+when an official marks a road blocked, the very next route avoids it. No
+re-import of the map is needed.
+
+If GraphHopper is not configured or not reachable, distances fall back to
+straight-line x 1.3 so the rest of the system keeps working.
+"""
+from __future__ import annotations
+
+import logging
+from functools import lru_cache
+from typing import Optional, Sequence
+
+import httpx
+
+from ..config import settings
+from ..core.allocator import straight_line_distance
+from ..core.geo import LatLon, haversine_m, point_in_polygon
+
+log = logging.getLogger(__name__)
+
+
+def _custom_model(blocked: Sequence[list[LatLon]]) -> Optional[dict]:
+    if not blocked:
+        return None
+    features = [{
+        "type": "Feature", "id": f"b{i}", "properties": {},
+        "geometry": {"type": "Polygon", "coordinates": [[[lon, lat] for lat, lon in ring]]},
+    } for i, ring in enumerate(blocked)]
+    return {
+        "priority": [{"if": f"in_b{i}", "multiply_by": "0"} for i in range(len(blocked))],
+        "areas": {"type": "FeatureCollection", "features": features},
+    }
+
+
+def crosses_blocked(a: LatLon, b: LatLon, blocked: Sequence[list[LatLon]], step_m: float = 25.0) -> bool:
+    """Does the straight segment a->b pass through any blocked area? (sampled every `step_m`)"""
+    if not blocked:
+        return False
+    n = max(int(haversine_m(a, b) / step_m), 1)
+    for i in range(n + 1):
+        t = i / n
+        p = (a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t)
+        if any(point_in_polygon(p, ring) for ring in blocked):
+            return True
+    return False
+
+
+def _fallback(a: LatLon, b: LatLon, blocked: Sequence[list[LatLon]]) -> Optional[dict]:
+    if crosses_blocked(a, b, blocked):
+        return None
+    d = straight_line_distance(a, b)
+    return {"distance_m": d, "time_s": d / 1.2, "points": [a, b], "fallback": True}
+
+
+def route(a: LatLon, b: LatLon, blocked: Sequence[list[LatLon]] = (), profile: str = "foot") -> Optional[dict]:
+    """Return {"distance_m", "time_s", "points": [(lat, lon), ...]} or None if no safe route."""
+    if not settings.graphhopper_url:
+        return _fallback(a, b, blocked)
+    body = {
+        "points": [[a[1], a[0]], [b[1], b[0]]],
+        "profile": profile,
+        "points_encoded": False,
+        "instructions": True,
+        "ch.disable": True,
+    }
+    cm = _custom_model(blocked)
+    if cm:
+        body["custom_model"] = cm
+    try:
+        r = httpx.post(f"{settings.graphhopper_url}/route", json=body, timeout=10)
+    except httpx.HTTPError as e:
+        log.warning("GraphHopper unreachable (%s); using straight line", e)
+        return _fallback(a, b, blocked)
+    if r.status_code != 200:
+        return None                                  # usually "no route found" = cut off by blocks
+    path = r.json()["paths"][0]
+    return {
+        "distance_m": path["distance"],
+        "time_s": path["time"] / 1000,
+        "points": [(lat, lon) for lon, lat in path["points"]["coordinates"]],
+        "instructions": [{"text": i["text"], "distance_m": i["distance"]} for i in path.get("instructions", [])],
+        "fallback": False,
+    }
+
+
+def make_distance_fn(shelter_locs: Sequence[LatLon], blocked: Sequence[list[LatLon]]):
+    """Distance function for the allocator.
+
+    Only the nearest N shelters (straight line) are routed for each group; the
+    rest count as unreachable. That keeps a 1,500-group allocation to a few
+    thousand route calls instead of 60,000.
+    """
+    n = settings.shelters_considered
+    blocked_t = tuple(tuple(r) for r in blocked)
+
+    @lru_cache(maxsize=None)
+    def nearest(a: LatLon) -> frozenset:
+        return frozenset(sorted(shelter_locs, key=lambda s: haversine_m(a, s))[:n])
+
+    @lru_cache(maxsize=None)
+    def dist(a: LatLon, b: LatLon) -> Optional[float]:
+        if b not in nearest(a):
+            return None
+        r = route(a, b, [list(x) for x in blocked_t])
+        return None if r is None else r["distance_m"]
+
+    return dist

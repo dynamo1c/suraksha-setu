@@ -1,0 +1,157 @@
+"""End-to-end smoke test against a running API (no extra packages needed).
+
+    python scripts/smoke_test.py              # defaults to http://localhost:8000
+    python scripts/smoke_test.py http://192.168.1.10:8000
+
+Plays a mini Cyclone Michaung scenario in Velachery, Chennai, and checks every
+major feature. Run it on a fresh database (docker compose down -v; up -d).
+"""
+import json
+import random
+import sys
+import urllib.error
+import urllib.request
+
+API = (sys.argv[1] if len(sys.argv) > 1 else "http://localhost:8000").rstrip("/")
+SECRET = "change-me"
+results = []
+
+
+def call(method, path, body=None, token=None, expect=200):
+    req = urllib.request.Request(API + path, method=method,
+                                 data=json.dumps(body).encode() if body is not None else None,
+                                 headers={"Content-Type": "application/json",
+                                          **({"X-Citizen-Token": token} if token else {})})
+    try:
+        with urllib.request.urlopen(req, timeout=60) as r:
+            status, data = r.status, r.read()
+    except urllib.error.HTTPError as e:
+        status, data = e.code, e.read()
+    out = json.loads(data) if data else None
+    if status != expect:
+        raise AssertionError(f"{method} {path} -> {status}: {out}")
+    return out
+
+
+def check(name, cond, detail=""):
+    results.append((name, bool(cond)))
+    print(("PASS " if cond else "FAIL ") + name + (f"  [{detail}]" if detail and not cond else ""))
+
+
+def box(lat, lon, d):
+    return [[lat - d, lon - d], [lat - d, lon + d], [lat + d, lon + d], [lat + d, lon - d]]
+
+
+VELACHERY = (12.9791, 80.2209)
+phone = lambda: "9" + "".join(random.choice("0123456789") for _ in range(9))  # noqa: E731
+
+print(f"Testing {API}\n")
+check("health", call("GET", "/api/health")["ok"])
+
+# Replay starts on the morning of 4 Dec 2023, as Michaung's rain peaks over Chennai.
+call("POST", "/api/ops/clock", {"at": "2023-12-04T03:00:00Z", "speed": 1})
+
+# Pings outside an emergency must NOT be stored (privacy).
+r0 = call("POST", "/api/citizens/register", {"name": "Early Bird", "phone": phone()})
+idle = call("POST", "/api/citizens/ping", {"lat": VELACHERY[0], "lon": VELACHERY[1]}, token=r0["token"])
+check("no tracking without an emergency", idle["tracking"] is False and idle["stored"] == 0)
+
+em = call("POST", "/api/emergencies", {"name": "Cyclone Michaung (replay)", "kind": "cyclone",
+                                       "zone": box(12.98, 80.22, 0.08)})
+check("declare emergency", em["id"] > 0)
+call("POST", "/api/hazards", {"kind": "flood", "severity": 0.9, "area": box(*VELACHERY, 0.01)})
+
+s_near = call("POST", "/api/shelters", {"name": "Govt School A", "lat": 12.990, "lon": 80.232, "capacity": 4,
+                                        "pincode": "600042", "address": "Velachery Main Rd"})["id"]
+s_far = call("POST", "/api/shelters", {"name": "Community Hall B", "lat": 13.005, "lon": 80.245, "capacity": 50,
+                                       "pincode": "600020", "address": "Adyar"})["id"]
+
+# A family of three, plus three people on their own.
+fam = call("POST", "/api/citizens/register", {"name": "Lakshmi", "phone": phone(), "create_group": True,
+                                              "home_pincode": "600042"})
+code = fam["group_code"]
+check("family group created", bool(code))
+members = [fam] + [call("POST", "/api/citizens/register", {"name": n, "phone": phone(), "group_code": code,
+                                                           "home_pincode": "600042"}) for n in ("Ravi", "Meena")]
+solos = [call("POST", "/api/citizens/register", {"name": n, "phone": phone(), "home_pincode": "600042"})
+         for n in ("Arjun", "Fatima", "Joseph")]
+everyone = members + solos
+for i, p in enumerate(everyone):
+    r = call("POST", "/api/citizens/ping", {"lat": VELACHERY[0] + i * 1e-4, "lon": VELACHERY[1], "battery_pct": 60},
+             token=p["token"])
+check("pings stored during emergency", r["tracking"] and r["stored"] == 1)
+
+alloc = call("POST", "/api/ops/allocate")
+check("everyone allocated", alloc["unassigned"] == 0 and alloc["people"] == 6, alloc)
+fam_shelters = {call("GET", "/api/citizens/me", token=p["token"])["shelter"]["id"] for p in members}
+check("family kept together", len(fam_shelters) == 1, fam_shelters)
+shelters = {s["id"]: s for s in call("GET", "/api/shelters")}
+check("capacity respected", shelters[s_near]["assigned"] <= 4, shelters[s_near])
+
+pack = call("GET", "/api/citizens/offline-pack", token=solos[0]["token"])
+check("offline pack has shelters, contacts, hazards",
+      len(pack["shelters"]) == 2 and pack["contacts"] and pack["hazards"])
+
+# Shelter A floods and closes -> its people move to B, nobody else moves.
+call("PATCH", f"/api/shelters/{s_near}", {"status": "closed"})
+moved = call("POST", "/api/ops/allocate")
+after = {call("GET", "/api/citizens/me", token=p["token"])["shelter"]["id"] for p in everyone}
+check("shelter closed -> everyone rerouted to open shelter", after == {s_far}, after)
+call("PATCH", f"/api/shelters/{s_near}", {"status": "open"})
+
+# Joseph walks into the shelter -> automatic check-in.
+far = shelters[s_far]
+r = call("POST", "/api/citizens/ping", {"lat": far["lat"], "lon": far["lon"], "battery_pct": 40},
+         token=solos[2]["token"])
+check("auto check-in at shelter", r["checked_in"], r)
+
+# Fatima marks herself safe, Arjun presses SOS.
+call("POST", "/api/citizens/safe", token=solos[1]["token"])
+call("POST", "/api/citizens/sos", {"note": "water at chest level", "lat": VELACHERY[0], "lon": VELACHERY[1]},
+     token=solos[0]["token"])
+
+# Three hours pass. The family's phones went silent inside the flood zone.
+call("POST", "/api/ops/clock", {"at": "2023-12-04T06:00:00Z", "speed": 1})
+det = call("POST", "/api/ops/detect")
+tasks = call("GET", "/api/ops/rescue-tasks")
+ids_in_tasks = {p["id"] for t in tasks for p in t["people"]}
+fam_ids = {p["citizen_id"] for p in members}
+check("silent family in flood zone -> rescue task", fam_ids <= ids_in_tasks, tasks)
+check("SOS person in a rescue task", solos[0]["citizen_id"] in ids_in_tasks)
+check("safe / checked-in people NOT in tasks",
+      solos[1]["citizen_id"] not in ids_in_tasks and solos[2]["citizen_id"] not in ids_in_tasks)
+check("nearby people merged into one task", len(tasks) == 1, [len(t["people"]) for t in tasks])
+check("tasks explain themselves", all(t["reasons"] for t in tasks))
+
+call("PATCH", f"/api/ops/rescue-tasks/{tasks[0]['id']}", {"status": "assigned", "team": "NDRF Boat 3"})
+call("POST", "/api/ops/detect")
+again = call("GET", "/api/ops/rescue-tasks")
+check("assigned task survives re-detection", any(t["team"] == "NDRF Boat 3" for t in again))
+
+# Feature-phone user with no app texts for help.
+sms = call("POST", "/api/sms/inbound", {"from_number": "+91 " + phone(), "body": "HELP 600042 roof", "secret": SECRET})
+check("SMS HELP from unregistered phone accepted", sms["kind"] == "HELP" and "HELP received" in sms["reply"])
+cb = call("GET", "/api/ops/sos-callbacks")
+check("SMS HELP without location shows in call-back list", any("roof" in (c["note"] or "") for c in cb), cb)
+sms2 = call("POST", "/api/sms/inbound", {"from_number": phone(), "body": "SHELTER 600042", "secret": SECRET})
+check("SMS SHELTER <pincode> replies with a shelter", "Govt School A" in (sms2["reply"] or ""), sms2)
+call("POST", "/api/sms/inbound", {"from_number": phone(), "body": "HELP", "secret": "wrong"}, expect=403)
+check("SMS gateway rejects wrong secret", True)
+
+# Field sensor sees water rising on a road.
+call("POST", "/api/sensors/nodes", {"id": "SN-01", "name": "Velachery subway", "lat": 12.985, "lon": 80.226})
+r = call("POST", "/api/sensors/readings", {"node_id": "SN-01", "water_cm": 45, "secret": SECRET})
+roads = call("GET", "/api/roads")
+check("sensor above threshold -> road marked flooded", r["road"] == "flooded" and any(x["source"] == "sensor" for x in roads))
+r = call("POST", "/api/sensors/readings", {"node_id": "SN-01", "water_cm": 25, "secret": SECRET})
+check("hysteresis: 25 cm does not clear yet", r["road"] is None)
+r = call("POST", "/api/sensors/readings", {"node_id": "SN-01", "water_cm": 10, "secret": SECRET})
+check("water falls -> road cleared", r["road"] == "cleared")
+
+rec = call("GET", "/api/ops/reconciliation")
+check("reconciliation counts people", rec["total"] >= 7 and rec["counts"].get("in_shelter") == 1, rec["counts"])
+
+call("DELETE", "/api/ops/clock")
+passed = sum(ok for _, ok in results)
+print(f"\n{passed}/{len(results)} checks passed")
+sys.exit(0 if passed == len(results) else 1)

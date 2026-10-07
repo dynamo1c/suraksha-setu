@@ -1,0 +1,216 @@
+"""Glue between the database and the core algorithms.
+
+Loads the current state of an emergency from PostGIS, runs the pure-Python
+core (allocator, stranded detector, reconciliation) and writes results back.
+"""
+from __future__ import annotations
+
+from collections import defaultdict
+from datetime import datetime
+from typing import Optional
+
+from sqlalchemy import func, select
+from sqlalchemy.orm import Session
+
+from .. import models as m
+from ..core import allocator as al
+from ..core import stranded as st
+from ..core.geo import LatLon, centroid, haversine_m
+from ..core.reconciliation import reconcile
+from . import clock, routing
+from .geom import point_wkt, to_latlon, to_ring
+
+CHECKIN_RADIUS_M = 75.0
+
+
+# ---------- loading ----------
+
+def active_emergency(db: Session) -> Optional[m.Emergency]:
+    return db.scalars(select(m.Emergency).where(m.Emergency.active.is_(True))
+                      .order_by(m.Emergency.declared_at.desc())).first()
+
+
+def hazard_zones(db: Session, em: m.Emergency) -> list[st.HazardZone]:
+    rows = db.scalars(select(m.HazardZone).where(m.HazardZone.emergency_id == em.id)).all()
+    return [st.HazardZone(str(z.id), to_ring(z.area), z.severity, z.kind) for z in rows]
+
+
+def blocked_areas(db: Session) -> list[list[LatLon]]:
+    rows = db.scalars(select(m.RoadBlock).where(m.RoadBlock.status.in_(("blocked", "flooded")))).all()
+    return [to_ring(r.area) for r in rows]
+
+
+def checked_in(db: Session, em: m.Emergency) -> dict[int, int]:
+    """citizen_id -> shelter_id (latest check-in)."""
+    rows = db.execute(select(m.CheckIn.citizen_id, m.CheckIn.shelter_id)
+                      .where(m.CheckIn.emergency_id == em.id).order_by(m.CheckIn.at)).all()
+    return {c: s for c, s in rows}
+
+
+def _pings_by_citizen(db: Session, em: m.Emergency):
+    rows = db.execute(
+        select(m.Ping.citizen_id, m.Ping.sent_at, func.ST_Y(m.Ping.location), func.ST_X(m.Ping.location),
+               m.Ping.battery_pct)
+        .where(m.Ping.emergency_id == em.id).order_by(m.Ping.citizen_id, m.Ping.sent_at)
+    ).all()
+    out: dict[int, list] = defaultdict(list)
+    for cid, ts, lat, lon, bat in rows:
+        out[cid].append((ts, (lat, lon), bat))
+    return out
+
+
+def person_statuses(db: Session, em: m.Emergency, zones: list[st.HazardZone]) -> list[st.PersonStatus]:
+    pings = _pings_by_citizen(db, em)
+    inside = checked_in(db, em)
+    people = []
+    for c in db.scalars(select(m.Citizen)).all():
+        hist = pings.get(c.id, [])
+        last = hist[-1] if hist else None
+        people.append(st.PersonStatus(
+            id=str(c.id),
+            last_location=last[1] if last else None,
+            last_ping_at=last[0] if last else None,
+            ping_count=len(hist),
+            battery_pct=last[2] if last else None,
+            dwell_in_hazard_s=st.dwell_time_s([(t, loc) for t, loc, _ in hist[-50:]], zones) if hist else 0.0,
+            checked_in=c.id in inside,
+            marked_safe=c.marked_safe_at is not None and c.marked_safe_at >= em.declared_at
+            and not (c.sos_at and c.sos_at > c.marked_safe_at),
+            sos=c.sos_at is not None and c.sos_at >= em.declared_at
+            and not (c.marked_safe_at and c.marked_safe_at > c.sos_at),
+            group_id=str(c.group_id) if c.group_id else None,
+        ))
+    return people
+
+
+# ---------- allocation ----------
+
+def unit_key(c: m.Citizen) -> str:
+    return f"g:{c.group_id}" if c.group_id else f"c:{c.id}"
+
+
+def run_allocation(db: Session, em: m.Emergency) -> dict:
+    zones = hazard_zones(db, em)
+    people = {p.id: p for p in person_statuses(db, em, zones)}
+    inside = checked_in(db, em)
+
+    members: dict[str, list[st.PersonStatus]] = defaultdict(list)
+    for c in db.scalars(select(m.Citizen)).all():
+        p = people[str(c.id)]
+        if c.id in inside or p.marked_safe or p.last_location is None:
+            continue
+        members[unit_key(c)].append(p)
+
+    units = []
+    for key, ps in members.items():
+        loc = centroid(p.last_location for p in ps)
+        z = st.hazard_at(loc, zones)
+        units.append(al.Unit(key, loc, len(ps), z.severity if z else 0.0))
+
+    occupied: dict[int, int] = defaultdict(int)
+    for _, sid in inside.items():
+        occupied[sid] += 1
+    shelters_db = db.scalars(select(m.Shelter)).all()
+    shelters = [al.Shelter(str(s.id), to_latlon(s.location), s.capacity, occupied[s.id], s.status == "open")
+                for s in shelters_db]
+
+    existing = {a.unit_key: a for a in db.scalars(
+        select(m.Assignment).where(m.Assignment.emergency_id == em.id)).all()}
+    previous = {k: (str(a.shelter_id) if a.shelter_id else None) for k, a in existing.items()}
+
+    dist = routing.make_distance_fn([s.location for s in shelters if s.open], blocked_areas(db))
+    result = al.rebalance(units, shelters, previous, dist)
+
+    now = clock.now()
+    for key, a in result.assignments.items():
+        row = existing.get(key) or m.Assignment(emergency_id=em.id, unit_key=key)
+        row.shelter_id = int(a.shelter_id) if a.shelter_id else None
+        row.distance_m = a.distance_m
+        row.reason = a.reason
+        row.updated_at = now
+        db.add(row)
+    db.commit()
+    return {
+        "units": len(units),
+        "people": sum(u.size for u in units),
+        "unassigned": len(result.unassigned),
+        "moved": result.changed,
+        "load": {k: v + occupied[int(k)] for k, v in result.load.items()},
+    }
+
+
+def assignment_for(db: Session, em: m.Emergency, c: m.Citizen) -> Optional[m.Assignment]:
+    return db.scalars(select(m.Assignment).where(m.Assignment.emergency_id == em.id,
+                                                 m.Assignment.unit_key == unit_key(c))).first()
+
+
+# ---------- pings & check-in ----------
+
+def record_ping(db: Session, em: m.Emergency, c: m.Citizen, lat: float, lon: float,
+                battery: Optional[int], sent_at: datetime, source: str) -> Optional[m.CheckIn]:
+    db.add(m.Ping(citizen_id=c.id, emergency_id=em.id, location=point_wkt(lat, lon),
+                  battery_pct=battery, source=source, sent_at=sent_at, received_at=clock.now()))
+    ci = None
+    a = assignment_for(db, em, c)
+    if a and a.shelter_id:
+        s = db.get(m.Shelter, a.shelter_id)
+        already = db.scalars(select(m.CheckIn).where(m.CheckIn.emergency_id == em.id,
+                                                     m.CheckIn.citizen_id == c.id)).first()
+        if s and not already and haversine_m((lat, lon), to_latlon(s.location)) <= CHECKIN_RADIUS_M:
+            ci = m.CheckIn(emergency_id=em.id, citizen_id=c.id, shelter_id=s.id, method="auto", at=sent_at)
+            db.add(ci)
+    db.commit()
+    return ci
+
+
+# ---------- rescue ----------
+
+def run_detector(db: Session, em: m.Emergency) -> dict:
+    zones = hazard_zones(db, em)
+    people = person_statuses(db, em, zones)
+    now = clock.now()
+    assessments = st.assess_all(people, zones, now)
+
+    # People already in a task a team has picked up are not re-clustered.
+    taken = set()
+    for t in db.scalars(select(m.RescueTask).where(
+            m.RescueTask.emergency_id == em.id,
+            m.RescueTask.status.in_(("assigned", "en_route")))).all():
+        taken.update(str(x) for x in t.citizen_ids)
+
+    # Open (unclaimed) suggestions are recomputed from scratch each run.
+    for t in db.scalars(select(m.RescueTask).where(m.RescueTask.emergency_id == em.id,
+                                                   m.RescueTask.status == "open")).all():
+        db.delete(t)
+
+    pool = [p for p in people if p.id not in taken]
+    tasks = st.cluster(pool, assessments)
+    for t in tasks:
+        db.add(m.RescueTask(
+            emergency_id=em.id, location=point_wkt(*t.location),
+            citizen_ids=[int(x) for x in t.person_ids], priority=t.priority, max_score=t.max_score,
+            outage_area=t.outage_area, reasons=t.reasons, status="open", created_at=now, updated_at=now,
+        ))
+    db.commit()
+
+    counts = defaultdict(int)
+    for a in assessments.values():
+        counts[a.status] += 1
+    return {"at": now.isoformat(), "tasks": len(tasks), "statuses": dict(counts)}
+
+
+def assessments_now(db: Session, em: m.Emergency) -> tuple[list[st.PersonStatus], dict[str, st.Assessment]]:
+    zones = hazard_zones(db, em)
+    people = person_statuses(db, em, zones)
+    return people, st.assess_all(people, zones, clock.now())
+
+
+def reconciliation(db: Session, em: m.Emergency):
+    _, assessments = assessments_now(db, em)
+    citizens = db.scalars(select(m.Citizen)).all()
+    return reconcile(
+        assessments,
+        {str(cid) for cid in checked_in(db, em)},
+        {str(c.id): c.home_pincode or "unknown" for c in citizens},
+        {str(c.id): str(c.group_id) for c in citizens if c.group_id},
+    )

@@ -1,0 +1,75 @@
+"""Suraksha Setu backend.
+
+Run locally:   uvicorn app.main:app --reload
+API docs:      http://localhost:8000/docs
+"""
+from __future__ import annotations
+
+import asyncio
+import logging
+from contextlib import asynccontextmanager
+
+from fastapi import FastAPI, WebSocket, WebSocketDisconnect
+from fastapi.middleware.cors import CORSMiddleware
+
+from .config import settings
+from .db import SessionLocal, init_db
+from .routers import citizens, gateway, official
+from .services import clock, engine, live
+
+logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+log = logging.getLogger("suraksha")
+
+
+def _detector_tick() -> None:
+    db = SessionLocal()
+    try:
+        em = engine.active_emergency(db)
+        if em:
+            live.publish("rescue", engine.run_detector(db, em))
+    except Exception:
+        log.exception("detector run failed")
+    finally:
+        db.close()
+
+
+async def _detector_loop() -> None:
+    """While an emergency is active, re-score everyone every `detector_interval_s` seconds."""
+    while True:
+        await asyncio.sleep(settings.detector_interval_s)
+        await asyncio.to_thread(_detector_tick)
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    init_db()
+    live.bind_loop(asyncio.get_running_loop())
+    task = asyncio.create_task(_detector_loop())
+    log.info("Suraksha Setu API ready")
+    yield
+    task.cancel()
+
+
+app = FastAPI(title="Suraksha Setu API", version="0.1.0", lifespan=lifespan,
+              description="Integrated cyclone & flood disaster management: shelters, safe routes, "
+                          "stranded-person detection, SMS fallback and field sensors.")
+app.add_middleware(CORSMiddleware, allow_origins=settings.cors_origins.split(","),
+                   allow_methods=["*"], allow_headers=["*"])
+app.include_router(citizens.router)
+app.include_router(official.router)
+app.include_router(gateway.router)
+
+
+@app.get("/api/health")
+def health():
+    return {"ok": True, "clock": clock.status()}
+
+
+@app.websocket("/ws")
+async def ws(websocket: WebSocket):
+    await live.connect(websocket)
+    try:
+        while True:
+            await websocket.receive_text()     # dashboards only listen; this keeps the socket open
+    except WebSocketDisconnect:
+        live.disconnect(websocket)
