@@ -232,6 +232,31 @@ def cluster(people: Sequence[PersonStatus], assessments: dict[str, Assessment],
     return tasks
 
 
+def match_tasks(old: dict[int, set[str]], new: Sequence[set[str]]) -> dict[int, int]:
+    """Match freshly clustered tasks to the previous run's open tasks.
+
+    Returns {index in `new`: old task id}. A new task keeps an old task's id when
+    it still contains at least half of that old task's people, so the dashboard's
+    task ids stay stable between detector runs (an official clicking "assign" must
+    not hit a task that was just deleted and recreated under a new id). Greedy,
+    biggest overlap first; each old id is used at most once.
+    """
+    pairs = []
+    for i, ids in enumerate(new):
+        for oid, prev in old.items():
+            shared = len(ids & prev)
+            if prev and 2 * shared >= len(prev):
+                pairs.append((-shared, oid, i))
+    pairs.sort()
+    out: dict[int, int] = {}
+    used: set[int] = set()
+    for _, oid, i in pairs:
+        if i not in out and oid not in used:
+            out[i] = oid
+            used.add(oid)
+    return out
+
+
 def dwell_time_s(pings: Sequence[tuple[datetime, LatLon]], zones: Sequence[HazardZone]) -> float:
     """Continuous time spent inside any hazard zone, ending at the latest ping."""
     if not pings:

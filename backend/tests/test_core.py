@@ -133,6 +133,20 @@ class StrandedTests(unittest.TestCase):
         pings.insert(0, (NOW - timedelta(minutes=120), (13.08, 80.27)))   # was outside earlier
         self.assertEqual(st.dwell_time_s(pings, [FLOOD]), 90 * 60)
 
+    def test_task_keeps_id_when_people_mostly_same(self):
+        old = {7: {"a", "b", "c"}, 9: {"x", "y"}}
+        new = [{"x", "y", "z"}, {"a", "b", "c", "d"}]          # both grew a little, order swapped
+        self.assertEqual(st.match_tasks(old, new), {0: 9, 1: 7})
+
+    def test_task_split_reuses_old_id_only_once(self):
+        old = {7: {"a", "b", "c", "d"}}
+        new = [{"a", "b"}, {"c", "d", "e"}]                    # split in two, each holds half
+        m = st.match_tasks(old, new)
+        self.assertEqual(list(m.values()), [7])                 # id reused once, never twice
+
+    def test_unrelated_task_gets_new_id(self):
+        self.assertEqual(st.match_tasks({7: {"a", "b", "c"}}, [{"a", "x", "y", "z"}]), {})
+
 
 class SmsTests(unittest.TestCase):
     def test_ping_roundtrip(self):

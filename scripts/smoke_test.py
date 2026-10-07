@@ -123,6 +123,11 @@ check("safe / checked-in people NOT in tasks",
 check("nearby people merged into one task", len(tasks) == 1, [len(t["people"]) for t in tasks])
 check("tasks explain themselves", all(t["reasons"] for t in tasks))
 
+call("POST", "/api/ops/detect")    # the background detector re-runs every minute
+rerun = call("GET", "/api/ops/rescue-tasks")
+check("open task keeps its id when the detector re-runs",
+      [t["id"] for t in rerun] == [t["id"] for t in tasks], ([t["id"] for t in tasks], [t["id"] for t in rerun]))
+
 call("PATCH", f"/api/ops/rescue-tasks/{tasks[0]['id']}", {"status": "assigned", "team": "NDRF Boat 3"})
 call("POST", "/api/ops/detect")
 again = call("GET", "/api/ops/rescue-tasks")

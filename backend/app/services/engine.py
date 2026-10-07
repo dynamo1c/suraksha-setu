@@ -184,19 +184,26 @@ def run_detector(db: Session, em: m.Emergency) -> dict:
             m.RescueTask.status.in_(("assigned", "en_route")))).all():
         taken.update(str(x) for x in t.citizen_ids)
 
-    # Open (unclaimed) suggestions are recomputed from scratch each run.
-    for t in db.scalars(select(m.RescueTask).where(m.RescueTask.emergency_id == em.id,
-                                                   m.RescueTask.status == "open")).all():
-        db.delete(t)
+    # Open (unclaimed) suggestions are recomputed each run, but a task that still holds
+    # mostly the same people keeps its id, so the dashboard never loses a task under the
+    # official's cursor. Open tasks that no longer match anything are removed.
+    open_rows = {t.id: t for t in db.scalars(select(m.RescueTask).where(
+        m.RescueTask.emergency_id == em.id, m.RescueTask.status == "open")).all()}
 
     pool = [p for p in people if p.id not in taken]
     tasks = st.cluster(pool, assessments)
-    for t in tasks:
-        db.add(m.RescueTask(
-            emergency_id=em.id, location=point_wkt(*t.location),
-            citizen_ids=[int(x) for x in t.person_ids], priority=t.priority, max_score=t.max_score,
-            outage_area=t.outage_area, reasons=t.reasons, status="open", created_at=now, updated_at=now,
-        ))
+    matched = st.match_tasks({tid: {str(x) for x in t.citizen_ids} for tid, t in open_rows.items()},
+                             [set(t.person_ids) for t in tasks])
+    for i, t in enumerate(tasks):
+        row = open_rows.pop(matched[i]) if i in matched else m.RescueTask(
+            emergency_id=em.id, status="open", created_at=now)
+        row.location = point_wkt(*t.location)
+        row.citizen_ids = [int(x) for x in t.person_ids]
+        row.priority, row.max_score = t.priority, t.max_score
+        row.outage_area, row.reasons, row.updated_at = t.outage_area, t.reasons, now
+        db.add(row)
+    for row in open_rows.values():
+        db.delete(row)
     db.commit()
 
     counts = defaultdict(int)

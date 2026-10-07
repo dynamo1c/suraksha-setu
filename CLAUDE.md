@@ -42,7 +42,7 @@ An integrated disaster management system for **cyclones and floods** that works 
 
 ## Current state of the code (end of 7 Oct session: backend verified + all Day-2 work done)
 ```
-backend/app/core/         pure-Python logic, 27 unit tests passing (python -m unittest discover -s tests, from backend/)
+backend/app/core/         pure-Python logic, 30 unit tests passing (python -m unittest discover -s tests, from backend/)
   allocator.py            groups never split, capacity respected, highest hazard first, rebalance keeps valid assignments (pass 1) before placing newcomers
   stranded.py             per-person explainable score (SOS=100; hazard 45*severity; silence up to 30; seen-once +10; low battery +5; dwell-in-zone 15–30; outage halves silence), RESCUE ≥60, WATCH ≥30; leader clustering ≤300 m (single-linkage was rejected: it chained 100 people into 3 tasks)
   severity.py             area score 0..1: rain_24h (IMD bands) .45, hourly intensity .15, gust .15, river vs Nov-median normal .25 faded 3→8 km; LOW/MODERATE/HIGH/SEVERE at .2/.4/.6; reasons list
@@ -51,7 +51,7 @@ backend/app/services/     engine.py (DB↔core glue; allocation serialized by a 
 backend/app/routers/      citizens.py (X-Citizen-Token auth), official.py (/api/..., incl. GET /api/route car|foot), gateway.py (SMS + sensors), data.py (/api/data/*: storm, weather, rivers, severity, import; reads limited to replay-clock now)
 backend/app/db.py         init_db + UPGRADES list (idempotent ALTERs for older DBs; no Alembic)
 graphhopper/              Dockerfile + config.yml (GH 11.1, foot+car, CH+LM; `import.osm.ignored_highways: ""` is mandatory in 11)
-scripts/smoke_test.py     end-to-end, 25 checks (needs a fresh DB): 25/25 with and without GraphHopper
+scripts/smoke_test.py     end-to-end, 26 checks (needs a fresh DB): 26/26 with and without GraphHopper
 scripts/route_demo.py     proves a route goes around a road blocked via POST /api/roads (foot + car)
 scripts/load_michaung.py  stdlib-only loader, caches to data/raw/, --offline works; POSTs /api/data/import (replace-style)
 scripts/seed_demo.py      re-runnable: sets clock 2023-12-03T12:00Z, declares emergency, 7 approx. hazard zones, 36 "DEMO" shelters (15,650 places)
@@ -65,7 +65,7 @@ Data facts (verified): Michaung has 49 track points; peak 55 kt, SCS, 986 hPa (I
 Machine: Windows 11, Python 3.14 on host, 32 GB RAM. Docker Desktop 4.94 is installed **per-user** at `%LOCALAPPDATA%\Programs\DockerDesktop` and its `resources\bin` was not on PATH in the first session (prepend it, or restart the app). Node 24. No Flutter/Java yet (Flutter needed by 12 Oct).
 
 Known gaps / to do:
-- **Rescue task IDs churn**: run_detector deletes and recreates open tasks every 60 s, so an official clicking "assign" can hit a vanished id. Fix before building the dashboard rescue queue: keep the id when the same people are still clustered.
+- ~~Rescue task IDs churn~~ fixed 7 Oct: `stranded.match_tasks` keeps an open task's id while it still holds ≥ half its people (smoke check added, 26 checks).
 - Allocator does not exclude shelters inside hazard zones (seed keeps them outside); consider excluding/penalising.
 - Severity is computed live and NOT written into hazard_zones.severity (officials stay in control); could add an "apply suggested severity" button.
 - Allocation = up to 5 route calls per unit (~10 ms each with GH): ~2,000 people ≈ 10–40 s per full rebalance. Parallelise route calls if the simulator shows it's too slow.
