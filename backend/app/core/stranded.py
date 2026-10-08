@@ -41,6 +41,9 @@ OUTAGE_RATIO = 0.6                 # >=60 % of phones in a cell silent -> outage
 OUTAGE_MIN_PHONES = 5
 CLUSTER_RADIUS_M = 300.0
 
+SOS_PRIORITY_BONUS = 25.0         # a confirmed SOS outranks risk inferred from silence alone
+MAX_TASK_REASONS = 5
+
 RESCUE_THRESHOLD = 60
 WATCH_THRESHOLD = 30
 
@@ -214,22 +217,56 @@ def cluster(people: Sequence[PersonStatus], assessments: dict[str, Assessment],
     for members in groups:
         ids = sorted(m.id for m in members)
         scores = [assessments[m.id].score for m in members]
-        reason_counts = Counter(
-            r.split(" (")[0] if r.startswith("silent") else r
-            for m in members for r in assessments[m.id].reasons
-        )
+        reasons, sos = task_reasons([assessments[m.id] for m in members])
         max_score = max(scores)
         tasks.append(RescueTask(
             id="T-" + ids[0],
             location=centroid(m.last_location for m in members),
             person_ids=ids,
             max_score=max_score,
-            priority=round(max_score + 10.0 * math.log2(len(members)), 1),
+            priority=round(max_score + 10.0 * math.log2(len(members)) + (SOS_PRIORITY_BONUS if sos else 0.0), 1),
             outage_area=any(assessments[m.id].outage_area for m in members),
-            reasons=[f"{r} ×{n}" if n > 1 else r for r, n in reason_counts.most_common(4)],
+            reasons=reasons,
         ))
     tasks.sort(key=lambda t: (-t.priority, t.id))
     return tasks
+
+
+def _duration(mins: int) -> str:
+    return f"{mins // 60} h" if mins >= 120 else f"{mins} min"
+
+
+def task_reasons(members: Sequence[Assessment], limit: int = MAX_TASK_REASONS) -> tuple[list[str], int]:
+    """Summarise the members' reasons for the rescue team, most important first.
+
+    A confirmed SOS is always listed first (it must never be hidden behind more common
+    reasons), and the per-person silence lines are merged into one "silent up to ..."
+    line. Returns (reasons, number of people who pressed SOS).
+    """
+    sos = 0
+    silences: list[int] = []
+    dwells: list[int] = []
+    other: Counter = Counter()
+    for a in members:
+        for r in a.reasons:
+            if r == "SOS pressed":
+                sos += 1
+            elif r.startswith("silent "):
+                silences.append(int(r.split()[1]))
+            elif r.startswith("stuck in hazard zone for "):
+                dwells.append(int(r.split()[5]))
+            else:
+                other[r] += 1
+    times = lambda n: f" ×{n}" if n > 1 else ""  # noqa: E731
+    ranked = list(other.items())
+    for minutes, what in ((silences, "silent"), (dwells, "stuck in hazard zone")):
+        if minutes:
+            top = _duration(max(minutes))
+            ranked.append((f"{what} up to {top}" if len(minutes) > 1 else f"{what} {top}", len(minutes)))
+    ranked.sort(key=lambda x: -x[1])
+    out = [f"SOS pressed{times(sos)}"] if sos else []
+    out += [f"{r}{times(n)}" for r, n in ranked]
+    return out[:limit], sos
 
 
 def match_tasks(old: dict[int, set[str]], new: Sequence[set[str]]) -> dict[int, int]:

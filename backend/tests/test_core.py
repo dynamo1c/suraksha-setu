@@ -133,6 +133,30 @@ class StrandedTests(unittest.TestCase):
         pings.insert(0, (NOW - timedelta(minutes=120), (13.08, 80.27)))   # was outside earlier
         self.assertEqual(st.dwell_time_s(pings, [FLOOD]), 90 * 60)
 
+    def test_sos_reason_never_hidden_and_silence_merged(self):
+        silent = [st.Assessment(str(i), 80, "RESCUE", ["last seen inside flood zone (severity 90%)",
+                                                         "seen only once, at the start of the emergency",
+                                                         f"silent {500 + i} min", "battery was 9% (phone likely dead)"])
+                  for i in range(4)]
+        sos = st.Assessment("s", 100, "RESCUE", ["SOS pressed"])
+        reasons, n_sos = st.task_reasons(silent + [sos])
+        self.assertEqual(reasons[0], "SOS pressed")
+        self.assertEqual(n_sos, 1)
+        self.assertIn("silent up to 8 h ×4", reasons)
+        self.assertFalse(any(r.startswith("silent 50") for r in reasons))
+
+    def test_dwell_reasons_merged(self):
+        stuck = [st.Assessment(str(i), 70, "RESCUE", [f"stuck in hazard zone for {880 + i} min"]) for i in range(3)]
+        self.assertEqual(st.task_reasons(stuck)[0], ["stuck in hazard zone up to 14 h ×3"])
+
+    def test_lone_sos_outranks_silent_family(self):
+        fam = [st.PersonStatus(f"f{i}", (12.9791 + i * 1e-5, 80.2209), NOW - timedelta(hours=3), 1) for i in range(5)]
+        lone = st.PersonStatus("s", (12.9500, 80.2000), NOW, 3, sos=True)
+        people = fam + [lone]
+        tasks = st.cluster(people, st.assess_all(people, [FLOOD], NOW))
+        self.assertEqual(tasks[0].person_ids, ["s"])
+        self.assertEqual(tasks[0].reasons[0], "SOS pressed")
+
     def test_task_keeps_id_when_people_mostly_same(self):
         old = {7: {"a", "b", "c"}, 9: {"x", "y"}}
         new = [{"x", "y", "z"}, {"a", "b", "c", "d"}]          # both grew a little, order swapped

@@ -2,7 +2,7 @@
 import { useEffect, useRef } from 'react'
 import { LngLatBounds, Map, Marker, NavigationControl, Popup, ScaleControl } from 'maplibre-gl'
 import 'maplibre-gl/dist/maplibre-gl.css'
-import { IMD_GRADES, LEVEL_COLORS, fmtIST } from './api'
+import { IMD_GRADES, LEVEL_COLORS, PERSON_COLORS, fmtIST } from './api'
 
 const CHENNAI = [80.2, 13.0] // [lon, lat]
 const CELL_HALF = 0.05 // weather grid is 0.1 degree
@@ -50,7 +50,7 @@ function toGeoJSON(data) {
     },
   }))
   const roads = (data.roads || []).map((r) => ({
-    type: 'Feature', geometry: r.area, properties: { status: r.status, source: r.source, note: r.note },
+    type: 'Feature', geometry: r.area, properties: { id: r.id, status: r.status, source: r.source, note: r.note },
   }))
   const track = data.storm?.points || []
   const shelters = (data.shelters || []).map((s) => pt(s.lon, s.lat, {
@@ -61,7 +61,17 @@ function toGeoJSON(data) {
   const sensors = (data.sensors || []).map((n) => pt(n.lon, n.lat, {
     id: n.id, name: n.name, water_cm: n.water_cm ?? '', threshold_cm: n.threshold_cm, road_status: n.road_status,
   }))
+  const tasks = (data.tasks || []).map((t) => pt(t.lon, t.lat, {
+    id: t.id, priority: t.priority, people: t.people.length, status: t.status, team: t.team || '',
+    outage: t.outage_area, reasons: t.reasons.join('<br>'),
+  }))
+  const people = (data.people || []).map((p) => pt(p.lon, p.lat, {
+    id: p.id, status: p.status, score: p.score, battery: p.battery ?? '', last: p.last_ping_at || '',
+    reasons: p.reasons.join('<br>'),
+  }))
   return {
+    tasks: fc(tasks),
+    people: fc(people),
     zone: fc(data.emergency?.zone ? [{ type: 'Feature', geometry: data.emergency.zone, properties: {} }] : []),
     cells: fc(cells),
     hazards: fc(hazards),
@@ -75,7 +85,7 @@ function toGeoJSON(data) {
 
 function addLayers(map) {
   const src = (id) => map.addSource(id, { type: 'geojson', data: fc([]) })
-  ;['cells', 'zone', 'hazards', 'roads', 'track', 'trackPoints', 'shelters', 'sensors'].forEach(src)
+  ;['cells', 'zone', 'hazards', 'roads', 'track', 'trackPoints', 'shelters', 'sensors', 'people', 'tasks', 'draft'].forEach(src)
 
   const levelColor = ['match', ['get', 'level'], ...Object.entries(LEVEL_COLORS).flat(), '#999']
   map.addLayer({ id: 'cells', type: 'fill', source: 'cells', paint: { 'fill-color': levelColor, 'fill-opacity': 0.22 } })
@@ -109,6 +119,36 @@ function addLayers(map) {
     },
   })
   map.addLayer({
+    id: 'people', type: 'circle', source: 'people',
+    paint: {
+      'circle-radius': ['interpolate', ['linear'], ['zoom'], 10, 2, 15, 5],
+      'circle-color': ['match', ['get', 'status'], ...Object.entries(PERSON_COLORS).flat(), '#999'],
+      'circle-opacity': 0.85,
+    },
+  })
+  map.addLayer({
+    id: 'tasks', type: 'circle', source: 'tasks',
+    paint: {
+      'circle-radius': ['interpolate', ['linear'], ['get', 'people'], 1, 9, 20, 20],
+      'circle-color': ['match', ['get', 'status'], 'open', '#d7263d', 'assigned', '#7b1fa2', 'en_route', '#3949ab', '#555'],
+      'circle-opacity': 0.25,
+      'circle-stroke-color': ['match', ['get', 'status'], 'open', '#d7263d', 'assigned', '#7b1fa2', 'en_route', '#3949ab', '#555'],
+      'circle-stroke-width': 3,
+    },
+  })
+  map.addLayer({
+    id: 'draft-fill', type: 'fill', source: 'draft', filter: ['==', ['geometry-type'], 'Polygon'],
+    paint: { 'fill-color': '#d7263d', 'fill-opacity': 0.08 },
+  })
+  map.addLayer({
+    id: 'draft-line', type: 'line', source: 'draft', filter: ['==', ['geometry-type'], 'Polygon'],
+    paint: { 'line-color': '#d7263d', 'line-width': 2, 'line-dasharray': [1, 1] },
+  })
+  map.addLayer({
+    id: 'draft-point', type: 'circle', source: 'draft', filter: ['==', ['geometry-type'], 'Point'],
+    paint: { 'circle-radius': 8, 'circle-color': '#fff', 'circle-stroke-color': '#1d2433', 'circle-stroke-width': 3 },
+  })
+  map.addLayer({
     id: 'sensors', type: 'circle', source: 'sensors',
     paint: {
       'circle-radius': 7, 'circle-stroke-color': '#fff', 'circle-stroke-width': 2,
@@ -125,14 +165,24 @@ const POPUPS = {
   cells: (p) => `<b>${esc(p.name)}</b><br>Severity <b>${p.level}</b> (${p.score})<br><small>${p.reasons || 'no warning signs'}</small>`,
   roads: (p) => `<b>Road ${esc(p.status)}</b> (${esc(p.source)})<br>${esc(p.note)}`,
   sensors: (p) => `<b>Sensor ${esc(p.id)}</b> ${esc(p.name)}<br>Water ${p.water_cm === '' ? '-' : p.water_cm + ' cm'} (threshold ${p.threshold_cm} cm)<br>Road: ${esc(p.road_status)}`,
+  tasks: (p) => `<b>Rescue task #${p.id}</b> · ${p.people} people · priority ${p.priority}<br>
+    Status: <b>${esc(p.status)}</b>${p.team ? ' · ' + esc(p.team) : ''}${p.outage ? '<br>⚠ likely network outage area' : ''}<br><small>${p.reasons}</small>`,
+  people: (p) => `<b>Person #${p.id}</b> · <b>${p.status}</b> (score ${p.score})<br>Battery ${p.battery === '' ? '-' : p.battery + '%'} · last ping ${fmtIST(p.last)}<br><small>${p.reasons}</small>`,
   'track-points': (p) => `<b>${esc(IMD_GRADES[p.grade] || p.grade || 'Low')}</b><br>${p.wind_kmh} km/h<br>${fmtIST(p.at)}`,
 }
 
-export default function MapView({ data, focus }) {
+export default function MapView({ data, focus, tool, onMapClick, onSelect, draft }) {
   const box = useRef(null)
   const map = useRef(null)
   const ready = useRef(false)
   const markers = useRef([])
+  // The click handler is bound once; these refs always hold the latest props.
+  const toolRef = useRef(tool)
+  const clickRef = useRef(onMapClick)
+  const selectRef = useRef(onSelect)
+  toolRef.current = tool
+  clickRef.current = onMapClick
+  selectRef.current = onSelect
 
   useEffect(() => {
     const m = new Map({ container: box.current, style: BASE_STYLE, center: CHENNAI, zoom: 10 })
@@ -144,12 +194,18 @@ export default function MapView({ data, focus }) {
       m.fire('suraksha:data')
     })
     // Click priority: the most specific thing under the cursor wins.
-    const order = ['sensors', 'shelters', 'track-points', 'roads', 'hazards', 'cells']
+    const order = ['tasks', 'sensors', 'shelters', 'people', 'track-points', 'roads', 'hazards', 'cells']
     m.on('click', (e) => {
       if (!ready.current) return
+      if (toolRef.current) {
+        clickRef.current?.({ lat: e.lngLat.lat, lon: e.lngLat.lng })
+        return
+      }
       const hit = m.queryRenderedFeatures(e.point, { layers: order })
       const f = order.map((l) => hit.find((h) => h.layer.id === l)).find(Boolean)
-      if (f) new Popup({ maxWidth: '320px' }).setLngLat(e.lngLat).setHTML(POPUPS[f.layer.id](f.properties)).addTo(m)
+      if (!f) return
+      new Popup({ maxWidth: '320px' }).setLngLat(e.lngLat).setHTML(POPUPS[f.layer.id](f.properties)).addTo(m)
+      selectRef.current?.({ layer: f.layer.id, props: f.properties })
     })
     order.forEach((l) => {
       m.on('mouseenter', l, () => (m.getCanvas().style.cursor = 'pointer'))
@@ -191,6 +247,16 @@ export default function MapView({ data, focus }) {
     m.on('suraksha:data', apply)
     return () => m.off('suraksha:data', apply)
   }, [data])
+
+  // Drafts: the rectangle / point being placed with a map tool.
+  useEffect(() => {
+    const m = map.current
+    const apply = () => ready.current && m.getSource('draft')?.setData(fc(draft || []))
+    apply()
+    m.getCanvas().style.cursor = tool ? 'crosshair' : ''
+    m.on('suraksha:data', apply)
+    return () => m.off('suraksha:data', apply)
+  }, [draft, tool])
 
   // Sidebar buttons can ask the map to show the city or the whole storm track.
   useEffect(() => {

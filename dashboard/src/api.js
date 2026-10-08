@@ -25,6 +25,11 @@ const SOURCES = {
   storm: '/api/data/storm',
   rivers: '/api/data/rivers',
   severity: '/api/data/severity',
+  // These answer 409 when no emergency is active; they then simply stay empty.
+  tasks: '/api/ops/rescue-tasks',
+  people: '/api/ops/people',
+  recon: '/api/ops/reconciliation',
+  callbacks: '/api/ops/sos-callbacks',
 }
 
 /**
@@ -108,6 +113,14 @@ export const IMD_GRADES = {
   VSCS: 'Very Severe Cyclonic Storm',
   ESCS: 'Extremely Severe Cyclonic Storm',
   SUCS: 'Super Cyclonic Storm',
+}
+
+export const PERSON_COLORS = {
+  RESCUE: '#d7263d',
+  WATCH: '#ec7a1c',
+  OK: '#1e88e5',
+  SAFE: '#2e9d57',
+  UNKNOWN: '#9e9e9e',
 }
 
 export const LEVEL_COLORS = {

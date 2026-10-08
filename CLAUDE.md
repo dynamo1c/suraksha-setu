@@ -55,6 +55,9 @@ scripts/smoke_test.py     end-to-end, 26 checks (needs a fresh DB): 26/26 with a
 scripts/route_demo.py     proves a route goes around a road blocked via POST /api/roads (foot + car)
 scripts/load_michaung.py  stdlib-only loader, caches to data/raw/, --offline works; POSTs /api/data/import (replace-style)
 scripts/seed_demo.py      re-runnable: sets clock 2023-12-03T12:00Z, declares emergency, 7 approx. hazard zones, 36 "DEMO" shelters (15,650 places)
+scripts/simulate.py       early simulator (--people N, --seed): families, pings, allocate, walk to shelter (auto check-in), silent phones, SOS, safe, SMS HELP; leaves clock at 4 Dec 08:30 IST and runs the detector. 200 people ≈ 30 s
+dashboard/                React 19 + MapLibre 6 (plain JS, Vite 8). `npm --prefix dashboard run dev` → http://localhost:5173 (proxies /api + /ws to :8000). Files: api.js (fetch, live polling 5 s + WebSocket), MapView.jsx (all layers, click tools, popups), panels.jsx (clock, cyclone, severity, rivers, shelters), ops.jsx (map tools, selected item, rescue queue, reconciliation, SMS call-backs), ui.jsx
+  MapLibre 6 has only named exports; `optimizeDeps.exclude: ['maplibre-gl']` is required or its worker fails to load. Map does not start while the Claude browser pane is hidden (0 rAF) — not a bug.
 docker-compose.yml        db (postgis 16-3.4) + api + graphhopper (volume ghcache; map from ./data/osm)
 data/ (git-ignored)       osm/southern-zone.osm.pbf (Geofabrik, 6 Oct 2026) → osm/chennai.osm.pbf (bbox 79.90,12.65,80.40,13.40; 23 MB; osmium in a debian container); raw/ = IBTrACS + Open-Meteo + GloFAS caches
 ```
@@ -62,7 +65,9 @@ data/ (git-ignored)       osm/southern-zone.osm.pbf (Geofabrik, 6 Oct 2026) → 
 
 Data facts (verified): Michaung has 49 track points; peak 55 kt, SCS, 986 hPa (IMD); closest ~74 km from Chennai on 4 Dec 06Z. ECMWF IFS archive (pinned `models=ecmwf_ifs`) gives 190–235 mm on 4 Dec IST. GloFAS cells: Adyar 13.025,80.225 (normal 30.8 → peak 694 on 5 Dec), Cooum 13.075,80.225 (20.8 → 589), Kosasthalaiyar 13.225,80.275 (47.9 → 2079 on 6 Dec). Pallikaranai has no GloFAS channel, so it uses the nearest channel cell 12.925,80.175 (inflow catchment, 11.8 → 160). River obs are stamped at day start (GloFAS is a forecast product, known in advance). City severity peaks ~4 Dec 12Z (17:30 IST).
 
-Machine: Windows 11, Python 3.14 on host, 32 GB RAM. Docker Desktop 4.94 is installed **per-user** at `%LOCALAPPDATA%\Programs\DockerDesktop` and its `resources\bin` was not on PATH in the first session (prepend it, or restart the app). Node 24. No Flutter/Java yet (Flutter needed by 12 Oct).
+Machine: Windows 11, Python 3.14 on host, 32 GB RAM. Docker Desktop 4.94 is installed **per-user** at `%LOCALAPPDATA%\Programs\DockerDesktop` and its `resources\bin` was not on PATH in the first session (prepend it, or restart the app); Docker Desktop does not auto-start — start it if the engine pipe is missing. Node 24.
+Flutter 3.47.6 at `C:\flutter_windows_3.47.6-stable\flutter\bin` (on PATH), Android SDK at **`C:\andstu`** (ANDROID_HOME; platform 37, build-tools 36, cmdline-tools, NDK 28.2 auto-installed by Gradle), `GRADLE_USER_HOME=C:\gradle`, Java = Android Studio's `jbr`. `flutter doctor`: no issues.
+**The `!` in the Windows username breaks Gradle** (tested: in a `!` path → "No build receipt resource found"; same app in `C:\dev\` builds an APK). The Flutter app must be built from a path without `!`. Proposed moving the repo to `C:\dev\suraksha-setu` — waiting for the user's yes. Test project `C:\dev\flutter_path_test` can be deleted.
 
 Known gaps / to do:
 - ~~Rescue task IDs churn~~ fixed 7 Oct: `stranded.match_tasks` keeps an open task's id while it still holds ≥ half its people (smoke check added, 26 checks).
@@ -70,14 +75,17 @@ Known gaps / to do:
 - Severity is computed live and NOT written into hazard_zones.severity (officials stay in control); could add an "apply suggested severity" button.
 - Allocation = up to 5 route calls per unit (~10 ms each with GH): ~2,000 people ≈ 10–40 s per full rebalance. Parallelise route calls if the simulator shows it's too slow.
 - SMS HELP from feature phones has no location → `/api/ops/sos-callbacks`. No auth on official endpoints yet (add a simple login before demo; must also cover /api/data/import).
-- Git commits are authored as this PC's global identity `dynamo1c <gtanmay6u@gmail.com>`; asked the user to confirm.
+- Git identity `dynamo1c <gtanmay6u@gmail.com>` confirmed by the user as theirs.
+- Detector (8 Oct): task reasons via `stranded.task_reasons` — "SOS pressed" always first (was hidden by most_common(4)), silence and dwell lines merged ("silent up to 14 h ×3"); confirmed SOS adds +25 priority so a lone SOS outranks a silent family. Told the user; they may want to change it.
+- In the 200-person sim ~43% end up RESCUE, mostly people who stayed home inside flood zones (dwell signal, by design). Tune sim fates / dwell weights on simulator day so the demo queue is believable.
+- Dashboard not yet visually checked (browser pane hidden). Still to build: login, shelter supply edits, people layer toggle, hazard drawing, road-risk layer, SMS/sensor live feed.
 
 ## Schedule (deadline 24 Oct)
 | Days | Work |
 |---|---|
 | 7 Oct | Order hardware. Backend verified ✅ (25/25). GraphHopper ✅, Michaung loader ✅, demo seed ✅ (Day-2 work finished a day early) |
-| 8 Oct | Buffer day: fix rescue-task id churn, then start the dashboard early |
-| 9–11 Oct | Dashboard: map + data layers, shelters, road marking, declare emergency, rescue queue |
+| 8 Oct | ✅ rescue-task ids stable; ✅ Flutter + Android toolchain; ✅ dashboard v1 (all layers, map tools, shelter/road/hazard actions, rescue queue, reconciliation, SMS call-backs); ✅ early simulator; ✅ SOS-reason bug fixed |
+| 9–11 Oct | Dashboard: visual check + polish, login, remaining features (see known gaps); start Flutter app early if dashboard is done |
 | 12–15 Oct | Flutter app: normal mode, groups, emergency mode, offline map/route, pings, check-in, SOS, contacts |
 | 16–17 Oct | Wire allocator rebalancing + detector into UI end-to-end |
 | 18 Oct | SMS gateway app/phone + feature-phone commands |
