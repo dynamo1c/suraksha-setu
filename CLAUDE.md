@@ -44,7 +44,7 @@ An integrated disaster management system for **cyclones and floods** that works 
 ```
 backend/app/core/         pure-Python logic, 30 unit tests passing (python -m unittest discover -s tests, from backend/)
   allocator.py            groups never split, capacity respected, highest hazard first, rebalance keeps valid assignments (pass 1) before placing newcomers
-  stranded.py             per-person explainable score (SOS=100; hazard 45*severity; silence up to 30; seen-once +10; low battery +5; dwell-in-zone 15–30; outage halves silence), RESCUE ≥60, WATCH ≥30; leader clustering ≤300 m (single-linkage was rejected: it chained 100 people into 3 tasks)
+  stranded.py             per-person explainable score (SOS=100; hazard 45*severity; silence up to 30; seen-once +10; low battery +5; dwell-in-zone 10–25 from 2 h; outage halves silence), RESCUE ≥60, WATCH ≥30; leader clustering ≤300 m (single-linkage was rejected: it chained 100 people into 3 tasks)
   severity.py             area score 0..1: rain_24h (IMD bands) .45, hourly intensity .15, gust .15, river vs Nov-median normal .25 faded 3→8 km; LOW/MODERATE/HIGH/SEVERE at .2/.4/.6; reasons list
   reconciliation.py, sms.py, geo.py
 backend/app/services/     engine.py (DB↔core glue; allocation serialized by a pg advisory lock), routing.py (GH 11.1 client), clock.py (replay clock), live.py (WebSocket), geom.py
@@ -78,7 +78,10 @@ Known gaps / to do:
 - Git identity `dynamo1c <gtanmay6u@gmail.com>` confirmed by the user as theirs.
 - Detector (8 Oct): task reasons via `stranded.task_reasons` — "SOS pressed" always first (was hidden by most_common(4)), silence and dwell lines merged ("silent up to 14 h ×3"); confirmed SOS adds +25 priority so a lone SOS outranks a silent family. Told the user; they may want to change it.
 - In the 200-person sim ~43% end up RESCUE, mostly people who stayed home inside flood zones (dwell signal, by design). Tune sim fates / dwell weights on simulator day so the demo queue is believable.
-- Dashboard not yet visually checked (browser pane hidden). Still to build: login, shelter supply edits, people layer toggle, hazard drawing, road-risk layer, SMS/sensor live feed.
+- 8 Oct evening, after the move: dashboard **visually verified** (map, layers, legend + layer switches, popups, selected-shelter panel, mark-road tool, rescue queue, reconciliation, call-backs, hazard tab, cyclone track). Fixed: map was 0 px tall (MapLibre CSS overrode ours → `main > .map`); preview tool kept launching Vite from the OLD folder → launch.json uses absolute `C:/dev/suraksha-setu/dashboard` (also copied into the old folder's .claude/launch.json).
+- Replay clock is now persisted (`app_state` table, restored on startup) and changing it re-runs the detector; ops queries ignore pings/check-ins/SOS/safe after clock-now (rewind works).
+- Dwell rule changed (user told): WATCH after 2 h in a hazard zone, RESCUE after ~4.5 h in a 90% zone (DWELL_THRESHOLD 2 h, CAP 6 h, 10 + up to 15 pts). Was RESCUE after ~1 h.
+- Still to build on the dashboard: login, shelter supply edits, hazard polygon drawing, road-risk layer, SMS/sensor live feed.
 
 ## Schedule (deadline 24 Oct)
 | Days | Work |
