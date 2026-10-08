@@ -23,6 +23,20 @@ from .geom import point_wkt, to_latlon, to_ring
 CHECKIN_RADIUS_M = 75.0
 
 
+# ---------- replay clock persistence ----------
+
+def save_clock(db: Session) -> None:
+    row = db.get(m.AppState, "clock") or m.AppState(key="clock")
+    row.value = clock.state()
+    db.add(row)
+    db.commit()
+
+
+def load_clock(db: Session) -> None:
+    row = db.get(m.AppState, "clock")
+    clock.restore(row.value if row else None)
+
+
 # ---------- loading ----------
 
 def active_emergency(db: Session) -> Optional[m.Emergency]:
@@ -40,10 +54,14 @@ def blocked_areas(db: Session) -> list[list[LatLon]]:
     return [to_ring(r.area) for r in rows]
 
 
+# Everything below only looks at events up to the replay clock's "now", so rewinding the
+# replay (e.g. back to 3 Dec after simulating 4 Dec) shows the situation as it was then.
+
 def checked_in(db: Session, em: m.Emergency) -> dict[int, int]:
-    """citizen_id -> shelter_id (latest check-in)."""
+    """citizen_id -> shelter_id (latest check-in up to now)."""
     rows = db.execute(select(m.CheckIn.citizen_id, m.CheckIn.shelter_id)
-                      .where(m.CheckIn.emergency_id == em.id).order_by(m.CheckIn.at)).all()
+                      .where(m.CheckIn.emergency_id == em.id, m.CheckIn.at <= clock.now())
+                      .order_by(m.CheckIn.at)).all()
     return {c: s for c, s in rows}
 
 
@@ -51,7 +69,8 @@ def _pings_by_citizen(db: Session, em: m.Emergency):
     rows = db.execute(
         select(m.Ping.citizen_id, m.Ping.sent_at, func.ST_Y(m.Ping.location), func.ST_X(m.Ping.location),
                m.Ping.battery_pct)
-        .where(m.Ping.emergency_id == em.id).order_by(m.Ping.citizen_id, m.Ping.sent_at)
+        .where(m.Ping.emergency_id == em.id, m.Ping.sent_at <= clock.now())
+        .order_by(m.Ping.citizen_id, m.Ping.sent_at)
     ).all()
     out: dict[int, list] = defaultdict(list)
     for cid, ts, lat, lon, bat in rows:
@@ -59,7 +78,13 @@ def _pings_by_citizen(db: Session, em: m.Emergency):
     return out
 
 
+def _active_flag(at, other, em: m.Emergency, now) -> bool:
+    """A SOS / safe flag counts if set during this emergency, up to now, and not overridden later."""
+    return at is not None and em.declared_at <= at <= now and not (other is not None and at < other <= now)
+
+
 def person_statuses(db: Session, em: m.Emergency, zones: list[st.HazardZone]) -> list[st.PersonStatus]:
+    now = clock.now()
     pings = _pings_by_citizen(db, em)
     inside = checked_in(db, em)
     people = []
@@ -74,10 +99,8 @@ def person_statuses(db: Session, em: m.Emergency, zones: list[st.HazardZone]) ->
             battery_pct=last[2] if last else None,
             dwell_in_hazard_s=st.dwell_time_s([(t, loc) for t, loc, _ in hist[-50:]], zones) if hist else 0.0,
             checked_in=c.id in inside,
-            marked_safe=c.marked_safe_at is not None and c.marked_safe_at >= em.declared_at
-            and not (c.sos_at and c.sos_at > c.marked_safe_at),
-            sos=c.sos_at is not None and c.sos_at >= em.declared_at
-            and not (c.marked_safe_at and c.marked_safe_at > c.sos_at),
+            marked_safe=_active_flag(c.marked_safe_at, c.sos_at, em, now),
+            sos=_active_flag(c.sos_at, c.marked_safe_at, em, now),
             group_id=str(c.group_id) if c.group_id else None,
         ))
     return people

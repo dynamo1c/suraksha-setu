@@ -36,5 +36,23 @@ def reset() -> None:
     _speed = 1.0
 
 
+def state() -> Optional[dict]:
+    """What must be saved so a restarted API continues the same replay (None = real time)."""
+    if _anchor_real is None:
+        return None
+    return {"anchor_real": _anchor_real.isoformat(), "anchor_sim": _anchor_sim.isoformat(), "speed": _speed}
+
+
+def restore(saved: Optional[dict]) -> None:
+    """Resume a saved replay. Time keeps flowing while the API was down, as it would live."""
+    global _anchor_real, _anchor_sim, _speed
+    if not saved:
+        reset()
+        return
+    _anchor_real = datetime.fromisoformat(saved["anchor_real"])
+    _anchor_sim = datetime.fromisoformat(saved["anchor_sim"])
+    _speed = float(saved["speed"])
+
+
 def status() -> dict:
     return {"now": now().isoformat(), "simulated": _anchor_real is not None, "speed": _speed}

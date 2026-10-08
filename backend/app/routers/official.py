@@ -14,7 +14,7 @@ from ..core import stranded as st
 from ..db import get_db
 from ..services import clock, engine, live, routing
 from ..services.geom import circle_wkt, point_wkt, polygon_wkt, to_geojson_polygon, to_latlon
-from .common import rebalance_in_background
+from .common import detect_in_background, rebalance_in_background
 
 router = APIRouter(prefix="/api", tags=["officials"])
 
@@ -340,14 +340,21 @@ def get_clock():
     return clock.status()
 
 
-@router.post("/ops/clock")
-def set_clock(body: ClockIn):
-    clock.set_simulated(body.at, body.speed)
+def _clock_changed(db: Session, bg: BackgroundTasks) -> dict:
+    """Save the clock (so an API restart mid-demo keeps the replay) and re-score everyone at the new time."""
+    engine.save_clock(db)
     live.publish("clock", clock.status())
+    bg.add_task(detect_in_background)
     return clock.status()
+
+
+@router.post("/ops/clock")
+def set_clock(body: ClockIn, bg: BackgroundTasks, db: Session = Depends(get_db)):
+    clock.set_simulated(body.at, body.speed)
+    return _clock_changed(db, bg)
 
 
 @router.delete("/ops/clock")
-def reset_clock():
+def reset_clock(bg: BackgroundTasks, db: Session = Depends(get_db)):
     clock.reset()
-    return clock.status()
+    return _clock_changed(db, bg)

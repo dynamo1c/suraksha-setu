@@ -33,8 +33,12 @@ from .geo import LatLon, centroid, grid_cell, haversine_m, point_in_polygon
 EXPECTED_PING_S = 15 * 60          # emergency mode pings every 15 min
 SILENT_AFTER_INTERVALS = 2         # silent once 2 pings are missed
 SILENCE_CAP_INTERVALS = 8          # silence signal maxes out after 8 missed pings (2 h)
-DWELL_THRESHOLD_S = 60 * 60        # >1 h inside a hazard zone is suspicious
-DWELL_CAP_S = 4 * 60 * 60
+# Dwell: still pinging but not leaving a hazard zone. Many families sensibly wait upstairs,
+# so dwell alone builds slowly: WATCH after 2 h; in a severe (90%) zone RESCUE after ~4.5 h.
+DWELL_THRESHOLD_S = 2 * 60 * 60
+DWELL_CAP_S = 6 * 60 * 60
+DWELL_BASE_PTS = 10.0
+DWELL_MAX_EXTRA_PTS = 15.0
 LOW_BATTERY_PCT = 15
 OUTAGE_CELL_M = 500.0              # stand-in for a tower's coverage area
 OUTAGE_RATIO = 0.6                 # >=60 % of phones in a cell silent -> outage
@@ -164,8 +168,8 @@ def assess(p: PersonStatus, zones: Sequence[HazardZone], now: datetime,
             score += 5.0
             a.reasons.append(f"battery was {p.battery_pct}% (phone likely dead)")
     elif z is not None and p.dwell_in_hazard_s >= DWELL_THRESHOLD_S:
-        frac = min(p.dwell_in_hazard_s / DWELL_CAP_S, 1.0)
-        score += 15.0 + 15.0 * frac
+        frac = min((p.dwell_in_hazard_s - DWELL_THRESHOLD_S) / (DWELL_CAP_S - DWELL_THRESHOLD_S), 1.0)
+        score += DWELL_BASE_PTS + DWELL_MAX_EXTRA_PTS * frac
         a.reasons.append(f"stuck in hazard zone for {int(p.dwell_in_hazard_s // 60)} min")
 
     # Silence with no hazard info is still worth watching, never ignored.

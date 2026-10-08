@@ -43,6 +43,9 @@ async def _detector_loop() -> None:
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     init_db()
+    with SessionLocal() as db:
+        engine.load_clock(db)          # resume a replay that was running before a restart
+    log.info("clock: %s", clock.status())
     live.bind_loop(asyncio.get_running_loop())
     task = asyncio.create_task(_detector_loop())
     log.info("Suraksha Setu API ready")

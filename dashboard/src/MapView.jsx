@@ -69,7 +69,16 @@ function toGeoJSON(data) {
     id: p.id, status: p.status, score: p.score, battery: p.battery ?? '', last: p.last_ping_at || '',
     reasons: p.reasons.join('<br>'),
   }))
+  // A dot per road block so small (50 m) blocks stay visible when zoomed out.
+  const roadDots = (data.roads || []).map((r) => {
+    const ring = r.area.coordinates[0]
+    const n = ring.length - 1 || 1
+    const lon = ring.slice(0, n).reduce((a, p) => a + p[0], 0) / n
+    const lat = ring.slice(0, n).reduce((a, p) => a + p[1], 0) / n
+    return pt(lon, lat, { id: r.id, status: r.status, source: r.source, note: r.note })
+  })
   return {
+    roadDots: fc(roadDots),
     tasks: fc(tasks),
     people: fc(people),
     zone: fc(data.emergency?.zone ? [{ type: 'Feature', geometry: data.emergency.zone, properties: {} }] : []),
@@ -85,10 +94,10 @@ function toGeoJSON(data) {
 
 function addLayers(map) {
   const src = (id) => map.addSource(id, { type: 'geojson', data: fc([]) })
-  ;['cells', 'zone', 'hazards', 'roads', 'track', 'trackPoints', 'shelters', 'sensors', 'people', 'tasks', 'draft'].forEach(src)
+  ;['cells', 'zone', 'hazards', 'roads', 'track', 'trackPoints', 'shelters', 'sensors', 'people', 'tasks', 'draft', 'roadDots'].forEach(src)
 
   const levelColor = ['match', ['get', 'level'], ...Object.entries(LEVEL_COLORS).flat(), '#999']
-  map.addLayer({ id: 'cells', type: 'fill', source: 'cells', paint: { 'fill-color': levelColor, 'fill-opacity': 0.22 } })
+  map.addLayer({ id: 'cells', type: 'fill', source: 'cells', paint: { 'fill-color': levelColor, 'fill-opacity': 0.28 } })
   map.addLayer({ id: 'cells-line', type: 'line', source: 'cells', paint: { 'line-color': levelColor, 'line-opacity': 0.35, 'line-width': 0.5 } })
 
   map.addLayer({
@@ -103,6 +112,13 @@ function addLayers(map) {
     paint: { 'fill-color': ['match', ['get', 'status'], 'flooded', '#1565c0', 'risky', '#f9a825', '#000'], 'fill-opacity': 0.75 },
   })
 
+  map.addLayer({
+    id: 'road-dots', type: 'circle', source: 'roadDots', maxzoom: 14,
+    paint: {
+      'circle-radius': 5, 'circle-stroke-color': '#fff', 'circle-stroke-width': 1.5,
+      'circle-color': ['match', ['get', 'status'], 'flooded', '#1565c0', 'risky', '#f9a825', '#000'],
+    },
+  })
   map.addLayer({ id: 'track', type: 'line', source: 'track', paint: { 'line-color': '#5b2a86', 'line-width': 3 } })
   map.addLayer({
     id: 'track-points', type: 'circle', source: 'trackPoints',
@@ -131,9 +147,9 @@ function addLayers(map) {
     paint: {
       'circle-radius': ['interpolate', ['linear'], ['get', 'people'], 1, 9, 20, 20],
       'circle-color': ['match', ['get', 'status'], 'open', '#d7263d', 'assigned', '#7b1fa2', 'en_route', '#3949ab', '#555'],
-      'circle-opacity': 0.25,
+      'circle-opacity': 0.12,
       'circle-stroke-color': ['match', ['get', 'status'], 'open', '#d7263d', 'assigned', '#7b1fa2', 'en_route', '#3949ab', '#555'],
-      'circle-stroke-width': 3,
+      'circle-stroke-width': 2,
     },
   })
   map.addLayer({
@@ -163,6 +179,7 @@ const POPUPS = {
   hazards: (p) => `<b>${esc(p.name)}</b><br>${esc(p.kind)} zone, official severity ${Math.round(p.severity * 100)}%
     ${p.live_level ? `<br>Live conditions: <b>${p.live_level}</b> (${p.live_score})<br><small>${p.reasons}</small>` : ''}`,
   cells: (p) => `<b>${esc(p.name)}</b><br>Severity <b>${p.level}</b> (${p.score})<br><small>${p.reasons || 'no warning signs'}</small>`,
+  'road-dots': (p) => POPUPS.roads(p),
   roads: (p) => `<b>Road ${esc(p.status)}</b> (${esc(p.source)})<br>${esc(p.note)}`,
   sensors: (p) => `<b>Sensor ${esc(p.id)}</b> ${esc(p.name)}<br>Water ${p.water_cm === '' ? '-' : p.water_cm + ' cm'} (threshold ${p.threshold_cm} cm)<br>Road: ${esc(p.road_status)}`,
   tasks: (p) => `<b>Rescue task #${p.id}</b> · ${p.people} people · priority ${p.priority}<br>
@@ -171,7 +188,18 @@ const POPUPS = {
   'track-points': (p) => `<b>${esc(IMD_GRADES[p.grade] || p.grade || 'Low')}</b><br>${p.wind_kmh} km/h<br>${fmtIST(p.at)}`,
 }
 
-export default function MapView({ data, focus, tool, onMapClick, onSelect, draft }) {
+// Legend groups -> the map layers they switch on/off.
+export const LAYER_GROUPS = {
+  grid: ['cells', 'cells-line'],
+  hazards: ['hazards', 'hazards-line'],
+  shelters: ['shelters'],
+  tasks: ['tasks'],
+  people: ['people'],
+  roads: ['roads', 'road-dots'],
+  storm: ['track', 'track-points'],
+}
+
+export default function MapView({ data, focus, tool, onMapClick, onSelect, draft, hidden = {} }) {
   const box = useRef(null)
   const map = useRef(null)
   const ready = useRef(false)
@@ -194,7 +222,7 @@ export default function MapView({ data, focus, tool, onMapClick, onSelect, draft
       m.fire('suraksha:data')
     })
     // Click priority: the most specific thing under the cursor wins.
-    const order = ['tasks', 'sensors', 'shelters', 'people', 'track-points', 'roads', 'hazards', 'cells']
+    const order = ['tasks', 'sensors', 'shelters', 'road-dots', 'people', 'track-points', 'roads', 'hazards', 'cells']
     m.on('click', (e) => {
       if (!ready.current) return
       if (toolRef.current) {
@@ -205,7 +233,7 @@ export default function MapView({ data, focus, tool, onMapClick, onSelect, draft
       const f = order.map((l) => hit.find((h) => h.layer.id === l)).find(Boolean)
       if (!f) return
       new Popup({ maxWidth: '320px' }).setLngLat(e.lngLat).setHTML(POPUPS[f.layer.id](f.properties)).addTo(m)
-      selectRef.current?.({ layer: f.layer.id, props: f.properties })
+      selectRef.current?.({ layer: f.layer.id === 'road-dots' ? 'roads' : f.layer.id, props: f.properties })
     })
     order.forEach((l) => {
       m.on('mouseenter', l, () => (m.getCanvas().style.cursor = 'pointer'))
@@ -247,6 +275,20 @@ export default function MapView({ data, focus, tool, onMapClick, onSelect, draft
     m.on('suraksha:data', apply)
     return () => m.off('suraksha:data', apply)
   }, [data])
+
+  // Layer switches from the legend.
+  useEffect(() => {
+    const m = map.current
+    const apply = () => {
+      if (!ready.current) return
+      for (const [group, layers] of Object.entries(LAYER_GROUPS)) {
+        layers.forEach((l) => m.getLayer(l) && m.setLayoutProperty(l, 'visibility', hidden[group] ? 'none' : 'visible'))
+      }
+    }
+    apply()
+    m.on('suraksha:data', apply)
+    return () => m.off('suraksha:data', apply)
+  }, [hidden])
 
   // Drafts: the rectangle / point being placed with a map tool.
   useEffect(() => {

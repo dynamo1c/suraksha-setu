@@ -1,5 +1,6 @@
 // Suraksha Setu command dashboard: map on the right, situation + operations on the left.
 import { useState } from 'react'
+import Legend from './Legend'
 import MapView from './MapView'
 import { useLiveData } from './api'
 import { CallbacksPanel, ReconPanel, RescuePanel, SelectedPanel, ToolsPanel, useMapTools } from './ops'
@@ -10,6 +11,7 @@ export default function App() {
   const [focus, setFocus] = useState(null)
   const [selected, setSelected] = useState(null)
   const [tab, setTab] = useState('ops')
+  const [hidden, setHidden] = useState({})
   const tools = useMapTools(refresh)
   const em = data.emergency
   const goTo = (f) => setFocus({ ...f, t: Date.now() })
@@ -60,7 +62,8 @@ export default function App() {
       </aside>
       <main>
         <MapView data={data} focus={focus} tool={tools.tool} onMapClick={tools.onMapClick}
-                 onSelect={setSelected} draft={tools.draft} />
+                 onSelect={setSelected} draft={tools.draft} hidden={hidden} />
+        <Legend hidden={hidden} setHidden={setHidden} />
         <button className="map-btn" onClick={() => goTo({ kind: 'city' })}>Chennai</button>
         {tools.tool && <div className="tool-banner">Tool active: click on the map · <button className="link" onClick={() => tools.setTool(tools.tool)}>stop</button></div>}
       </main>

@@ -15,6 +15,13 @@ def utcnow() -> datetime:
     return datetime.now(timezone.utc)
 
 
+class AppState(Base):
+    """Small key/value store for state that must survive an API restart (e.g. the replay clock)."""
+    __tablename__ = "app_state"
+    key: Mapped[str] = mapped_column(String(40), primary_key=True)
+    value: Mapped[Optional[dict]] = mapped_column(JSON)
+
+
 class Group(Base):
     """A family or travel group that must stay together in one shelter."""
     __tablename__ = "groups"

@@ -105,8 +105,12 @@ class StrandedTests(unittest.TestCase):
         self.assertNotEqual(a.status, "RESCUE")
 
     def test_stuck_in_zone_escalates(self):
-        a = st.assess(person("p", ago_min=5, dwell_in_hazard_s=4 * 3600), [FLOOD], NOW)
+        a = st.assess(person("p", ago_min=5, dwell_in_hazard_s=5 * 3600), [FLOOD], NOW)
         self.assertEqual(a.status, "RESCUE", a)
+
+    def test_waiting_at_home_a_few_hours_is_watch_not_rescue(self):
+        a = st.assess(person("p", ago_min=5, dwell_in_hazard_s=2.5 * 3600), [FLOOD], NOW)
+        self.assertEqual(a.status, "WATCH", a)
 
     def test_silent_outside_hazard_is_watch_not_rescue(self):
         a = st.assess(person("p", loc=(13.08, 80.27), ago_min=120), [FLOOD], NOW)

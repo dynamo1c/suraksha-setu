@@ -43,3 +43,16 @@ def rebalance_in_background(reason: str) -> None:
         log.exception("rebalance failed")
     finally:
         db.close()
+
+
+def detect_in_background() -> None:
+    """Re-run the stranded detector now (e.g. after the replay clock jumps)."""
+    db = SessionLocal()
+    try:
+        em = engine.active_emergency(db)
+        if em:
+            live.publish("rescue", engine.run_detector(db, em))
+    except Exception:
+        log.exception("detector run failed")
+    finally:
+        db.close()
