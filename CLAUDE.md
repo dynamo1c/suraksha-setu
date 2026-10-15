@@ -61,6 +61,9 @@ backend/app/routers/      citizens.py (X-Citizen-Token auth), official.py (/api/
   official auth           X-Official-Key (OFFICIAL_KEY in .env, default `suraksha2026`; empty = off) on every write, /api/data/import, POST /api/sensors/nodes,
                           and PII reads (ops/rescue-tasks, ops/people, ops/sos-callbacks, ops/feed); WebSocket /ws?key=. Public: map/hazard reads, citizen
                           app, SMS/sensor gateways (own secrets). All scripts send the header (env SURAKSHA_OFFICIAL_KEY overrides).
+  sprint 1.5 endpoints    PATCH /api/hazards/{id} {severity,name}; POST /api/ops/sos-callbacks/{cid}/handled (citizens.sos_handled_at; hidden until a
+                          newer HELP); POST /api/ops/demo/sms and /api/ops/demo/sensor (official key; reuse the real gateway paths with the server-side
+                          secrets, sensor default = auto-created DEMO-SN1 on Velachery Main Rd); rescue-tasks + reconciliation now return `households`
   new endpoints           GET /api/roads/risk, POST /api/roads/risk/{id}/block, POST /api/roads/risk/block-high (road_blocks.ref = "risk:<id>",
                           source ai, status flooded, no duplicates), POST /api/hazards/apply-suggested-severity (writes live severity, source "model",
                           then rebalance + detect), GET /api/ops/feed (SMS log + sensor readings, newest first, <= clock now).
@@ -68,12 +71,28 @@ backend/app/routers/      citizens.py (X-Citizen-Token auth), official.py (/api/
                           PATCH supplies = {food|water|medical|power: ok|low|out|unknown, notes} merged + updated_at (no rebalance)
 backend/app/db.py         init_db + UPGRADES list (idempotent ALTERs for older DBs; no Alembic)
 graphhopper/              Dockerfile + config.yml (GH 11.1, foot+car, CH+LM; `import.osm.ignored_highways: ""` is mandatory in 11)
-scripts/smoke_test.py     end-to-end, 34 checks (needs a fresh DB): 34/34 on 15 Oct (auth, unsafe-shelter exclusion, needs, supplies, feed, road risk added)
+scripts/smoke_test.py     end-to-end, 37 checks (needs a fresh DB): 37/37 on 15 Oct (auth, unsafe shelters, needs, supplies, feed, road risk, demo SMS/sensor, call-back handled, hazard PATCH)
 scripts/route_demo.py     proves a route goes around a road blocked via POST /api/roads (foot + car)
 scripts/load_michaung.py  stdlib-only loader, caches to data/raw/, --offline works; POSTs /api/data/import (replace-style)
 scripts/seed_demo.py      re-runnable: sets clock 2023-12-03T12:00Z, declares emergency, 7 approx. hazard zones, 36 "DEMO" shelters (15,650 places)
 scripts/simulate.py       early simulator (--people N, --seed): families, pings, allocate, walk to shelter (auto check-in), silent phones, SOS, safe, SMS HELP; leaves clock at 4 Dec 08:30 IST and runs the detector. 200 people ≈ 30 s
-dashboard/                React 19 + MapLibre 6 (plain JS, Vite 8). `npm --prefix dashboard run dev` → http://localhost:5173 (proxies /api + /ws to :8000). Files: api.js (fetch + X-Official-Key from localStorage, live polling 5 s + WebSocket), MapView.jsx (all layers incl. AI road-risk lines (dashed = blocked) with "Block this road" popup button, click tools, popups), panels.jsx (clock, cyclone, severity + "Apply suggested severity", rivers, shelters + needs/supply alerts), ops.jsx (login bar with pre-filled demo passcode, map tools incl. ✏️ hazard polygon drawing, selected item incl. special-needs table + supply editor, rescue queue, road-risk panel + "Block all high-risk roads", SMS & sensor feed, reconciliation, SMS call-backs), ui.jsx. Tabs: Rescue / Road risk / SMS & sensors / Hazard data
+dashboard/                React 19 + MapLibre 6 (plain JS, Vite 8). `npm --prefix dashboard run dev` → http://localhost:5173 (proxies /api + /ws to :8000).
+  Sprint 1.5 (15 Oct) "Light Neutral Slate" 5-zone command center, 100vw×100vh, no page scroll (grid: 56 px top bar / map | 420 px dock):
+  TopBar.jsx    brand, emergency pill (pulsing dot, End / Declare → emergency tool), 5 KPI pills from /api/ops/reconciliation (TOTAL+households,
+                SHELTER→Shelters tab, SAFE, RESCUE→Rescue tab, UNACC/WATCH; long names in tooltips), telemetry (worst level, wind kt, max 24 h rain,
+                peak river ×normal; hidden ≤1440 px), Fit Chennai, Official access pill + passcode popover (pre-filled)
+  MapTools.jsx  floating tool rail (Inspect, Mark road, Add shelter, Draw hazard, Test safe route) + tool panel; Esc = Inspect. Route test:
+                click A, B → GET /api/route foot + car drawn (teal dashed / violet), distance + time; proved detour 3.7→7.8 km car when VEL-MAIN blocked
+  Legend.jsx    collapsible layer card with live counts (severity grid OFF by default, river gauge labels toggle); open by default only if height ≥820
+  ReplayDock.jsx bottom-centre timeline: REPLAY/LIVE, time, speeds, Real time, 5 Michaung chapter chips (current one highlighted)
+  Inspector.jsx selected-item card at top of dock (shelter: occupancy bar, pincode, needs badges, supply editor, capacity, close/reopen;
+                task: dispatch team / en route / mark rescued / false alarm; road; AI risk road; hazard: adjust severity slider; sensor: spike/reset)
+  ops.jsx       tabs Rescue (filters All/SOS/Outage/Dispatched/Call-backs, call-back "Handled"), Shelters (search, filters, Rebalance all),
+                Roads (14 corridors, Block all high-risk, active blocks + Clear), SMS & IoT (sensor cards, Simulate spike / Reset, Send demo SMS)
+  panels.jsx    Hazards & Intel tab (zones + Apply suggested severity + Draw new hazard, area severity, cyclone, river gauges)
+  ui.jsx        inline SVG stroke icons (no emoji), Section/Badge/Level/Bar, useAction; index.css = all tokens/colours (mirrored as `C` in api.js)
+  Basemap: CARTO Positron was asked for, but its tiles now return an "API KEY REQUIRED" watermark (checked 15 Oct), so the default is Esri
+  World Light Gray Canvas base + reference labels (no key, z≤16, labels drawn above area fills). `VITE_BASEMAP=osm` = grayscale OSM tiles.
   MapLibre 6 has only named exports; `optimizeDeps.exclude: ['maplibre-gl']` is required or its worker fails to load. Map does not start while the Claude browser pane is hidden (0 rAF) — not a bug.
 docker-compose.yml        db (postgis 16-3.4) + api + graphhopper (volume ghcache; map from ./data/osm); all three `restart: unless-stopped` (db was missing it: after a Windows reboot api crash-looped on "failed to resolve host 'db'")
 data/ (git-ignored)       osm/southern-zone.osm.pbf (Geofabrik, 6 Oct 2026) → osm/chennai.osm.pbf (bbox 79.90,12.65,80.40,13.40; 23 MB; osmium in a debian container); raw/ = IBTrACS + Open-Meteo + GloFAS caches
@@ -101,6 +120,7 @@ Known gaps / to do:
 - Replay clock is now persisted (`app_state` table, restored on startup) and changing it re-runs the detector; ops queries ignore pings/check-ins/SOS/safe after clock-now (rewind works).
 - Dwell rule changed (user told): WATCH after 2 h in a hazard zone, RESCUE after ~4.5 h in a 90% zone (DWELL_THRESHOLD 2 h, CAP 6 h, 10 + up to 15 pts). Was RESCUE after ~1 h.
 - ~~Still to build on the dashboard~~ all 5 done + verified in the browser pane 15 Oct: login, shelter supply edits + special-needs counts, hazard polygon drawing + apply suggested severity, road-risk layer/popup/panel, SMS & sensor feed. Fixed on the way: supply buttons used a stale state closure (now functional setState).
+- Sprint 1.5 dashboard redesign verified 15 Oct at 1024/1366/1600/1920 px (no clipped top-bar text, no page scroll, legend and replay dock never overlap): tabs, shelter select, 2-point route (+ detour after block), chapter jump, Esc, demo SMS, sensor spike/reset. Map popups now only for citizens, grid cells and track points; everything else opens in the inspector.
 - Dashboard map canvas does not repaint while the browser pane is hidden, so screenshots of the map can be stale; verify map state with `window.__map` (dev) / queryRenderedFeatures instead.
 
 ## Schedule (deadline 24 Oct)

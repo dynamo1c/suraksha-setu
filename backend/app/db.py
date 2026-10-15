@@ -26,6 +26,7 @@ UPGRADES = [
     "CREATE UNIQUE INDEX IF NOT EXISTS ux_assignments_emergency_unit ON assignments (emergency_id, unit_key)",
     "ALTER TABLE road_blocks ADD COLUMN IF NOT EXISTS ref varchar(40)",
     "CREATE INDEX IF NOT EXISTS ix_road_blocks_ref ON road_blocks (ref)",
+    "ALTER TABLE citizens ADD COLUMN IF NOT EXISTS sos_handled_at timestamptz",
 ]
 
 

@@ -1,96 +1,82 @@
-// Suraksha Setu command dashboard: map on the right, situation + operations on the left.
+// Suraksha Setu command center: top bar, map with floating tools / layers / replay dock,
+// and the operations dock on the right (selected-item inspector + 5 tabs).
 import { useState } from 'react'
+import Inspector from './Inspector'
 import Legend from './Legend'
+import { ToolPanel, ToolRail, useMapTools } from './MapTools'
 import MapView from './MapView'
-import { api, getKey, setKey, useLiveData } from './api'
-import {
-  CallbacksPanel, FeedPanel, LoginBar, ReconPanel, RescuePanel, RoadRiskPanel, SelectedPanel, ToolsPanel, useMapTools,
-} from './ops'
-import { ReplayClock, RiversPanel, SeverityPanel, SheltersPanel, StormPanel } from './panels'
-
-const TABS = [
-  ['ops', 'Rescue'],
-  ['roads', 'Road risk'],
-  ['feed', 'SMS & sensors'],
-  ['hazard', 'Hazard data'],
-]
+import ReplayDock from './ReplayDock'
+import TopBar from './TopBar'
+import { getKey, setKey, useLiveData } from './api'
+import { FeedTab, RescueTab, RoadsTab, SheltersTab } from './ops'
+import { IntelTab } from './panels'
 
 export default function App() {
   const [officialKey, setOfficialKey] = useState(getKey())
-  const { data, error, connected, refresh } = useLiveData(5000, officialKey)
+  const { data, error, refresh } = useLiveData(5000, officialKey)
   const [focus, setFocus] = useState(null)
-  const [selected, setSelected] = useState(null)
-  const [tab, setTab] = useState('ops')
-  const [hidden, setHidden] = useState({})
+  const [selected, setSelectedState] = useState(null)
+  const [tab, setTab] = useState('rescue')
+  const [hidden, setHidden] = useState({ grid: true })
   const tools = useMapTools(refresh)
   const em = data.emergency
-  const goTo = (f) => setFocus({ ...f, t: Date.now() })
+  const locked = !officialKey
+  const fly = (f) => setFocus({ ...f, t: Date.now() })
   const onKey = (k) => {
     setKey(k)
     setOfficialKey(k)
   }
-  const blockRisk = (id) => api('POST', `/api/roads/risk/${id}/block`).then(refresh).catch((e) => window.alert(e.message))
+  const setSelected = (s) => {
+    setSelectedState(s)
+    if (s && s.layer === 'risk') setTab('roads')
+  }
+
   const highRisk = (data.risk?.corridors || []).filter((c) => (c.level === 'HIGH' || c.level === 'SEVERE') && !c.block_id).length
-  const label = { ops: data.tasks?.length || 0, roads: highRisk, feed: data.feed?.length || 0 }
+  const tabs = [
+    ['rescue', 'Rescue', data.tasks?.length || 0, 'red'],
+    ['shelters', 'Shelters', data.shelters?.length || 0, ''],
+    ['roads', 'Roads', highRisk, highRisk ? 'amber' : ''],
+    ['feed', 'SMS & IoT', (data.feed?.length || 0), ''],
+    ['intel', 'Hazards & Intel', null, ''],
+  ]
+  const blockedCount = (data.roads || []).filter((r) => r.status === 'blocked' || r.status === 'flooded').length
+  const common = { refresh, onSelect: setSelected, onFly: fly, selected }
 
   return (
-    <div className="app">
-      <aside className="sidebar">
-        <header>
-          <h1>Suraksha Setu</h1>
-          <div className="subtitle">Command dashboard</div>
-          <LoginBar officialKey={officialKey} onKey={onKey} />
-          <div className={`status ${em ? 'emergency' : ''}`}>
-            {em ? `EMERGENCY: ${em.name}` : 'No emergency declared'}
+    <div className="cc">
+      <TopBar data={data} officialKey={officialKey} onKey={onKey} onTab={setTab} refresh={refresh}
+              onFit={() => fly({ kind: 'city' })} onDeclare={() => tools.setTool('emergency')} />
+      <div className="cc-body">
+        <main className="cc-map">
+          <MapView data={data} focus={focus} tool={tools.tool} onMapClick={tools.onMapClick} onSelect={setSelected}
+                   selected={selected} draft={tools.draft} routes={tools.routeLines} hidden={hidden} />
+          <ToolRail t={tools} emergency={em} />
+          <ToolPanel t={tools} blockedCount={blockedCount} />
+          <Legend hidden={hidden} setHidden={setHidden} data={data} />
+          <ReplayDock clock={data.clock} onChange={refresh} />
+          {error && <div className="map-banner" style={{ background: 'var(--red)' }}>{error}</div>}
+        </main>
+        <aside className="dock" aria-label="Operations">
+          <Inspector selected={selected} data={data} refresh={refresh} onClose={() => setSelectedState(null)} onFly={fly} />
+          <nav className="tabs" role="tablist">
+            {tabs.map(([k, label, n, tone]) => (
+              <button key={k} role="tab" aria-selected={tab === k} className={`tab ${tab === k ? 'on' : ''}`} onClick={() => setTab(k)}>
+                {label}{n ? <span className={`count ${tone}`}>{n}</span> : null}
+              </button>
+            ))}
+          </nav>
+          <div className="tab-body">
+            {tab === 'rescue' && <RescueTab tasks={data.tasks} callbacks={data.callbacks} emergency={em} locked={locked} {...common} />}
+            {tab === 'shelters' && <SheltersTab shelters={data.shelters} {...common} />}
+            {tab === 'roads' && <RoadsTab risk={data.risk} roads={data.roads} {...common} />}
+            {tab === 'feed' && <FeedTab sensors={data.sensors} feed={data.feed} locked={locked} {...common} />}
+            {tab === 'intel' && (
+              <IntelTab hazards={data.hazards} severity={data.severity} storm={data.storm} rivers={data.rivers} emergency={em}
+                        onDrawHazard={() => tools.setTool('hazard')} onShowTrack={() => fly({ kind: 'storm' })} {...common} />
+            )}
           </div>
-          <div className="muted small">
-            {error ? <span className="danger">{error}</span> : !officialKey ? '🔒 view only: unlock to act and see people'
-              : connected ? '● live updates on' : '○ reconnecting…'}
-          </div>
-        </header>
-        <ReplayClock clock={data.clock} onChange={refresh} />
-        <ToolsPanel t={tools} emergency={em} refresh={refresh} />
-        <SelectedPanel key={selected ? `${selected.layer}:${selected.props.id}` : 'none'}
-                       selected={selected} data={data} refresh={refresh} onClose={() => setSelected(null)} />
-
-        <nav className="tabs">
-          {TABS.map(([k, name]) => (
-            <button key={k} className={tab === k ? 'on' : ''} onClick={() => setTab(k)}>
-              {name}{label[k] ? ` (${label[k]})` : ''}
-            </button>
-          ))}
-        </nav>
-
-        {tab === 'ops' && (
-          <>
-            <CallbacksPanel callbacks={data.callbacks} />
-            <RescuePanel tasks={data.tasks} emergency={em} refresh={refresh} onFocus={goTo} />
-            <ReconPanel recon={data.recon} />
-            <SheltersPanel shelters={data.shelters} onFocus={goTo} />
-            {!em && <p className="muted small">Declare an emergency to start rescue operations.</p>}
-          </>
-        )}
-        {tab === 'roads' && <RoadRiskPanel risk={data.risk} refresh={refresh} onFocus={goTo} />}
-        {tab === 'feed' && <FeedPanel feed={data.feed} locked={!officialKey} />}
-        {tab === 'hazard' && (
-          <>
-            <StormPanel storm={data.storm} onShow={() => goTo({ kind: 'storm' })} />
-            <SeverityPanel severity={data.severity} onFocus={goTo} refresh={refresh} />
-            <RiversPanel rivers={data.rivers} />
-          </>
-        )}
-        <p className="muted small footnote">
-          DEMO data: shelters, flood zones and road corridors are approximate. Weather: Open-Meteo (ECMWF IFS). Rivers: GloFAS.
-          Track: IBTrACS.
-        </p>
-      </aside>
-      <main>
-        <MapView data={data} focus={focus} tool={tools.tool} onMapClick={tools.onMapClick}
-                 onSelect={setSelected} onBlockRisk={blockRisk} draft={tools.draft} hidden={hidden} />
-        <Legend hidden={hidden} setHidden={setHidden} />
-        <button className="map-btn" onClick={() => goTo({ kind: 'city' })}>Chennai</button>
-        {tools.tool && <div className="tool-banner">Tool active: click on the map · <button className="link" onClick={() => tools.setTool(tools.tool)}>stop</button></div>}
-      </main>
+        </aside>
+      </div>
     </div>
   )
 }

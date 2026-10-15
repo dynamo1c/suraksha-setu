@@ -175,3 +175,39 @@ def sensor_reading(body: ReadingIn, bg: BackgroundTasks, db: Session = Depends(g
         live.publish("road", {"id": block.id, "status": block.status, "source": "sensor"})
         bg.add_task(rebalance_in_background, f"sensor {n.id}: road {changed}")
     return {"ok": True, "road": changed}
+
+
+# ---------- demo helpers for the dashboard (official passcode; secrets stay on the server) ----------
+
+class DemoSmsIn(BaseModel):
+    from_number: str = Field(min_length=6, max_length=20)
+    body: str = Field(min_length=1, max_length=320)
+
+
+@router.post("/ops/demo/sms", dependencies=OFFICIAL)
+def demo_sms(body: DemoSmsIn, db: Session = Depends(get_db)):
+    """'Send demo SMS' on the dashboard: exactly the gateway phone's path, without exposing its secret."""
+    return sms_inbound(SmsIn(from_number=body.from_number, body=body.body,
+                             secret=settings.sms_gateway_secret), db)
+
+
+# A demo water-level node on Velachery Main Road (flooded in 2015 and 2023).
+DEMO_NODE = {"id": "DEMO-SN1", "name": "Velachery Main Rd subway (demo node)", "lat": 12.9878, "lon": 80.22307}
+
+
+class DemoSensorIn(BaseModel):
+    node_id: Optional[str] = None                # default: the demo node, created on first use
+    water_cm: float = Field(ge=0, le=500)
+
+
+@router.post("/ops/demo/sensor", dependencies=OFFICIAL)
+def demo_sensor(body: DemoSensorIn, bg: BackgroundTasks, db: Session = Depends(get_db)):
+    """'Simulate spike / reset' on the dashboard: one reading through the normal LoRa-gateway path."""
+    nid = body.node_id or DEMO_NODE["id"]
+    if not db.get(m.SensorNode, nid):
+        if body.node_id:
+            raise HTTPException(404, "unknown sensor node")
+        db.add(m.SensorNode(id=nid, name=DEMO_NODE["name"], location=point_wkt(DEMO_NODE["lat"], DEMO_NODE["lon"])))
+        db.commit()
+    return sensor_reading(ReadingIn(node_id=nid, water_cm=body.water_cm, battery_v=3.9, rssi=-92,
+                                    secret=settings.sensor_secret), bg, db)

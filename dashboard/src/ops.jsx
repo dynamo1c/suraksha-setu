@@ -1,391 +1,221 @@
-// Operations: login, map tools, selected item actions, rescue queue, road risk, live feed,
-// reconciliation, call-backs.
+// Right-dock operations tabs: Rescue, Shelters, Road risk, SMS & sensors.
 import { useState } from 'react'
-import { DEFAULT_KEY, LEVEL_COLORS, PERSON_COLORS, SUPPLY_COLORS, SUPPLY_LEVELS, api, checkKey, fmtIST } from './api'
-import { ErrorLine, Level, Panel, useAction } from './ui'
+import { LEVEL_COLORS, api, lowSupplies, shelterFill, shelterTone, timeIST } from './api'
+import { NeedsBadges, scoreClass } from './Inspector'
+import { Badge, Bar, Empty, ErrorLine, Icon, Level, Section, useAction } from './ui'
 
-const CHENNAI_DEFAULT_NAME = 'Cyclone - Chennai'
-
-// ---------- official login ----------
-
-/** Passcode gate in the header. The demo passcode is pre-filled, so unlocking is one click. */
-export function LoginBar({ officialKey, onKey }) {
-  const [value, setValue] = useState(DEFAULT_KEY)
-  const { busy, error, run } = useAction()
-  const [bad, setBad] = useState(false)
-  if (officialKey) {
-    return (
-      <div className="login on">
-        <span>🔓 Official access</span>
-        <button className="link" onClick={() => onKey('')}>lock</button>
-      </div>
-    )
-  }
-  const unlock = () => run(async () => {
-    const ok = await checkKey(value)
-    setBad(!ok)
-    if (ok) onKey(value)
-  })
-  return (
-    <form className="login" onSubmit={(e) => { e.preventDefault(); unlock() }}>
-      <span>🔒 Locked</span>
-      <input type="password" value={value} placeholder="official passcode" aria-label="Official passcode"
-             onChange={(e) => setValue(e.target.value)} />
-      <button className="primary" disabled={busy || !value}>Unlock</button>
-      {bad && <span className="danger small">wrong passcode</span>}
-      <ErrorLine error={error} />
-    </form>
-  )
+function LockNote({ what }) {
+  return <div className="lock-note"><Icon name="lock" size={16} /> Unlock official access to see {what}.</div>
 }
 
-// ---------- map tools ----------
+const bboxOf = (coords) => [[Math.min(...coords.map((p) => p[0])), Math.min(...coords.map((p) => p[1]))],
+  [Math.max(...coords.map((p) => p[0])), Math.max(...coords.map((p) => p[1]))]]
 
-const pointF = (p) => ({ type: 'Feature', geometry: { type: 'Point', coordinates: [p.lon, p.lat] }, properties: {} })
+// ---------- rescue ----------
 
-/**
- * State for the click-on-map tools. `tool` is one of:
- *   'road'      each click marks a blocked/flooded/risky circle on the road
- *   'shelter'   click places a new shelter, then fill in the form
- *   'emergency' two clicks = opposite corners of the emergency zone
- *   'hazard'    each click adds a corner of a hazard-zone polygon, then fill in the form
- */
-export function useMapTools(refresh) {
-  const [tool, setToolState] = useState(null)
-  const [road, setRoad] = useState({ status: 'blocked', radius_m: 50, note: '' })
-  const [shelterAt, setShelterAt] = useState(null)
-  const [corners, setCorners] = useState([])
-  const [vertices, setVertices] = useState([])
-  const action = useAction(refresh)
+const STATUS_LABEL = { open: 'Open', assigned: 'Dispatched', en_route: 'En route' }
+const FILTERS = [
+  ['all', 'All'],
+  ['sos', 'SOS priority'],
+  ['outage', 'Outage clusters'],
+  ['dispatched', 'Dispatched'],
+  ['callbacks', 'SMS call-backs'],
+]
 
-  const setTool = (t) => {
-    setToolState((cur) => (cur === t ? null : t))
-    setShelterAt(null)
-    setCorners([])
-    setVertices([])
-  }
-
-  const onMapClick = (p) => {
-    if (tool === 'road') {
-      action.run(() => api('POST', '/api/roads', { lat: p.lat, lon: p.lon, ...road, source: 'official' }))
-    } else if (tool === 'shelter') {
-      setShelterAt(p)
-    } else if (tool === 'emergency') {
-      setCorners((c) => (c.length >= 2 ? [p] : [...c, p]))
-    } else if (tool === 'hazard') {
-      setVertices((v) => [...v, p])
-    }
-  }
-
-  const draft = []
-  if (shelterAt) draft.push(pointF(shelterAt))
-  corners.forEach((c) => draft.push(pointF(c)))
-  if (corners.length === 2) draft.push({ type: 'Feature', geometry: { type: 'Polygon', coordinates: [rectRing(corners)] }, properties: {} })
-  vertices.forEach((v) => draft.push(pointF(v)))
-  if (vertices.length === 2) {
-    draft.push({ type: 'Feature', geometry: { type: 'LineString', coordinates: vertices.map((v) => [v.lon, v.lat]) }, properties: {} })
-  } else if (vertices.length >= 3) {
-    const ring = [...vertices, vertices[0]].map((v) => [v.lon, v.lat])
-    draft.push({ type: 'Feature', geometry: { type: 'Polygon', coordinates: [ring] }, properties: {} })
-  }
-
-  return { tool, setTool, onMapClick, draft, road, setRoad, shelterAt, setShelterAt, corners, setCorners,
-    vertices, setVertices, action }
-}
-
-const HAZARD_KINDS = ['flood', 'surge', 'landslide', 'wind']
-const levelOf = (s) => (s >= 0.6 ? 'SEVERE' : s >= 0.4 ? 'HIGH' : s >= 0.2 ? 'MODERATE' : 'LOW')
-
-function HazardForm({ t }) {
-  const [form, setForm] = useState({ name: '', kind: 'flood', severity: 0.8 })
-  const n = t.vertices.length
-  const save = () => t.action.run(async () => {
-    await api('POST', '/api/hazards', {
-      name: form.name, kind: form.kind, severity: Number(form.severity), source: 'official',
-      area: t.vertices.map((v) => [v.lat, v.lon]),
-    })
-    t.setVertices([])
-    setForm({ ...form, name: '' })
-  })
-  return (
-    <div className="form">
-      <p className="hint">
-        {n < 3 ? `Click the map to add corner ${n + 1} of the zone (at least 3).` :
-          `${n} corners. Keep clicking to refine, or save. Shelters inside HIGH/SEVERE zones are only used as a last resort.`}
-      </p>
-      {n > 0 && (
-        <div className="row">
-          <button onClick={() => t.setVertices(t.vertices.slice(0, -1))}>↶ Undo corner</button>
-          <button onClick={() => t.setVertices([])}>Clear</button>
-        </div>
-      )}
-      {n >= 3 && (
-        <>
-          <label>Name<input value={form.name} placeholder="e.g. Ashok Nagar canal overflow"
-                            onChange={(e) => setForm({ ...form, name: e.target.value })} /></label>
-          <label>Kind
-            <select value={form.kind} onChange={(e) => setForm({ ...form, kind: e.target.value })}>
-              {HAZARD_KINDS.map((k) => <option key={k}>{k}</option>)}
-            </select>
-          </label>
-          <label>Severity {Math.round(form.severity * 100)}% <Level level={levelOf(form.severity)} />
-            <input type="range" min="0.1" max="1" step="0.05" value={form.severity}
-                   onChange={(e) => setForm({ ...form, severity: Number(e.target.value) })} />
-          </label>
-          <button className="primary" disabled={t.action.busy || !form.name} onClick={save}>Save hazard zone</button>
-        </>
-      )}
-    </div>
-  )
-}
-
-function rectRing([a, b]) {
-  const [s, n] = [Math.min(a.lat, b.lat), Math.max(a.lat, b.lat)]
-  const [w, e] = [Math.min(a.lon, b.lon), Math.max(a.lon, b.lon)]
-  return [[w, s], [e, s], [e, n], [w, n], [w, s]]
-}
-
-export function ToolsPanel({ t, emergency, refresh }) {
-  const [shelter, setShelter] = useState({ name: '', capacity: 300, pincode: '' })
-  const [emName, setEmName] = useState(CHENNAI_DEFAULT_NAME)
-  const end = useAction(refresh)
-
-  const saveShelter = () =>
-    t.action.run(async () => {
-      await api('POST', '/api/shelters', {
-        name: shelter.name, lat: t.shelterAt.lat, lon: t.shelterAt.lon, capacity: Number(shelter.capacity),
-        pincode: shelter.pincode || null, address: shelter.name,
-      })
-      t.setShelterAt(null)
-      setShelter({ name: '', capacity: 300, pincode: '' })
-    })
-
-  const declare = () =>
-    t.action.run(async () => {
-      const ring = rectRing(t.corners).slice(0, 4).map(([lon, lat]) => [lat, lon])
-      await api('POST', '/api/emergencies', { name: emName, kind: 'cyclone', zone: ring })
-      t.setTool('emergency')
-    })
-
-  return (
-    <Panel title="Map tools" right={t.tool ? <button className="link" onClick={() => t.setTool(t.tool)}>done</button> : null}>
-      <div className="tools">
-        <button className={t.tool === 'road' ? 'on' : ''} onClick={() => t.setTool('road')}>⛔ Mark road</button>
-        <button className={t.tool === 'shelter' ? 'on' : ''} onClick={() => t.setTool('shelter')}>🏫 Add shelter</button>
-        {emergency && (
-          <button className={t.tool === 'hazard' ? 'on' : ''} onClick={() => t.setTool('hazard')}>✏️ Draw hazard</button>
-        )}
-        {!emergency && (
-          <button className={t.tool === 'emergency' ? 'on' : ''} onClick={() => t.setTool('emergency')}>🚨 Declare</button>
-        )}
-      </div>
-
-      {t.tool === 'hazard' && <HazardForm t={t} />}
-
-      {t.tool === 'road' && (
-        <div className="form">
-          <p className="hint">Click on a road on the map. Each click marks a circle routes will avoid.</p>
-          <div className="row">
-            {['blocked', 'flooded', 'risky'].map((s) => (
-              <button key={s} className={t.road.status === s ? 'on' : ''} onClick={() => t.setRoad({ ...t.road, status: s })}>{s}</button>
-            ))}
-          </div>
-          <label>Radius
-            <select value={t.road.radius_m} onChange={(e) => t.setRoad({ ...t.road, radius_m: Number(e.target.value) })}>
-              {[30, 50, 100, 200, 400].map((r) => <option key={r} value={r}>{r} m</option>)}
-            </select>
-          </label>
-          <label>Note
-            <input value={t.road.note} placeholder="e.g. survivor report: waist-deep water"
-                   onChange={(e) => t.setRoad({ ...t.road, note: e.target.value })} />
-          </label>
-        </div>
-      )}
-
-      {t.tool === 'shelter' && (
-        <div className="form">
-          {!t.shelterAt ? (
-            <p className="hint">Click the shelter's location on the map.</p>
-          ) : (
-            <>
-              <label>Name<input value={shelter.name} onChange={(e) => setShelter({ ...shelter, name: e.target.value })} /></label>
-              <label>Capacity<input type="number" min="1" value={shelter.capacity}
-                                    onChange={(e) => setShelter({ ...shelter, capacity: e.target.value })} /></label>
-              <label>Pincode<input value={shelter.pincode} maxLength={6}
-                                   onChange={(e) => setShelter({ ...shelter, pincode: e.target.value.replace(/\D/g, '') })} /></label>
-              <button className="primary" disabled={t.action.busy || !shelter.name || !(shelter.capacity > 0)} onClick={saveShelter}>
-                Save shelter
-              </button>
-            </>
-          )}
-        </div>
-      )}
-
-      {t.tool === 'emergency' && (
-        <div className="form">
-          <p className="hint">
-            {t.corners.length < 2 ? `Click corner ${t.corners.length + 1} of 2 of the emergency zone.` :
-              'Location tracking starts only inside this zone, only while the emergency is active.'}
-          </p>
-          {t.corners.length === 2 && (
-            <>
-              <label>Name<input value={emName} onChange={(e) => setEmName(e.target.value)} /></label>
-              <button className="primary danger-btn" disabled={t.action.busy || !emName} onClick={declare}>Declare emergency</button>
-            </>
-          )}
-        </div>
-      )}
-
-      {emergency && !t.tool && (
-        <button className="link danger" disabled={end.busy}
-                onClick={() => window.confirm(`End "${emergency.name}"? Location tracking stops.`) &&
-                  end.run(() => api('POST', `/api/emergencies/${emergency.id}/end`))}>
-          end emergency
-        </button>
-      )}
-      <ErrorLine error={t.action.error || end.error} />
-    </Panel>
-  )
-}
-
-// ---------- selected map item ----------
-
-export function SelectedPanel({ selected, data, refresh, onClose }) {
+function TaskCard({ t, refresh, onPick, onFly, selected }) {
+  const [assigning, setAssigning] = useState(false)
+  const [team, setTeam] = useState('')
   const { busy, error, run } = useAction(refresh)
-  const [cap, setCap] = useState('')
-  if (!selected) return null
-  const { layer, props } = selected
-  let body = null
-
-  if (layer === 'shelters') {
-    const s = (data.shelters || []).find((x) => x.id === props.id) || props
-    body = (
-      <>
-        <div className="big">{s.name}</div>
-        <p className="small">
-          <b className={s.status === 'closed' ? 'danger' : ''}>{s.status.toUpperCase()}</b> · capacity {s.capacity} ·
-          assigned {s.assigned} · checked in {s.checked_in}
-        </p>
-        <div className="row">
-          {s.status === 'open' ? (
-            <button disabled={busy} onClick={() => window.confirm(`Close ${s.name}? Its people are moved to other shelters.`) &&
-              run(() => api('PATCH', `/api/shelters/${s.id}`, { status: 'closed' }))}>Close shelter</button>
-          ) : (
-            <button disabled={busy} onClick={() => run(() => api('PATCH', `/api/shelters/${s.id}`, { status: 'open' }))}>Reopen</button>
-          )}
-        </div>
-        <div className="row">
-          <input type="number" min="1" placeholder={String(s.capacity)} value={cap} onChange={(e) => setCap(e.target.value)} />
-          <button disabled={busy || !(cap > 0)} onClick={() => run(() => api('PATCH', `/api/shelters/${s.id}`, { capacity: Number(cap) })).then(() => setCap(''))}>
-            Set capacity
-          </button>
-        </div>
-        {s.hazard >= 0.4 && (
-          <p className="small warn">⚠ Inside a {levelOf(s.hazard)} hazard zone: used only when no safe shelter has room.</p>
-        )}
-        {s.needs && <ShelterNeeds needs={s.needs} />}
-        <SupplyEditor key={JSON.stringify(s.supplies || {})} shelter={s} busy={busy}
-                      save={(supplies) => run(() => api('PATCH', `/api/shelters/${s.id}`, { supplies }))} />
-      </>
-    )
-  } else if (layer === 'risk') {
-    const c = (data.risk?.corridors || []).find((x) => x.id === props.id)
-    if (!c) return null
-    body = (
-      <>
-        <div className="big">{c.name}</div>
-        <p className="small"><Level level={c.level} /> AI road flood risk {Math.round(c.score * 100)}% · {c.area}</p>
-        <ul className="reasons">{c.reasons.map((r) => <li key={r}>{r}</li>)}</ul>
-        <p className="muted small">
-          Weather {Math.round(c.hazard * 100)}% × susceptibility {Math.round(c.susceptibility * 100)}% (low-lying, near water, past floods)
-        </p>
-        {c.block_id ? <p className="small">✓ Blocked for routing (road #{c.block_id})</p> : (
-          <button className="primary" disabled={busy} onClick={() => run(() => api('POST', `/api/roads/risk/${c.id}/block`))}>
-            ⛔ Block this road
-          </button>
-        )}
-      </>
-    )
-  } else if (layer === 'roads') {
-    body = (
-      <>
-        <div className="big">Road {props.status}</div>
-        <p className="small">{props.note || 'no note'} · source: {props.source}</p>
-        <div className="row">
-          {['blocked', 'flooded', 'risky', 'cleared'].filter((x) => x !== props.status).map((st) => (
-            <button key={st} disabled={busy} onClick={() => run(() => api('PATCH', `/api/roads/${props.id}?status=${st}`)).then(onClose)}>
-              {st === 'cleared' ? '✓ Clear' : st}
-            </button>
-          ))}
-        </div>
-      </>
-    )
-  } else if (layer === 'hazards') {
-    body = (
-      <>
-        <div className="big">{props.name}</div>
-        <p className="small">{props.kind} zone · official severity {Math.round(props.severity * 100)}%</p>
-        <button disabled={busy} onClick={() => window.confirm(`Delete hazard zone "${props.name}"?`) &&
-          run(() => api('DELETE', `/api/hazards/${props.id}`)).then(onClose)}>Delete zone</button>
-      </>
-    )
-  } else {
-    return null
-  }
-
+  const patch = (body) => run(() => api('PATCH', `/api/ops/rescue-tasks/${t.id}`, body))
+  const cls = scoreClass(t)
   return (
-    <Panel title="Selected" className="selected" right={<button className="link" onClick={onClose}>close</button>}>
-      {body}
+    <div className={`card ${selected ? 'selected' : ''}`}>
+      <div className="card-head">
+        <span className={`score ${cls}`}>{Math.round(t.priority)}<small>{cls.toUpperCase()}</small></span>
+        <div className="grow" onClick={onPick} style={{ cursor: 'pointer' }}>
+          <div className="card-title">Task #{t.id}</div>
+          <div className="card-sub num">{t.people.length} {t.people.length === 1 ? 'person' : 'people'} · {t.households} household{t.households === 1 ? '' : 's'}</div>
+        </div>
+        <span className={`status-dot ${t.status}`}>{STATUS_LABEL[t.status]}{t.team ? ` · ${t.team}` : ''}</span>
+      </div>
+      <div className="tags">
+        {t.outage_area && <span className="tag amber">Outage cluster</span>}
+        {t.reasons.slice(0, 4).map((r) => <span key={r} className={`tag ${r.startsWith('SOS') ? 'red' : ''}`}>{r}</span>)}
+      </div>
+      {assigning ? (
+        <form className="row" onSubmit={(e) => { e.preventDefault(); patch({ status: 'assigned', team }).then(() => setAssigning(false)) }}>
+          <input className="input" autoFocus value={team} placeholder="Team, e.g. NDRF Boat 3" onChange={(e) => setTeam(e.target.value)} />
+          <button className="btn primary sm" disabled={busy || !team}>Dispatch</button>
+          <button type="button" className="btn sm" onClick={() => setAssigning(false)}>Cancel</button>
+        </form>
+      ) : (
+        <div className="card-actions">
+          <button className="btn sm" onClick={onFly}><Icon name="locate" size={13} /> Locate</button>
+          {t.status === 'open' && <button className="btn sm primary" onClick={() => setAssigning(true)}><Icon name="users" size={13} /> Assign team</button>}
+          {t.status === 'assigned' && <button className="btn sm" disabled={busy} onClick={() => patch({ status: 'en_route' })}>Mark en route</button>}
+          <button className="btn sm green-soft" disabled={busy} onClick={() => patch({ status: 'done' })}><Icon name="check" size={13} /> Mark rescued</button>
+        </div>
+      )}
       <ErrorLine error={error} />
-    </Panel>
-  )
-}
-
-const NEED_LABELS = [['elderly', '👴 elderly'], ['disabled', '♿ disabled'], ['pregnant', '🤰 pregnant']]
-
-/** Vulnerable people at this shelter: for supplies and care, never used to allocate places. */
-function ShelterNeeds({ needs }) {
-  return (
-    <table className="areas needs">
-      <thead><tr><th>Special needs</th><th>assigned</th><th>checked in</th></tr></thead>
-      <tbody>
-        {NEED_LABELS.map(([k, label]) => (
-          <tr key={k}><td>{label}</td><td>{needs.assigned[k]}</td><td>{needs.checked_in[k]}</td></tr>
-        ))}
-      </tbody>
-    </table>
-  )
-}
-
-const SUPPLY_ITEMS = [['food', '🍚 Food'], ['water', '💧 Water'], ['medical', '🩺 Medical'], ['power', '🔌 Power']]
-
-function SupplyEditor({ shelter, busy, save }) {
-  const cur = shelter.supplies || {}
-  const [form, setForm] = useState(() => Object.fromEntries(
-    [...SUPPLY_ITEMS.map(([k]) => [k, cur[k] || 'unknown']), ['notes', cur.notes || '']]))
-  const dirty = Object.keys(form).some((k) => form[k] !== (cur[k] || (k === 'notes' ? '' : 'unknown')))
-  return (
-    <div className="supplies">
-      <div className="small muted">Supplies{cur.updated_at ? ` · updated ${fmtIST(cur.updated_at)}` : ''}</div>
-      {SUPPLY_ITEMS.map(([k, label]) => (
-        <div key={k} className="supply-row">
-          <span>{label}</span>
-          {SUPPLY_LEVELS.map((lvl) => (
-            <button key={lvl} className={form[k] === lvl ? 'on' : ''}
-                    style={form[k] === lvl ? { background: SUPPLY_COLORS[lvl], borderColor: SUPPLY_COLORS[lvl] } : undefined}
-                    onClick={() => setForm((f) => ({ ...f, [k]: lvl }))}>{lvl === 'unknown' ? '?' : lvl}</button>
-          ))}
-        </div>
-      ))}
-      <input value={form.notes} maxLength={300} placeholder="notes, e.g. need 200 food packets, generator diesel low"
-             onChange={(e) => { const notes = e.target.value; setForm((f) => ({ ...f, notes })) }} />
-      <button className="primary" disabled={busy || !dirty} onClick={() => save(form)}>Save supplies</button>
     </div>
   )
 }
 
-// ---------- AI road flood risk ----------
+function CallbackCard({ c, refresh }) {
+  const { busy, error, run } = useAction(refresh)
+  return (
+    <div className="card red">
+      <div className="card-head">
+        <Icon name="phone" size={16} />
+        <div className="grow">
+          <div className="card-title">{c.name} · <a className="mono" href={`tel:${c.phone}`}>{c.phone}</a></div>
+          <div className="card-sub">{c.note} · pincode {c.pincode || '-'} · {timeIST(c.sos_at)}</div>
+        </div>
+        <button className="btn sm" disabled={busy} onClick={() => run(() => api('POST', `/api/ops/sos-callbacks/${c.id}/handled`))}>
+          <Icon name="check" size={13} /> Handled
+        </button>
+      </div>
+      <ErrorLine error={error} />
+    </div>
+  )
+}
 
-export function RoadRiskPanel({ risk, refresh, onFocus }) {
+export function RescueTab({ tasks, callbacks, emergency, locked, refresh, onSelect, onFly, selected }) {
+  const [filter, setFilter] = useState('all')
+  const ops = useAction(refresh)
+  const [msg, setMsg] = useState(null)
+  if (locked) return <LockNote what="the rescue queue and SOS call-backs" />
+  if (!emergency) return <Empty>No active emergency. Declare one from the top bar to start rescue operations.</Empty>
+  const list = tasks || []
+  const cbs = callbacks || []
+  const count = {
+    all: list.length,
+    sos: list.filter((t) => scoreClass(t) === 'sos').length,
+    outage: list.filter((t) => t.outage_area).length,
+    dispatched: list.filter((t) => t.status !== 'open').length,
+    callbacks: cbs.length,
+  }
+  const shown = list.filter((t) => filter === 'all' || (filter === 'sos' && scoreClass(t) === 'sos') ||
+    (filter === 'outage' && t.outage_area) || (filter === 'dispatched' && t.status !== 'open'))
+  const runOp = (path, label) => ops.run(async () => setMsg(label(await api('POST', path))))
+  return (
+    <>
+      <div className="chips">
+        {FILTERS.map(([k, label]) => (
+          <button key={k} className={`chip ${filter === k ? 'on' : ''} ${k === 'callbacks' && cbs.length ? 'red' : ''}`} onClick={() => setFilter(k)}>
+            {label} <span className="num">{count[k]}</span>
+          </button>
+        ))}
+      </div>
+      <div className="row">
+        <button className="btn sm" disabled={ops.busy} onClick={() => runOp('/api/ops/detect', (r) => `Detector: ${r.tasks} task(s)`)}>
+          <Icon name="activity" size={13} /> Run detector
+        </button>
+        <button className="btn sm" disabled={ops.busy} onClick={() => runOp('/api/ops/allocate', (r) => `Allocated ${r.people} people · ${r.unassigned} without shelter · ${r.moved.length} moved`)}>
+          <Icon name="refresh" size={13} /> Allocate shelters
+        </button>
+        {msg && <span className="muted small">{msg}</span>}
+      </div>
+      <ErrorLine error={ops.error} />
+      {(filter === 'all' || filter === 'callbacks') && cbs.length > 0 && (
+        <Section title={`SMS call-backs · no GPS (${cbs.length})`}>
+          {cbs.map((c) => <CallbackCard key={c.id} c={c} refresh={refresh} />)}
+        </Section>
+      )}
+      {filter !== 'callbacks' && (
+        <Section title={`Rescue tasks (${shown.length})`} right={<span className="muted small">detector re-runs every minute</span>}>
+          {shown.length === 0 && <Empty>No tasks in this view.</Empty>}
+          {shown.map((t) => (
+            <TaskCard key={t.id} t={t} refresh={refresh} selected={selected?.layer === 'tasks' && String(selected.id) === String(t.id)}
+                      onPick={() => onSelect({ layer: 'tasks', id: t.id })}
+                      onFly={() => { onSelect({ layer: 'tasks', id: t.id }); onFly({ kind: 'point', lat: t.lat, lon: t.lon, zoom: 15 }) }} />
+          ))}
+        </Section>
+      )}
+      {filter === 'callbacks' && cbs.length === 0 && <Empty>No feature-phone HELP messages waiting for a call-back.</Empty>}
+    </>
+  )
+}
+
+// ---------- shelters ----------
+
+const SHELTER_FILTERS = [
+  ['all', 'All', () => true],
+  ['open', 'Open', (s) => s.status === 'open'],
+  ['filling', 'Filling >80%', (s) => s.status === 'open' && shelterFill(s) > 0.8],
+  ['low', 'Low supplies', (s) => lowSupplies(s).length > 0],
+  ['closed', 'Closed', (s) => s.status === 'closed'],
+]
+
+export function SheltersTab({ shelters, refresh, onSelect, onFly, selected }) {
+  const [q, setQ] = useState('')
+  const [filter, setFilter] = useState('all')
+  const ops = useAction(refresh)
+  const [msg, setMsg] = useState(null)
+  const list = shelters || []
+  const open = list.filter((s) => s.status === 'open')
+  const needle = q.trim().toLowerCase()
+  const test = SHELTER_FILTERS.find(([k]) => k === filter)[2]
+  const shown = list.filter((s) => test(s) && (!needle || s.name.toLowerCase().includes(needle) || (s.pincode || '').includes(needle)))
+  const sum = (k) => list.reduce((a, s) => a + s[k], 0)
+  return (
+    <>
+      <div className="summary">
+        <div style={{ borderTopColor: 'var(--green)' }}><b>{open.length}/{list.length}</b><span>open</span></div>
+        <div><b>{open.reduce((a, s) => a + s.capacity, 0).toLocaleString('en-IN')}</b><span>places</span></div>
+        <div style={{ borderTopColor: 'var(--blue)' }}><b>{sum('assigned').toLocaleString('en-IN')}</b><span>allocated</span></div>
+        <div style={{ borderTopColor: 'var(--green)' }}><b>{sum('checked_in').toLocaleString('en-IN')}</b><span>checked in</span></div>
+      </div>
+      <div className="row">
+        <div className="input row" style={{ gap: 6, padding: '0 8px' }}>
+          <Icon name="search" size={14} />
+          <input style={{ border: 'none', outline: 'none', flex: 1, minWidth: 0 }} value={q} placeholder="Search name or pincode" onChange={(e) => setQ(e.target.value)} />
+        </div>
+        <button className="btn sm primary" disabled={ops.busy} title="Re-run allocation for everyone not yet in a shelter"
+                onClick={() => ops.run(async () => { const r = await api('POST', '/api/ops/allocate'); setMsg(`${r.people} people allocated · ${r.unassigned} without shelter · ${r.moved.length} moved`) })}>
+          <Icon name="refresh" size={13} /> Rebalance all
+        </button>
+      </div>
+      {msg && <p className="muted small" style={{ margin: 0 }}>{msg}</p>}
+      <ErrorLine error={ops.error} />
+      <div className="chips">
+        {SHELTER_FILTERS.map(([k, label, f]) => (
+          <button key={k} className={`chip ${filter === k ? 'on' : ''}`} onClick={() => setFilter(k)}>{label} <span className="num">{list.filter(f).length}</span></button>
+        ))}
+      </div>
+      {shown.length === 0 && <Empty>No shelters match.</Empty>}
+      {shown.map((s) => {
+        const low = lowSupplies(s)
+        const isSel = selected?.layer === 'shelters' && String(selected.id) === String(s.id)
+        return (
+          <div key={s.id} className={`card ${isSel ? 'selected' : ''}`}>
+            <div className="card-head">
+              <div className="grow">
+                <div className="card-title">{s.name.replace(/^DEMO /, '')}</div>
+                <div className="card-sub">Pincode <span className="mono">{s.pincode || '-'}</span>{s.hazard >= 0.4 && <span style={{ color: 'var(--amber)' }}> · in hazard zone</span>}</div>
+              </div>
+              {s.status === 'closed' ? <Badge tone="red">CLOSED</Badge> : <span className="num small"><b>{s.assigned}</b>/{s.capacity}</span>}
+            </div>
+            <Bar value={shelterFill(s)} tone={shelterTone(s)} marker={s.capacity ? s.checked_in / s.capacity : 0} />
+            <div className="row" style={{ justifyContent: 'space-between' }}>
+              <NeedsBadges needs={s.needs} />
+              {low.map((k) => <Badge key={k} tone={s.supplies[k] === 'out' ? 'red' : 'amber'}>{k} {s.supplies[k]}</Badge>)}
+            </div>
+            <div className="card-actions">
+              <button className="btn sm" onClick={() => onFly({ kind: 'point', lat: s.lat, lon: s.lon, zoom: 15 })}><Icon name="locate" size={13} /> Locate</button>
+              <button className="btn sm" onClick={() => onSelect({ layer: 'shelters', id: s.id })}><Icon name="pencil" size={13} /> Edit / inspect</button>
+              <span className="muted small" style={{ marginLeft: 'auto' }}>{s.checked_in} checked in</span>
+            </div>
+          </div>
+        )
+      })}
+    </>
+  )
+}
+
+// ---------- road risk ----------
+
+export function RoadsTab({ risk, roads, refresh, onSelect, onFly, selected }) {
   const { busy, error, run } = useAction(refresh)
   const [msg, setMsg] = useState(null)
   const list = risk?.corridors || []
@@ -395,198 +225,147 @@ export function RoadRiskPanel({ risk, refresh, onFocus }) {
       const r = await api('POST', '/api/roads/risk/block-high')
       setMsg(`${r.blocked.length} road(s) blocked, ${r.already_blocked.length} already blocked`)
     })
-  const mid = (c) => c.line.coordinates[Math.floor(c.line.coordinates.length / 2)]
+  const active = roads || []
   return (
-    <Panel title="AI road flood risk">
-      <p className="muted small">
-        Key roads rated from rain, river flow, elevation, nearby water and past floods. Every score explains itself.
-      </p>
-      <div className="level-counts">
+    <>
+      <div className="summary">
         {['SEVERE', 'HIGH', 'MODERATE', 'LOW'].map((l) => (
-          <div key={l} style={{ borderColor: LEVEL_COLORS[l] }}><b>{list.filter((c) => c.level === l).length}</b><span>{l.toLowerCase()}</span></div>
+          <div key={l} style={{ borderTopColor: LEVEL_COLORS[l] }}><b>{list.filter((c) => c.level === l).length}</b><span>{l.toLowerCase()}</span></div>
         ))}
       </div>
-      <button className="primary danger-btn wide" disabled={busy || pending.length === 0} onClick={blockAll}>
-        ⛔ Block all high-risk roads ({pending.length})
+      <button className="btn danger wide" disabled={busy || pending.length === 0} onClick={blockAll}>
+        <Icon name="block" size={14} /> Block all high-risk roads ({pending.length})
       </button>
-      {msg && <p className="muted small">{msg}</p>}
+      {msg && <p className="muted small" style={{ margin: 0 }}>{msg}</p>}
       <ErrorLine error={error} />
-      {list.map((c) => (
-        <div key={c.id} className="risk-row">
-          <button className="zone" onClick={() => { const [lon, lat] = mid(c); onFocus({ kind: 'point', lat, lon }) }}>
-            <span className="zone-name">{c.name}</span>
-            <Level level={c.level} />
-            <span className="muted small zone-why">{c.reasons.slice(0, 3).join(' · ') || 'no warning signs'}</span>
-          </button>
-          {c.block_id ? <span className="small ok">✓ blocked</span> : (
-            <button className="small-btn" disabled={busy} onClick={() => run(() => api('POST', `/api/roads/risk/${c.id}/block`))}>Block</button>
-          )}
-        </div>
-      ))}
-    </Panel>
+      <Section title={`Key corridors (${list.length})`} right={<span className="muted small">rain · rivers · elevation · water · history</span>}>
+        {list.map((c) => {
+          const isSel = selected?.layer === 'risk' && selected.id === c.id
+          return (
+            <div key={c.id} className={`card ${isSel ? 'selected' : ''}`}>
+              <div className="card-head">
+                <div className="grow" style={{ cursor: 'pointer' }} onClick={() => onSelect({ layer: 'risk', id: c.id })}>
+                  <div className="card-title">{c.name}</div>
+                  <div className="card-sub">{c.area}</div>
+                </div>
+                <Level level={c.level} score={c.score} />
+              </div>
+              <div className="tags">{c.reasons.slice(0, 4).map((r) => <span key={r} className="tag">{r}</span>)}</div>
+              <div className="card-actions">
+                <button className="btn sm" onClick={() => { onSelect({ layer: 'risk', id: c.id }); onFly({ kind: 'bounds', bounds: bboxOf(c.line.coordinates) }) }}>
+                  <Icon name="locate" size={13} /> Locate
+                </button>
+                {c.block_id ? <Badge tone="blue"><Icon name="check" size={12} /> Blocked</Badge> : (
+                  <button className="btn sm danger-soft" disabled={busy} onClick={() => run(() => api('POST', `/api/roads/risk/${c.id}/block`))}>
+                    <Icon name="block" size={13} /> Block road
+                  </button>
+                )}
+              </div>
+            </div>
+          )
+        })}
+      </Section>
+      <Section title={`Active road blocks (${active.length})`}>
+        {active.length === 0 && <Empty>No blocked or flooded roads.</Empty>}
+        {active.map((r) => (
+          <div key={r.id} className="card">
+            <div className="card-head">
+              <Badge tone={r.status === 'flooded' ? 'blue' : r.status === 'risky' ? 'amber' : 'red'}>{r.status.toUpperCase()}</Badge>
+              <div className="grow" style={{ cursor: 'pointer' }} onClick={() => onSelect({ layer: 'roads', id: r.id })}>
+                <div className="card-title">Road #{r.id} <span className="muted small">· {r.source}</span></div>
+                <div className="card-sub">{r.note || 'No note'}</div>
+              </div>
+              <button className="btn sm green-soft" disabled={busy} onClick={() => run(() => api('PATCH', `/api/roads/${r.id}?status=cleared`))}>Clear</button>
+            </div>
+          </div>
+        ))}
+      </Section>
+    </>
   )
 }
 
-// ---------- live SMS & sensor feed ----------
+// ---------- SMS & IoT sensors ----------
 
-const SMS_ICON = { HELP: '🆘', SAFE: '✅', SHELTER: '🏫', STATUS: 'ℹ️', PING: '📍', UNKNOWN: '✉️' }
+const SMS_ICON = { HELP: 'alert', SAFE: 'check', SHELTER: 'shelter', STATUS: 'message', PING: 'locate', UNKNOWN: 'message' }
+const SMS_TONE = { HELP: 'red', SAFE: 'green', SHELTER: 'blue', STATUS: 'neutral', PING: 'blue', UNKNOWN: 'neutral' }
+const PRESETS = ['HELP water rising, 2 elderly', 'SAFE', 'SHELTER 600042', 'STATUS']
 
-export function FeedPanel({ feed, locked }) {
-  const list = feed || []
-  return (
-    <Panel title="Live SMS & sensor feed" right={locked ? '🔒' : `${list.length} latest`}>
-      {locked ? <p className="muted small">Unlock with the official passcode to see incoming messages.</p> : (
-        <>
-          <p className="muted small">
-            Feature phones text HELP / SAFE / SHELTER &lt;pincode&gt; / STATUS; the app sends “SS” location pings by SMS when
-            there is no data. ESP32 + LoRa water sensors report road flooding.
-          </p>
-          {list.length === 0 && <p className="muted small">Nothing yet at this replay time.</p>}
-          {list.map((i) => i.type === 'sms' ? (
-            <div key={i.id} className={`feed-item sms ${i.kind}`}>
-              <div className="feed-head">
-                <span>{SMS_ICON[i.kind] || '✉️'} <b>{i.kind === 'PING' ? 'SS ping' : i.kind}</b> from {i.phone}</span>
-                <span className="muted">{fmtIST(i.at).split(', ')[1]}</span>
-              </div>
-              <div className="feed-body">“{i.body}”</div>
-              {i.reply && <div className="muted small">↩ {i.reply}</div>}
-            </div>
-          ) : (
-            <div key={i.id} className={`feed-item sensor ${i.over ? 'over' : ''}`}>
-              <div className="feed-head">
-                <span>🌊 <b>Sensor {i.node_id}</b> {i.name}</span>
-                <span className="muted">{fmtIST(i.at).split(', ')[1]}</span>
-              </div>
-              <div className="feed-body">
-                Water <b>{Math.round(i.water_cm)} cm</b>{i.threshold_cm != null ? ` (threshold ${i.threshold_cm} cm)` : ''}
-                {i.over && <b className="danger"> · ROAD FLOODED</b>}
-                {i.battery_v != null && <span className="muted"> · {i.battery_v} V</span>}
-                {i.rssi != null && <span className="muted"> · RSSI {i.rssi}</span>}
-              </div>
-            </div>
-          ))}
-        </>
-      )}
-    </Panel>
-  )
-}
-
-// ---------- rescue queue ----------
-
-const NEXT = { open: 'assigned', assigned: 'en_route', en_route: 'done' }
-const STATUS_LABEL = { open: 'Open', assigned: 'Assigned', en_route: 'En route', done: 'Done', false_alarm: 'False alarm' }
-
-function TaskCard({ t, refresh, onFocus }) {
-  const [team, setTeam] = useState(t.team || '')
+function SendSms({ refresh }) {
+  const [phone, setPhone] = useState('9840012345')
+  const [body, setBody] = useState('SHELTER 600042')
+  const [reply, setReply] = useState(null)
   const { busy, error, run } = useAction(refresh)
-  const patch = (body) => run(() => api('PATCH', `/api/ops/rescue-tasks/${t.id}`, body))
+  const send = () => run(async () => setReply(await api('POST', '/api/ops/demo/sms', { from_number: phone, body })))
   return (
-    <div className={`task ${t.status}`}>
-      <div className="task-head" onClick={() => onFocus({ kind: 'point', lat: t.lat, lon: t.lon })}>
-        <b>#{t.id}</b>
-        <span>{t.people.length} {t.people.length === 1 ? 'person' : 'people'}</span>
-        <span className="prio">P{Math.round(t.priority)}</span>
-        <span className={`tstatus ${t.status}`}>{STATUS_LABEL[t.status]}{t.team ? ` · ${t.team}` : ''}</span>
-      </div>
-      {t.outage_area && <div className="small warn">⚠ likely network outage area: silence may be the network</div>}
-      <ul className="reasons">{t.reasons.slice(0, 3).map((r) => <li key={r}>{r}</li>)}</ul>
-      <div className="row">
-        {t.status === 'open' && (
-          <>
-            <input value={team} placeholder="team, e.g. NDRF Boat 3" onChange={(e) => setTeam(e.target.value)} />
-            <button className="primary" disabled={busy || !team} onClick={() => patch({ status: 'assigned', team })}>Assign</button>
-          </>
-        )}
-        {(t.status === 'assigned' || t.status === 'en_route') && (
-          <button className="primary" disabled={busy} onClick={() => patch({ status: NEXT[t.status] })}>
-            → {STATUS_LABEL[NEXT[t.status]]}
-          </button>
-        )}
-        <button disabled={busy} onClick={() => patch({ status: 'false_alarm' })}>False alarm</button>
-      </div>
+    <div className="card">
+      <div className="card-head"><Icon name="message" size={15} /><div className="grow card-title">Send demo SMS (feature phone)</div></div>
+      <form className="row" onSubmit={(e) => { e.preventDefault(); send() }}>
+        <input className="input mono" style={{ flex: '0 0 116px' }} value={phone} aria-label="From number" onChange={(e) => setPhone(e.target.value.replace(/[^\d+ ]/g, ''))} />
+        <input className="input" value={body} aria-label="Message" onChange={(e) => setBody(e.target.value)} />
+        <button className="btn primary sm" disabled={busy || !phone || !body}><Icon name="send" size={13} /> Send</button>
+      </form>
+      <div className="chips">{PRESETS.map((p) => <button key={p} className="chip" onClick={() => setBody(p)}>{p}</button>)}</div>
+      {reply && <p className="small" style={{ margin: 0 }}><Badge tone={SMS_TONE[reply.kind]}>{reply.kind}</Badge> Reply: {reply.reply || '(none: location pings get no reply)'}</p>}
       <ErrorLine error={error} />
     </div>
   )
 }
 
-export function RescuePanel({ tasks, emergency, refresh, onFocus }) {
-  const ops = useAction(refresh)
-  const [msg, setMsg] = useState(null)
-  if (!emergency) return null
-  const list = tasks || []
-  const run = (path, label) => ops.run(async () => {
-    const r = await api('POST', path)
-    setMsg(label(r))
-  })
+export function FeedTab({ sensors, feed, locked, refresh, onSelect }) {
+  const { busy, error, run } = useAction(refresh)
+  if (locked) return <LockNote what="incoming SMS and sensor controls" />
+  const nodes = sensors || []
+  const items = feed || []
+  const demo = (water_cm) => run(() => api('POST', '/api/ops/demo/sensor', { water_cm }))
   return (
-    <Panel title={`Rescue queue (${list.length})`}>
-      <div className="row">
-        <button disabled={ops.busy} onClick={() => run('/api/ops/detect', (r) => `Detector: ${r.tasks} task(s)`)}>Run detector now</button>
-        <button disabled={ops.busy} onClick={() => run('/api/ops/allocate', (r) => `Allocated ${r.people} people, ${r.unassigned} unassigned, ${r.moved.length} moved`)}>
-          Allocate shelters now
-        </button>
-      </div>
-      {msg && <p className="muted small">{msg}</p>}
-      <ErrorLine error={ops.error} />
-      {list.length === 0 && <p className="muted small">No one needs rescue right now. The detector re-checks every minute.</p>}
-      {list.map((t) => <TaskCard key={t.id} t={t} refresh={refresh} onFocus={onFocus} />)}
-    </Panel>
-  )
-}
-
-// ---------- reconciliation & call-backs ----------
-
-const BUCKETS = [
-  ['in_shelter', 'in shelter', PERSON_COLORS.SAFE],
-  ['safe_elsewhere', 'safe elsewhere', '#66bb6a'],
-  ['needs_rescue', 'needs rescue', PERSON_COLORS.RESCUE],
-  ['watch', 'watch', PERSON_COLORS.WATCH],
-  ['unaccounted', 'unaccounted', PERSON_COLORS.UNKNOWN],
-]
-
-export function ReconPanel({ recon }) {
-  if (!recon) return null
-  const total = recon.total || 0
-  return (
-    <Panel title={`Accounted for? (${total.toLocaleString('en-IN')} people)`}>
-      <div className="stack">
-        {BUCKETS.map(([k, , c]) => (
-          <div key={k} style={{ flex: recon.counts[k] || 0, background: c }} title={`${k}: ${recon.counts[k] || 0}`} />
+    <>
+      <Section title={`IoT flood sensors (${nodes.length})`} right={(
+        <>
+          <button className="btn sm danger-soft" disabled={busy} onClick={() => demo(45)} title="Demo node on Velachery Main Rd: 45 cm reading">Simulate spike</button>
+          <button className="btn sm" disabled={busy} onClick={() => demo(5)}>Reset</button>
+        </>
+      )}>
+        <ErrorLine error={error} />
+        {nodes.length === 0 && <Empty>No sensor nodes yet. “Simulate spike” creates a demo ESP32 + LoRa node on Velachery Main Rd.</Empty>}
+        {nodes.map((n) => {
+          const over = n.water_cm != null && n.water_cm >= n.threshold_cm
+          return (
+            <div key={n.id} className="card" style={{ cursor: 'pointer' }} onClick={() => onSelect({ layer: 'sensors', id: n.id })}>
+              <div className="card-head">
+                <Icon name="sensor" size={16} />
+                <div className="grow"><div className="card-title">{n.id} · {n.name}</div>
+                  <div className="card-sub">last reading {timeIST(n.at)} · {n.battery_v ?? '-'} V · RSSI {n.rssi ?? '-'}</div></div>
+                <Badge tone={n.road_status === 'flooded' ? 'blue' : 'green'}>{n.road_status === 'flooded' ? 'FLOODED' : 'OK'}</Badge>
+              </div>
+              <Bar value={(n.water_cm || 0) / (n.threshold_cm * 1.5)} tone={over ? 'red' : 'blue'} marker={1 / 1.5} />
+              <div className="card-sub num">Water {n.water_cm ?? '-'} cm · threshold {n.threshold_cm} cm (road blocked above, cleared below {Math.round(n.threshold_cm * 0.7)} cm)</div>
+            </div>
+          )
+        })}
+      </Section>
+      <Section title="Incoming SMS">
+        <SendSms refresh={refresh} />
+        {items.filter((i) => i.type === 'sms').length === 0 && <Empty>No SMS yet at this replay time.</Empty>}
+        {items.map((i) => i.type === 'sms' ? (
+          <div key={i.id} className={`feed-item ${i.kind}`}>
+            <div className="feed-head">
+              <span><Badge tone={SMS_TONE[i.kind]}><Icon name={SMS_ICON[i.kind] || 'message'} size={11} />{i.kind === 'PING' ? 'SS PING' : i.kind}</Badge>
+                <span className="mono">{i.phone}</span></span>
+              <span className="muted mono">{timeIST(i.at)}</span>
+            </div>
+            <div className="feed-body">“{i.body}”</div>
+            {i.reply && <div className="feed-reply">↳ {i.reply}</div>}
+          </div>
+        ) : (
+          <div key={i.id} className={`feed-item sensor ${i.over ? 'over' : ''}`}>
+            <div className="feed-head">
+              <span><Badge tone={i.over ? 'blue' : 'neutral'}><Icon name="sensor" size={11} />SENSOR</Badge> <b>{i.node_id}</b></span>
+              <span className="muted mono">{timeIST(i.at)}</span>
+            </div>
+            <div className="feed-body num">Water {Math.round(i.water_cm)} cm{i.threshold_cm != null ? ` / ${i.threshold_cm} cm` : ''}{i.over ? ' · road flooded' : ''}</div>
+          </div>
         ))}
-      </div>
-      <div className="legend">
-        {BUCKETS.map(([k, label, c]) => (
-          <span key={k}><i style={{ background: c }} />{label} <b>{recon.counts[k] || 0}</b></span>
-        ))}
-      </div>
-      {recon.split_groups.length > 0 && (
-        <p className="small warn">⚠ {recon.split_groups.length} famil{recon.split_groups.length === 1 ? 'y' : 'ies'} split: some members safe, others not</p>
-      )}
-      {recon.by_area.length > 0 && (
-        <table className="areas">
-          <thead><tr><th>Area (pincode)</th><th>total</th><th>rescue</th><th>unacc.</th></tr></thead>
-          <tbody>
-            {recon.by_area.slice(0, 6).map((a) => (
-              <tr key={a.area}><td>{a.area}</td><td>{a.total}</td><td className={a.needs_rescue ? 'danger' : ''}>{a.needs_rescue}</td><td>{a.unaccounted}</td></tr>
-            ))}
-          </tbody>
-        </table>
-      )}
-    </Panel>
-  )
-}
-
-export function CallbacksPanel({ callbacks }) {
-  if (!callbacks || callbacks.length === 0) return null
-  return (
-    <Panel title={`SOS call-backs (${callbacks.length})`} className="callbacks">
-      <p className="muted small">Help requests by SMS with no location. Call them back.</p>
-      {callbacks.map((c) => (
-        <div key={c.id} className="callback">
-          <b>{c.name}</b> · <a href={`tel:${c.phone}`}>{c.phone}</a> · {c.pincode || 'no pincode'}
-          <div className="small">{c.note} · {fmtIST(c.sos_at)}</div>
-        </div>
-      ))}
-    </Panel>
+      </Section>
+    </>
   )
 }

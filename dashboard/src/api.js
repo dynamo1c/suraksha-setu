@@ -65,6 +65,7 @@ const SOURCES = {
   storm: '/api/data/storm',
   rivers: '/api/data/rivers',
   severity: '/api/data/severity',
+  weather: '/api/data/weather',
   risk: '/api/roads/risk',
   // These need the official passcode (they hold names, phone numbers and locations).
   feed: '/api/ops/feed?limit=60',
@@ -158,20 +159,34 @@ export const IMD_GRADES = {
   SUCS: 'Super Cyclonic Storm',
 }
 
+// "Light Neutral Slate" semantic colours (keep in sync with index.css).
+export const C = {
+  ink: '#0F172A', muted: '#64748B', line: '#E2E8F0',
+  blue: '#2563EB', green: '#059669', amber: '#D97706', red: '#DC2626', violet: '#7C3AED', teal: '#0D9488',
+}
+
 export const PERSON_COLORS = {
-  RESCUE: '#d7263d',
-  WATCH: '#ec7a1c',
-  OK: '#1e88e5',
-  SAFE: '#2e9d57',
-  UNKNOWN: '#9e9e9e',
+  RESCUE: C.red,
+  WATCH: C.amber,
+  OK: C.blue,
+  SAFE: C.green,
+  UNKNOWN: '#94A3B8',
 }
 
 export const SUPPLY_LEVELS = ['ok', 'low', 'out', 'unknown']
-export const SUPPLY_COLORS = { ok: '#2e9d57', low: '#ec7a1c', out: '#d7263d', unknown: '#9e9e9e' }
+export const SUPPLY_COLORS = { ok: C.green, low: C.amber, out: C.red, unknown: '#94A3B8' }
 
 export const LEVEL_COLORS = {
-  LOW: '#2e9d57',
-  MODERATE: '#e0b100',
-  HIGH: '#ec7a1c',
-  SEVERE: '#d7263d',
+  LOW: C.green,
+  MODERATE: '#CA8A04',
+  HIGH: '#EA580C',
+  SEVERE: C.red,
 }
+
+/** "08:30" IST from an ISO time. */
+export const timeIST = (iso) => (iso ? fmtIST(iso).split(', ')[1].replace(' IST', '') : '-')
+
+/** Shelter load: allocated people (incl. those already inside) over capacity. */
+export const shelterFill = (s) => (s.capacity ? s.assigned / s.capacity : 1)
+export const shelterTone = (s) => (s.status === 'closed' || shelterFill(s) >= 1 ? 'red' : shelterFill(s) > 0.8 ? 'amber' : 'blue')
+export const lowSupplies = (s) => ['food', 'water', 'medical', 'power'].filter((k) => ['low', 'out'].includes(s.supplies?.[k]))

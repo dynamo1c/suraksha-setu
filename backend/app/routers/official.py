@@ -105,6 +105,30 @@ def delete_hazard(hid: int, bg: BackgroundTasks, db: Session = Depends(get_db)):
     return {"ok": True}
 
 
+class HazardPatch(BaseModel):
+    name: Optional[str] = Field(default=None, max_length=80)
+    severity: Optional[float] = Field(default=None, ge=0, le=1)
+
+
+@router.patch("/hazards/{hid}", dependencies=OFFICIAL)
+def update_hazard(hid: int, body: HazardPatch, bg: BackgroundTasks, db: Session = Depends(get_db)):
+    z = db.get(m.HazardZone, hid)
+    if not z:
+        raise HTTPException(404)
+    changes = body.model_dump(exclude_none=True)
+    for f, v in changes.items():
+        setattr(z, f, v)
+    if "severity" in changes:
+        z.source = "official"
+    z.updated_at = clock.now()
+    db.commit()
+    live.publish("hazard", {"id": z.id})
+    if "severity" in changes:
+        bg.add_task(rebalance_in_background, f"hazard {z.name} severity changed")
+        bg.add_task(detect_in_background)
+    return {"ok": True}
+
+
 @router.post("/hazards/apply-suggested-severity", dependencies=OFFICIAL)
 def apply_suggested_severity(bg: BackgroundTasks, db: Session = Depends(get_db)):
     """Write the live weather/river severity (the "suggested" score) into every hazard zone.
@@ -410,13 +434,16 @@ def rescue_tasks(include_done: bool = False, db: Session = Depends(get_db)):
     q = select(m.RescueTask).where(m.RescueTask.emergency_id == em.id)
     if not include_done:
         q = q.where(m.RescueTask.status.not_in(("done", "false_alarm")))
-    names = dict(db.execute(select(m.Citizen.id, m.Citizen.name)).all())
-    phones = dict(db.execute(select(m.Citizen.id, m.Citizen.phone)).all())
+    info = {cid: (name, phone, gid) for cid, name, phone, gid in db.execute(
+        select(m.Citizen.id, m.Citizen.name, m.Citizen.phone, m.Citizen.group_id)).all()}
     out = []
     for t in db.scalars(q.order_by(m.RescueTask.priority.desc())).all():
         lat, lon = to_latlon(t.location)
+        units = {f"g:{info[c][2]}" if c in info and info[c][2] else f"c:{c}" for c in t.citizen_ids}
         out.append({"id": t.id, "lat": lat, "lon": lon, "priority": t.priority, "max_score": t.max_score,
-                    "people": [{"id": c, "name": names.get(c), "phone": phones.get(c)} for c in t.citizen_ids],
+                    "households": len(units),
+                    "people": [{"id": c, "name": info.get(c, (None,))[0], "phone": info.get(c, (None, None))[1]}
+                               for c in t.citizen_ids],
                     "outage_area": t.outage_area, "reasons": t.reasons, "status": t.status, "team": t.team,
                     "notes": t.notes, "updated_at": t.updated_at})
     return out
@@ -453,8 +480,23 @@ def sos_without_location(db: Session = Depends(get_db)):
     people, assess = engine.assessments_now(db, em)
     no_loc = {int(p.id) for p in people if p.sos and p.last_location is None}
     rows = db.scalars(select(m.Citizen).where(m.Citizen.id.in_(no_loc))).all() if no_loc else []
+    now = clock.now()
+    # A call-back marked handled stays hidden until that person sends a newer HELP.
+    rows = [c for c in rows if not (c.sos_handled_at and c.sos_at <= c.sos_handled_at <= now)]
     return [{"id": c.id, "name": c.name, "phone": c.phone, "pincode": c.home_pincode, "note": c.sos_note,
              "sos_at": c.sos_at} for c in sorted(rows, key=lambda c: c.sos_at)]
+
+
+@router.post("/ops/sos-callbacks/{cid}/handled", dependencies=OFFICIAL)
+def callback_handled(cid: int, db: Session = Depends(get_db)):
+    """The control room called this person back. They still count as SOS for rescue scoring."""
+    c = db.get(m.Citizen, cid)
+    if not c:
+        raise HTTPException(404)
+    c.sos_handled_at = clock.now()
+    db.commit()
+    live.publish("callback", {"citizen_id": cid})
+    return {"ok": True}
 
 
 @router.get("/ops/feed", dependencies=OFFICIAL)
@@ -481,7 +523,9 @@ def live_feed(limit: int = Query(40, ge=1, le=200), db: Session = Depends(get_db
 @router.get("/ops/reconciliation")
 def reconciliation(db: Session = Depends(get_db)):
     r = engine.reconciliation(db, _need_emergency(db))
-    return {"total": r.total, "counts": r.counts, "split_groups": r.split_groups,
+    gids = db.execute(select(m.Citizen.group_id)).scalars().all()
+    households = len({g for g in gids if g}) + sum(1 for g in gids if not g)
+    return {"total": r.total, "households": households, "counts": r.counts, "split_groups": r.split_groups,
             "by_area": [a.__dict__ for a in r.by_area]}
 
 

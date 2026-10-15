@@ -184,6 +184,20 @@ roads = call("GET", "/api/roads")
 check("block a risky road from the model (once)", again["already"] and blk["id"] == again["id"] and
       any(x["ref"] == "risk:PAL-200" and x["source"] == "ai" for x in roads))
 call("PATCH", f"/api/roads/{blk['id']}?status=cleared")
+
+# Dashboard demo buttons: SMS and sensor go through the real gateway paths; secrets stay server side.
+call("POST", "/api/ops/demo/sms", {"from_number": phone(), "body": "SHELTER 600042"}, official=False, expect=401)
+d = call("POST", "/api/ops/demo/sms", {"from_number": phone(), "body": "SHELTER 600042"})
+spike = call("POST", "/api/ops/demo/sensor", {"water_cm": 45})
+reset = call("POST", "/api/ops/demo/sensor", {"water_cm": 5})
+check("dashboard demo SMS + sensor spike/reset", d["kind"] == "SHELTER" and spike["road"] == "flooded"
+      and reset["road"] == "cleared", (d, spike, reset))
+cb_id = call("GET", "/api/ops/sos-callbacks")[0]["id"]
+call("POST", f"/api/ops/sos-callbacks/{cb_id}/handled")
+check("call-back marked handled leaves the list", cb_id not in {c["id"] for c in call("GET", "/api/ops/sos-callbacks")})
+hz = call("GET", "/api/hazards")[0]
+call("PATCH", f"/api/hazards/{hz['id']}", {"severity": 0.95})
+check("official can adjust a zone's severity", call("GET", "/api/hazards")[0]["severity"] == 0.95)
 call("POST", "/api/hazards/apply-suggested-severity", expect=409)
 check("apply suggested severity refuses without weather data", True)
 

@@ -49,6 +49,7 @@ class Citizen(Base):
     marked_safe_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
     sos_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
     sos_note: Mapped[Optional[str]] = mapped_column(Text)
+    sos_handled_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))   # control room called back
 
 
 class Ping(Base):
