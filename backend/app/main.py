@@ -15,6 +15,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from .config import settings
 from .db import SessionLocal, init_db
 from .routers import citizens, data, gateway, official
+from .routers.common import official_key_ok
 from .services import clock, engine, live
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
@@ -70,7 +71,11 @@ def health():
 
 
 @app.websocket("/ws")
-async def ws(websocket: WebSocket):
+async def ws(websocket: WebSocket, key: str | None = None):
+    # Live events carry names and phone numbers (SOS), so the socket needs the official passcode too.
+    if not official_key_ok(key):
+        await websocket.close(code=4401)
+        return
     await live.connect(websocket)
     try:
         while True:

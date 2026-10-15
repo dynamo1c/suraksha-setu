@@ -15,11 +15,13 @@ from sqlalchemy import delete, func, insert, select
 from sqlalchemy.orm import Session
 
 from .. import models as m
+from ..core import road_risk as rr
 from ..core import severity as sv
 from ..core.geo import LatLon, centroid, haversine_m
 from ..db import get_db
 from ..services import clock, engine
 from ..services.geom import point_wkt, to_latlon, to_ring
+from .common import OFFICIAL
 
 router = APIRouter(prefix="/api/data", tags=["hazard data"])
 
@@ -81,7 +83,7 @@ class ImportIn(BaseModel):
     rivers: list[RiverIn] = []
 
 
-@router.post("/import")
+@router.post("/import", dependencies=OFFICIAL)
 def import_data(body: ImportIn, db: Session = Depends(get_db)):
     """Replace-style import: re-running it with the same data never creates duplicates."""
     for s in body.storms:
@@ -229,31 +231,54 @@ def _nearest(at: LatLon, cells: list[dict]) -> Optional[dict]:
     return min(cells, key=lambda c: haversine_m(at, (c["lat"], c["lon"])), default=None)
 
 
+def river_readings(db: Session, now: datetime) -> list[sv.RiverReading]:
+    return [sv.RiverReading(r.name, to_latlon(r.location), last.discharge_m3s, r.normal_m3s)
+            for r, last in _river_latest(db, now) if last is not None and last.discharge_m3s is not None]
+
+
+def _rate(at: LatLon, c: dict, readings: list[sv.RiverReading]) -> dict:
+    s = sv.assess(c["rain_24h_mm"], c["rain_1h_max_3h_mm"], c["gust_max_3h_kmh"], at, readings)
+    return {"score": s.score, "level": s.level, "components": s.components, "reasons": s.reasons}
+
+
+def zone_severities(db: Session, em: Optional[m.Emergency], now: datetime,
+                    cells: Optional[list[dict]] = None, readings: Optional[list[sv.RiverReading]] = None) -> list[dict]:
+    """Live (suggested) severity for every hazard zone of the emergency, from the nearest weather cell."""
+    cells = list(_weather_summary(db, now).values()) if cells is None else cells
+    readings = river_readings(db, now) if readings is None else readings
+    out = []
+    if em and cells:
+        for z in db.scalars(select(m.HazardZone).where(m.HazardZone.emergency_id == em.id)
+                            .order_by(m.HazardZone.id)).all():
+            ring = to_ring(z.area)
+            at = centroid(ring[:-1] if len(ring) > 1 and ring[0] == ring[-1] else ring)
+            out.append({"hazard_zone_id": z.id, "name": z.name, "kind": z.kind, "official_severity": z.severity,
+                        "lat": at[0], "lon": at[1], **_rate(at, _nearest(at, cells), readings)})
+    return out
+
+
 @router.get("/severity")
 def severity(db: Session = Depends(get_db)):
     """Explainable 0..1 severity per weather grid cell and per hazard zone of the active emergency."""
     now = clock.now()
     cells = list(_weather_summary(db, now).values())
-    readings = []
-    for r, last in _river_latest(db, now):
-        if last is not None and last.discharge_m3s is not None:
-            readings.append(sv.RiverReading(r.name, to_latlon(r.location), last.discharge_m3s, r.normal_m3s))
-
-    def rate(at: LatLon, c: dict) -> dict:
-        s = sv.assess(c["rain_24h_mm"], c["rain_1h_max_3h_mm"], c["gust_max_3h_kmh"], at, readings)
-        return {"score": s.score, "level": s.level, "components": s.components, "reasons": s.reasons}
-
+    readings = river_readings(db, now)
     cell_out = [{"point_id": c["id"], "name": c["name"], "lat": c["lat"], "lon": c["lon"],
-                 **rate((c["lat"], c["lon"]), c)} for c in cells]
-
-    zone_out = []
-    em = engine.active_emergency(db)
-    if em and cells:
-        for z in db.scalars(select(m.HazardZone).where(m.HazardZone.emergency_id == em.id)).all():
-            ring = to_ring(z.area)
-            at = centroid(ring[:-1] if len(ring) > 1 and ring[0] == ring[-1] else ring)
-            zone_out.append({"hazard_zone_id": z.id, "name": z.name, "kind": z.kind, "official_severity": z.severity,
-                             "lat": at[0], "lon": at[1], **rate(at, _nearest(at, cells))})
-
+                 **_rate((c["lat"], c["lon"]), c, readings)} for c in cells]
+    zone_out = zone_severities(db, engine.active_emergency(db), now, cells, readings)
     worst = max(cell_out, key=lambda c: c["score"], default=None)
     return {"now": now, "weights": sv.WEIGHTS, "worst": worst, "cells": cell_out, "zones": zone_out}
+
+
+# ---------- road flood risk ----------
+
+def road_risks(db: Session, now: datetime) -> list[tuple[rr.Corridor, rr.RoadRisk, Optional[dict]]]:
+    """(corridor, risk, nearest weather cell) for every key road, at replay-clock `now`."""
+    cells = list(_weather_summary(db, now).values())
+    readings = river_readings(db, now)
+    out = []
+    for c in rr.CORRIDORS:
+        cell = _nearest(c.middle, cells)
+        rain24, rain1 = (cell["rain_24h_mm"], cell["rain_1h_max_3h_mm"]) if cell else (0.0, 0.0)
+        out.append((c, rr.assess(c, rain24, rain1, readings), cell))
+    return out

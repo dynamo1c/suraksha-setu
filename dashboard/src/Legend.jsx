@@ -10,6 +10,8 @@ const ROWS = [
   ['people', 'People (red rescue, orange watch, green safe)',
     <span className="sw-row">{['RESCUE', 'WATCH', 'OK', 'SAFE'].map((s) => swatch({ background: PERSON_COLORS[s], borderRadius: '50%', width: 7, height: 7 }, s))}</span>],
   ['roads', 'Roads: black blocked, blue flooded, yellow risky', swatch({ background: '#1565c0' })],
+  ['risk', 'AI road flood risk (dashed = blocked)',
+    <span className="sw-row">{Object.values(LEVEL_COLORS).map((c) => swatch({ background: c, height: 4 }, c))}</span>],
   ['storm', 'Cyclone track', swatch({ background: '#5b2a86', height: 3 })],
 ]
 

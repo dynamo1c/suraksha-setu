@@ -136,3 +136,31 @@ button.danger-btn { background: var(--danger); border-color: var(--danger); }
 .sw { display: inline-block; width: 14px; height: 10px; border-radius: 2px; }
 .sw-row { display: inline-flex; gap: 2px; }
 .sw-row .sw { width: 7px; }
+
+/* ---------- login, road risk, supplies, live feed ---------- */
+.login { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; margin-bottom: 8px; font-size: 13px; }
+.login input { flex: 1; min-width: 0; font: inherit; padding: 4px 6px; border: 1px solid var(--line); border-radius: 4px; }
+.login.on { color: #1b5e20; }
+.tabs { flex-wrap: wrap; }
+.tabs button { font-size: 12px; padding: 6px 4px; }
+button.wide { width: 100%; margin: 4px 0; padding: 6px 10px; }
+button.block { display: block; text-align: left; margin: 2px 0; }
+.small-btn { border: 1px solid var(--line); background: #fff; border-radius: 4px; padding: 2px 8px; font-size: 12px; }
+.ok { color: #2e7d32; }
+.zone-sev { display: inline-flex; gap: 4px; align-items: center; }
+.risk-row { display: flex; align-items: center; gap: 6px; }
+.risk-row .zone { flex: 1; }
+.needs { margin: 6px 0; }
+.supplies { display: grid; gap: 4px; margin-top: 8px; border-top: 1px solid var(--line); padding-top: 6px; }
+.supply-row { display: flex; align-items: center; gap: 3px; font-size: 12px; }
+.supply-row > span { width: 80px; }
+.supply-row button { border: 1px solid var(--line); background: #fff; border-radius: 4px; padding: 1px 6px; font-size: 11px; }
+.supply-row button.on { color: #fff; }
+.supplies input { font: inherit; font-size: 12px; padding: 4px 6px; border: 1px solid var(--line); border-radius: 4px; }
+.feed-item { border-top: 1px solid var(--line); padding: 5px 0; font-size: 12px; }
+.feed-head { display: flex; justify-content: space-between; gap: 6px; }
+.feed-body { margin: 2px 0; }
+.feed-item.HELP { border-left: 3px solid var(--danger); padding-left: 6px; }
+.feed-item.sensor.over { border-left: 3px solid #1565c0; padding-left: 6px; }
+.popup-btn { margin-top: 6px; background: var(--danger); color: #fff; border: none; border-radius: 4px; padding: 4px 10px; }
+.zone .level { align-self: start; justify-self: end; }

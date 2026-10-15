@@ -80,6 +80,39 @@ class AllocatorTests(unittest.TestCase):
         self.assertEqual(r.assignments["old"].shelter_id, "S")
         self.assertIsNone(r.assignments["new"].shelter_id)
 
+    def test_shelter_in_severe_zone_skipped_while_safe_one_has_room(self):
+        flooded = al.Shelter("S-flooded", (12.980, 80.221), 10, hazard=0.9)   # right next door, in the flood
+        dry = al.Shelter("S-dry", (12.995, 80.240), 10)                        # further, outside any zone
+        r = al.allocate([al.Unit("u", VELACHERY, 4)], [flooded, dry])
+        self.assertEqual(r.assignments["u"].shelter_id, "S-dry")
+
+    def test_shelter_in_severe_zone_is_last_resort(self):
+        flooded = al.Shelter("S-flooded", (12.980, 80.221), 10, hazard=0.9)
+        dry = al.Shelter("S-dry", (12.995, 80.240), 3)
+        r = al.allocate([al.Unit("a", VELACHERY, 3), al.Unit("b", VELACHERY, 3)], [flooded, dry])
+        placed = {u: a.shelter_id for u, a in r.assignments.items()}
+        self.assertEqual(sorted(placed.values()), ["S-dry", "S-flooded"])
+        last = next(a for a in r.assignments.values() if a.shelter_id == "S-flooded")
+        self.assertIn("last resort", last.reason)
+
+    def test_moderate_zone_shelter_is_penalised_not_excluded(self):
+        # Same distance; the one in a MODERATE (0.3) zone loses, but is still usable.
+        mild = al.Shelter("A-mild", (12.985, 80.2209), 10, hazard=0.3)
+        calm = al.Shelter("B-calm", (12.9732, 80.2209), 10)
+        r = al.allocate([al.Unit("u", VELACHERY, 2)], [mild, calm])
+        self.assertEqual(r.assignments["u"].shelter_id, "B-calm")
+        r = al.allocate([al.Unit("u", VELACHERY, 2)], [mild])
+        self.assertEqual(r.assignments["u"].shelter_id, "A-mild")
+
+    def test_rebalance_moves_people_out_of_shelter_that_flooded(self):
+        s = al.Shelter("S", (12.980, 80.221), 10)
+        dry = al.Shelter("S-dry", (12.995, 80.240), 10)
+        units = [al.Unit("u", VELACHERY, 2)]
+        s.hazard = 0.8   # a hazard zone is drawn over shelter S after people were sent there
+        r = al.rebalance(units, [s, dry], {"u": "S"})
+        self.assertEqual(r.assignments["u"].shelter_id, "S-dry")
+        self.assertEqual(r.changed, ["u"])
+
 
 def person(pid, loc=VELACHERY, ago_min=0, pings=10, battery=80, **kw):
     return st.PersonStatus(pid, loc, NOW - timedelta(minutes=ago_min), ping_count=pings,

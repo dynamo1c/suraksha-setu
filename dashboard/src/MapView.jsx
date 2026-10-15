@@ -55,8 +55,13 @@ function toGeoJSON(data) {
   const track = data.storm?.points || []
   const shelters = (data.shelters || []).map((s) => pt(s.lon, s.lat, {
     id: s.id, name: s.name, capacity: s.capacity, status: s.status, pincode: s.pincode || '',
-    assigned: s.assigned, checked_in: s.checked_in,
+    assigned: s.assigned, checked_in: s.checked_in, hazard: s.hazard || 0,
     fill: Math.min((s.assigned + s.checked_in) / Math.max(s.capacity, 1), 1),
+  }))
+  const risk = (data.risk?.corridors || []).map((c) => ({
+    type: 'Feature', geometry: c.line,
+    properties: { id: c.id, name: c.name, level: c.level, score: c.score, blocked: Boolean(c.block_id),
+      reasons: c.reasons.map(esc).join('<br>') },
   }))
   const sensors = (data.sensors || []).map((n) => pt(n.lon, n.lat, {
     id: n.id, name: n.name, water_cm: n.water_cm ?? '', threshold_cm: n.threshold_cm, road_status: n.road_status,
@@ -79,6 +84,7 @@ function toGeoJSON(data) {
   })
   return {
     roadDots: fc(roadDots),
+    risk: fc(risk),
     tasks: fc(tasks),
     people: fc(people),
     zone: fc(data.emergency?.zone ? [{ type: 'Feature', geometry: data.emergency.zone, properties: {} }] : []),
@@ -94,7 +100,7 @@ function toGeoJSON(data) {
 
 function addLayers(map) {
   const src = (id) => map.addSource(id, { type: 'geojson', data: fc([]) })
-  ;['cells', 'zone', 'hazards', 'roads', 'track', 'trackPoints', 'shelters', 'sensors', 'people', 'tasks', 'draft', 'roadDots'].forEach(src)
+  ;['cells', 'zone', 'hazards', 'roads', 'risk', 'track', 'trackPoints', 'shelters', 'sensors', 'people', 'tasks', 'draft', 'roadDots'].forEach(src)
 
   const levelColor = ['match', ['get', 'level'], ...Object.entries(LEVEL_COLORS).flat(), '#999']
   map.addLayer({ id: 'cells', type: 'fill', source: 'cells', paint: { 'fill-color': levelColor, 'fill-opacity': 0.28 } })
@@ -110,6 +116,21 @@ function addLayers(map) {
   map.addLayer({
     id: 'roads', type: 'fill', source: 'roads',
     paint: { 'fill-color': ['match', ['get', 'status'], 'flooded', '#1565c0', 'risky', '#f9a825', '#000'], 'fill-opacity': 0.75 },
+  })
+
+  // AI road flood risk: coloured road lines (dashed once the road is blocked for routing).
+  map.addLayer({
+    id: 'risk-casing', type: 'line', source: 'risk', layout: { 'line-cap': 'round', 'line-join': 'round' },
+    paint: { 'line-color': '#fff', 'line-width': ['interpolate', ['linear'], ['zoom'], 10, 5, 15, 12], 'line-opacity': 0.9 },
+  })
+  const riskWidth = ['interpolate', ['linear'], ['zoom'], 10, 3, 15, 8]
+  map.addLayer({
+    id: 'risk', type: 'line', source: 'risk', filter: ['!', ['get', 'blocked']],
+    layout: { 'line-cap': 'round', 'line-join': 'round' }, paint: { 'line-color': levelColor, 'line-width': riskWidth },
+  })
+  map.addLayer({
+    id: 'risk-blocked', type: 'line', source: 'risk', filter: ['get', 'blocked'],
+    paint: { 'line-color': levelColor, 'line-width': riskWidth, 'line-dasharray': [1, 1] },
   })
 
   map.addLayer({
@@ -161,6 +182,10 @@ function addLayers(map) {
     paint: { 'line-color': '#d7263d', 'line-width': 2, 'line-dasharray': [1, 1] },
   })
   map.addLayer({
+    id: 'draft-path', type: 'line', source: 'draft', filter: ['==', ['geometry-type'], 'LineString'],
+    paint: { 'line-color': '#d7263d', 'line-width': 2, 'line-dasharray': [1, 1] },
+  })
+  map.addLayer({
     id: 'draft-point', type: 'circle', source: 'draft', filter: ['==', ['geometry-type'], 'Point'],
     paint: { 'circle-radius': 8, 'circle-color': '#fff', 'circle-stroke-color': '#1d2433', 'circle-stroke-width': 3 },
   })
@@ -175,11 +200,16 @@ function addLayers(map) {
 
 const POPUPS = {
   shelters: (p) => `<b>${esc(p.name)}</b><br>${p.status === 'closed' ? '<b style="color:#c62828">CLOSED</b><br>' : ''}
-    Capacity ${p.capacity} · assigned ${p.assigned} · checked in ${p.checked_in}<br>Pincode ${esc(p.pincode)}`,
+    Capacity ${p.capacity} · assigned ${p.assigned} · checked in ${p.checked_in}<br>Pincode ${esc(p.pincode)}
+    ${p.hazard >= 0.4 ? '<br><b style="color:#ec7a1c">⚠ inside a hazard zone: last resort only</b>' : ''}`,
+  risk: (p) => `<b>${esc(p.name)}</b><br>AI road flood risk <b style="color:${LEVEL_COLORS[p.level]}">${p.level}</b> (${Math.round(p.score * 100)}%)
+    <br><small>${p.reasons || 'no warning signs'}</small><br>
+    ${p.blocked ? '<b>✓ blocked for routing</b>' : `<button class="popup-btn" data-block-risk="${esc(p.id)}">⛔ Block this road</button>`}`,
   hazards: (p) => `<b>${esc(p.name)}</b><br>${esc(p.kind)} zone, official severity ${Math.round(p.severity * 100)}%
     ${p.live_level ? `<br>Live conditions: <b>${p.live_level}</b> (${p.live_score})<br><small>${p.reasons}</small>` : ''}`,
   cells: (p) => `<b>${esc(p.name)}</b><br>Severity <b>${p.level}</b> (${p.score})<br><small>${p.reasons || 'no warning signs'}</small>`,
   'road-dots': (p) => POPUPS.roads(p),
+  'risk-blocked': (p) => POPUPS.risk(p),
   roads: (p) => `<b>Road ${esc(p.status)}</b> (${esc(p.source)})<br>${esc(p.note)}`,
   sensors: (p) => `<b>Sensor ${esc(p.id)}</b> ${esc(p.name)}<br>Water ${p.water_cm === '' ? '-' : p.water_cm + ' cm'} (threshold ${p.threshold_cm} cm)<br>Road: ${esc(p.road_status)}`,
   tasks: (p) => `<b>Rescue task #${p.id}</b> · ${p.people} people · priority ${p.priority}<br>
@@ -196,10 +226,11 @@ export const LAYER_GROUPS = {
   tasks: ['tasks'],
   people: ['people'],
   roads: ['roads', 'road-dots'],
+  risk: ['risk', 'risk-blocked', 'risk-casing'],
   storm: ['track', 'track-points'],
 }
 
-export default function MapView({ data, focus, tool, onMapClick, onSelect, draft, hidden = {} }) {
+export default function MapView({ data, focus, tool, onMapClick, onSelect, onBlockRisk, draft, hidden = {} }) {
   const box = useRef(null)
   const map = useRef(null)
   const ready = useRef(false)
@@ -208,9 +239,11 @@ export default function MapView({ data, focus, tool, onMapClick, onSelect, draft
   const toolRef = useRef(tool)
   const clickRef = useRef(onMapClick)
   const selectRef = useRef(onSelect)
+  const blockRef = useRef(onBlockRisk)
   toolRef.current = tool
   clickRef.current = onMapClick
   selectRef.current = onSelect
+  blockRef.current = onBlockRisk
 
   useEffect(() => {
     const m = new Map({ container: box.current, style: BASE_STYLE, center: CHENNAI, zoom: 10 })
@@ -222,7 +255,7 @@ export default function MapView({ data, focus, tool, onMapClick, onSelect, draft
       m.fire('suraksha:data')
     })
     // Click priority: the most specific thing under the cursor wins.
-    const order = ['tasks', 'sensors', 'shelters', 'road-dots', 'people', 'track-points', 'roads', 'hazards', 'cells']
+    const order = ['tasks', 'sensors', 'shelters', 'road-dots', 'people', 'track-points', 'roads', 'risk', 'risk-blocked', 'hazards', 'cells']
     m.on('click', (e) => {
       if (!ready.current) return
       if (toolRef.current) {
@@ -232,8 +265,14 @@ export default function MapView({ data, focus, tool, onMapClick, onSelect, draft
       const hit = m.queryRenderedFeatures(e.point, { layers: order })
       const f = order.map((l) => hit.find((h) => h.layer.id === l)).find(Boolean)
       if (!f) return
-      new Popup({ maxWidth: '320px' }).setLngLat(e.lngLat).setHTML(POPUPS[f.layer.id](f.properties)).addTo(m)
-      selectRef.current?.({ layer: f.layer.id === 'road-dots' ? 'roads' : f.layer.id, props: f.properties })
+      const popup = new Popup({ maxWidth: '320px' }).setLngLat(e.lngLat).setHTML(POPUPS[f.layer.id](f.properties)).addTo(m)
+      popup.getElement().querySelector('[data-block-risk]')?.addEventListener('click', (ev) => {
+        ev.currentTarget.disabled = true
+        ev.currentTarget.textContent = 'Blocking…'
+        Promise.resolve(blockRef.current?.(f.properties.id)).finally(() => popup.remove())
+      })
+      const layer = { 'road-dots': 'roads', 'risk-blocked': 'risk' }[f.layer.id] || f.layer.id
+      selectRef.current?.({ layer, props: f.properties })
     })
     order.forEach((l) => {
       m.on('mouseenter', l, () => (m.getCanvas().style.cursor = 'pointer'))

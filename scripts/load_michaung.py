@@ -21,6 +21,7 @@ import argparse
 import csv
 import json
 import math
+import os
 import sys
 import urllib.error
 import urllib.parse
@@ -45,6 +46,9 @@ RIVER_START, RIVER_END = "2023-11-01", "2023-12-10"
 BASELINE_END = "2023-11-30"           # November = normal flow before the storm
 GLOFAS_STEP = 0.05                    # GloFAS grid spacing (degrees)
 MIN_CHANNEL_M3S = 1.0                 # median below this = no real river channel in that cell
+# Official dashboard passcode (X-Official-Key); same default as the API.
+OFFICIAL_KEY = os.environ.get("SURAKSHA_OFFICIAL_KEY", "suraksha2026")
+
 RIVERS = [
     # name, (lat, lon) of a point on the river, note shown on the dashboard
     ("Adyar (Saidapet)", (13.020, 80.225), "Adyar river near Saidapet"),
@@ -202,7 +206,7 @@ def main():
 
     body = json.dumps({"storms": [storm], "weather": weather, "rivers": rivers}).encode()
     req = urllib.request.Request(args.api.rstrip("/") + "/api/data/import", data=body, method="POST",
-                                 headers={"Content-Type": "application/json"})
+                                 headers={"Content-Type": "application/json", "X-Official-Key": OFFICIAL_KEY})
     try:
         with urllib.request.urlopen(req, timeout=120) as r:
             print("Imported:", json.loads(r.read()))

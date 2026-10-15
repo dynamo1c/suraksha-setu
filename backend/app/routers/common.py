@@ -2,12 +2,15 @@
 from __future__ import annotations
 
 import logging
+import secrets
+from typing import Optional
 
 from fastapi import Depends, Header, HTTPException
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from .. import models as m
+from ..config import settings
 from ..db import SessionLocal, get_db
 from ..services import engine, live
 
@@ -20,6 +23,19 @@ EMERGENCY_CONTACTS = [
     {"name": "State Disaster Control Room", "number": "1070"},
     {"name": "District Disaster Control Room", "number": "1077"},
 ]
+
+
+def official_key_ok(key: Optional[str]) -> bool:
+    return not settings.official_key or (key is not None and secrets.compare_digest(key, settings.official_key))
+
+
+def require_official(x_official_key: Optional[str] = Header(None)) -> None:
+    """Simple passcode gate for the official dashboard: every write, and reads with personal data."""
+    if not official_key_ok(x_official_key):
+        raise HTTPException(401, "official passcode required (X-Official-Key header)")
+
+
+OFFICIAL = [Depends(require_official)]
 
 
 def current_citizen(x_citizen_token: str = Header(...), db: Session = Depends(get_db)) -> m.Citizen:

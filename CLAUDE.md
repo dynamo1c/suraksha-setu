@@ -40,28 +40,45 @@ An integrated disaster management system for **cyclones and floods** that works 
 - Citizen app: Flutter (Android), offline tiles (OSM), local storage, SMS fallback.
 - Data (free, no key, verified): Open-Meteo archive API `https://archive-api.open-meteo.com/v1/archive` (hourly precip, wind, gusts, pressure; Dec 2023 covered), Open-Meteo Flood API `/v1/flood` (GloFAS river_discharge, daily, 1984→), IBTrACS v4 (Michaung track), SRTM elevation, OSM.
 
-## Current state of the code (end of 7 Oct session: backend verified + all Day-2 work done)
+## Current state of the code (15 Oct: Sprint 1 done, every backend + dashboard gap closed)
 ```
-backend/app/core/         pure-Python logic, 30 unit tests passing (python -m unittest discover -s tests, from backend/)
-  allocator.py            groups never split, capacity respected, highest hazard first, rebalance keeps valid assignments (pass 1) before placing newcomers
+backend/app/core/         pure-Python logic, 45 unit tests passing (python -m unittest discover -s tests, from backend/)
+  allocator.py            groups never split, capacity respected, highest hazard first, rebalance keeps valid assignments (pass 1) before placing newcomers;
+                          shelters inside a HIGH/SEVERE zone (hazard >= 0.4) are last resort only (reason "assigned (last resort: ...)"),
+                          milder zones cost x(1+severity); a kept assignment whose shelter became unsafe is re-placed
+  road_risk.py            explainable road flood risk for 14 real Chennai corridors (geometry from OSM via GraphHopper car routes):
+                          hazard (rain_24h .55, intensity .15, river ratio x distance .30) x (0.4 + 0.6 x susceptibility:
+                          low-lying .45, near water .35, flooded before .20); reasons list; buffer_line() -> 80 m-wide block polygon.
+                          Elevations/water distances are approximate DEMO values
   stranded.py             per-person explainable score (SOS=100; hazard 45*severity; silence up to 30; seen-once +10; low battery +5; dwell-in-zone 10–25 from 2 h; outage halves silence), RESCUE ≥60, WATCH ≥30; leader clustering ≤300 m (single-linkage was rejected: it chained 100 people into 3 tasks)
   severity.py             area score 0..1: rain_24h (IMD bands) .45, hourly intensity .15, gust .15, river vs Nov-median normal .25 faded 3→8 km; LOW/MODERATE/HIGH/SEVERE at .2/.4/.6; reasons list
   reconciliation.py, sms.py, geo.py
-backend/app/services/     engine.py (DB↔core glue; allocation serialized by a pg advisory lock), routing.py (GH 11.1 client), clock.py (replay clock), live.py (WebSocket), geom.py
-backend/app/routers/      citizens.py (X-Citizen-Token auth), official.py (/api/..., incl. GET /api/route car|foot), gateway.py (SMS + sensors), data.py (/api/data/*: storm, weather, rivers, severity, import; reads limited to replay-clock now)
+backend/app/services/     engine.py (DB↔core glue; allocation serialized by a pg advisory lock), routing.py (GH 11.1 client; make_distance_fn pre-routes
+                          every unit x nearest-5 safe + nearest-2 unsafe shelters with ThreadPoolExecutor(8), calc_points=false; allocator then reads the
+                          table, so results stay deterministic), clock.py (replay clock), live.py (WebSocket), geom.py
+backend/app/routers/      citizens.py (X-Citizen-Token auth), official.py (/api/..., incl. GET /api/route car|foot), gateway.py (SMS + sensors; every SMS
+                          logged in sms_log), data.py (/api/data/*: storm, weather, rivers, severity, import; reads limited to replay-clock now)
+  official auth           X-Official-Key (OFFICIAL_KEY in .env, default `suraksha2026`; empty = off) on every write, /api/data/import, POST /api/sensors/nodes,
+                          and PII reads (ops/rescue-tasks, ops/people, ops/sos-callbacks, ops/feed); WebSocket /ws?key=. Public: map/hazard reads, citizen
+                          app, SMS/sensor gateways (own secrets). All scripts send the header (env SURAKSHA_OFFICIAL_KEY overrides).
+  new endpoints           GET /api/roads/risk, POST /api/roads/risk/{id}/block, POST /api/roads/risk/block-high (road_blocks.ref = "risk:<id>",
+                          source ai, status flooded, no duplicates), POST /api/hazards/apply-suggested-severity (writes live severity, source "model",
+                          then rebalance + detect), GET /api/ops/feed (SMS log + sensor readings, newest first, <= clock now).
+                          GET /api/shelters now has `hazard` and `needs` {assigned, checked_in} x {elderly, disabled, pregnant};
+                          PATCH supplies = {food|water|medical|power: ok|low|out|unknown, notes} merged + updated_at (no rebalance)
 backend/app/db.py         init_db + UPGRADES list (idempotent ALTERs for older DBs; no Alembic)
 graphhopper/              Dockerfile + config.yml (GH 11.1, foot+car, CH+LM; `import.osm.ignored_highways: ""` is mandatory in 11)
-scripts/smoke_test.py     end-to-end, 26 checks (needs a fresh DB): 26/26 with and without GraphHopper
+scripts/smoke_test.py     end-to-end, 34 checks (needs a fresh DB): 34/34 on 15 Oct (auth, unsafe-shelter exclusion, needs, supplies, feed, road risk added)
 scripts/route_demo.py     proves a route goes around a road blocked via POST /api/roads (foot + car)
 scripts/load_michaung.py  stdlib-only loader, caches to data/raw/, --offline works; POSTs /api/data/import (replace-style)
 scripts/seed_demo.py      re-runnable: sets clock 2023-12-03T12:00Z, declares emergency, 7 approx. hazard zones, 36 "DEMO" shelters (15,650 places)
 scripts/simulate.py       early simulator (--people N, --seed): families, pings, allocate, walk to shelter (auto check-in), silent phones, SOS, safe, SMS HELP; leaves clock at 4 Dec 08:30 IST and runs the detector. 200 people ≈ 30 s
-dashboard/                React 19 + MapLibre 6 (plain JS, Vite 8). `npm --prefix dashboard run dev` → http://localhost:5173 (proxies /api + /ws to :8000). Files: api.js (fetch, live polling 5 s + WebSocket), MapView.jsx (all layers, click tools, popups), panels.jsx (clock, cyclone, severity, rivers, shelters), ops.jsx (map tools, selected item, rescue queue, reconciliation, SMS call-backs), ui.jsx
+dashboard/                React 19 + MapLibre 6 (plain JS, Vite 8). `npm --prefix dashboard run dev` → http://localhost:5173 (proxies /api + /ws to :8000). Files: api.js (fetch + X-Official-Key from localStorage, live polling 5 s + WebSocket), MapView.jsx (all layers incl. AI road-risk lines (dashed = blocked) with "Block this road" popup button, click tools, popups), panels.jsx (clock, cyclone, severity + "Apply suggested severity", rivers, shelters + needs/supply alerts), ops.jsx (login bar with pre-filled demo passcode, map tools incl. ✏️ hazard polygon drawing, selected item incl. special-needs table + supply editor, rescue queue, road-risk panel + "Block all high-risk roads", SMS & sensor feed, reconciliation, SMS call-backs), ui.jsx. Tabs: Rescue / Road risk / SMS & sensors / Hazard data
   MapLibre 6 has only named exports; `optimizeDeps.exclude: ['maplibre-gl']` is required or its worker fails to load. Map does not start while the Claude browser pane is hidden (0 rAF) — not a bug.
-docker-compose.yml        db (postgis 16-3.4) + api + graphhopper (volume ghcache; map from ./data/osm)
+docker-compose.yml        db (postgis 16-3.4) + api + graphhopper (volume ghcache; map from ./data/osm); all three `restart: unless-stopped` (db was missing it: after a Windows reboot api crash-looped on "failed to resolve host 'db'")
 data/ (git-ignored)       osm/southern-zone.osm.pbf (Geofabrik, 6 Oct 2026) → osm/chennai.osm.pbf (bbox 79.90,12.65,80.40,13.40; 23 MB; osmium in a debian container); raw/ = IBTrACS + Open-Meteo + GloFAS caches
 ```
-**Fresh demo setup:** `docker compose down -v && docker compose up -d --build`, then `python scripts/load_michaung.py --offline`, then `python scripts/seed_demo.py`.
+**Fresh demo setup:** `docker compose down -v && docker compose up -d --build`, then `python scripts/load_michaung.py --offline`, then `python scripts/seed_demo.py` (then `python scripts/simulate.py --people 200`). Smoke test pollutes the DB, so reset before seeding; to keep the GraphHopper graph, reset only the DB: `docker compose rm -sf api db && docker volume rm suraksha-setu_dbdata && docker compose up -d`.
 
 Data facts (verified): Michaung has 49 track points; peak 55 kt, SCS, 986 hPa (IMD); closest ~74 km from Chennai on 4 Dec 06Z. ECMWF IFS archive (pinned `models=ecmwf_ifs`) gives 190–235 mm on 4 Dec IST. GloFAS cells: Adyar 13.025,80.225 (normal 30.8 → peak 694 on 5 Dec), Cooum 13.075,80.225 (20.8 → 589), Kosasthalaiyar 13.225,80.275 (47.9 → 2079 on 6 Dec). Pallikaranai has no GloFAS channel, so it uses the nearest channel cell 12.925,80.175 (inflow catchment, 11.8 → 160). River obs are stamped at day start (GloFAS is a forecast product, known in advance). City severity peaks ~4 Dec 12Z (17:30 IST).
 
@@ -71,17 +88,20 @@ Flutter 3.47.6 at `C:\flutter_windows_3.47.6-stable\flutter\bin` (on PATH), Andr
 
 Known gaps / to do:
 - ~~Rescue task IDs churn~~ fixed 7 Oct: `stranded.match_tasks` keeps an open task's id while it still holds ≥ half its people (smoke check added, 26 checks).
-- Allocator does not exclude shelters inside hazard zones (seed keeps them outside); consider excluding/penalising.
-- Severity is computed live and NOT written into hazard_zones.severity (officials stay in control); could add an "apply suggested severity" button.
-- Allocation = up to 5 route calls per unit (~10 ms each with GH): ~2,000 people ≈ 10–40 s per full rebalance. Parallelise route calls if the simulator shows it's too slow.
-- SMS HELP from feature phones has no location → `/api/ops/sos-callbacks`. No auth on official endpoints yet (add a simple login before demo; must also cover /api/data/import).
+- ~~Shelters inside hazard zones~~ done 15 Oct (allocator last-resort rule; SMS `SHELTER <pincode>` also prefers a safe shelter).
+- ~~Apply suggested severity~~ done 15 Oct: button only, never automatic (officials stay in control). Note: early in the replay it LOWERS the seeded 0.7–0.9 zones (e.g. 4 Dec 08:30 → ~0.26–0.48), which weakens dwell scores; press it at/after the peak in the demo.
+- ~~Allocation speed~~ parallelised 15 Oct. Measured, 700 households (~2,000 people, 3,500 routes): no blocks 10.3 s → 5.4 s; with 12 AI road blocks (GH flexible mode) 25.4 s → 8.3 s. 200-person demo allocation < 1 s. More workers than 8 did not help (GH CPU-bound).
+- SMS HELP from feature phones has no location → `/api/ops/sos-callbacks`. ~~No auth~~ passcode gate done 15 Oct (demo-grade: one shared key, no users/roles; change OFFICIAL_KEY before any real use).
+- Road-risk corridors: 3 DEMO shelters (Perungudi, Sholinganallur, Manali New Town) sat on the real road lines and moved ~350 m off-road in seed_demo.py, because a blocked corridor (±40 m) makes a shelter inside it unreachable. At 4 Dec 12Z, 12 of 14 corridors are HIGH/SEVERE; "block all" then leaves a few people unassigned (expected).
+- Big inline Python heredocs sometimes fail in the Bash tool ("unexpected EOF while looking for matching `''"); write the script to the scratchpad or use Edit instead.
 - Git identity `dynamo1c <gtanmay6u@gmail.com>` confirmed by the user as theirs.
 - Detector (8 Oct): task reasons via `stranded.task_reasons` — "SOS pressed" always first (was hidden by most_common(4)), silence and dwell lines merged ("silent up to 14 h ×3"); confirmed SOS adds +25 priority so a lone SOS outranks a silent family. Told the user; they may want to change it.
 - In the 200-person sim ~43% end up RESCUE, mostly people who stayed home inside flood zones (dwell signal, by design). Tune sim fates / dwell weights on simulator day so the demo queue is believable.
 - 8 Oct evening, after the move: dashboard **visually verified** (map, layers, legend + layer switches, popups, selected-shelter panel, mark-road tool, rescue queue, reconciliation, call-backs, hazard tab, cyclone track). Fixed: map was 0 px tall (MapLibre CSS overrode ours → `main > .map`); preview tool kept launching Vite from the OLD folder → launch.json uses absolute `C:/dev/suraksha-setu/dashboard` (also copied into the old folder's .claude/launch.json).
 - Replay clock is now persisted (`app_state` table, restored on startup) and changing it re-runs the detector; ops queries ignore pings/check-ins/SOS/safe after clock-now (rewind works).
 - Dwell rule changed (user told): WATCH after 2 h in a hazard zone, RESCUE after ~4.5 h in a 90% zone (DWELL_THRESHOLD 2 h, CAP 6 h, 10 + up to 15 pts). Was RESCUE after ~1 h.
-- Still to build on the dashboard: login, shelter supply edits, hazard polygon drawing, road-risk layer, SMS/sensor live feed.
+- ~~Still to build on the dashboard~~ all 5 done + verified in the browser pane 15 Oct: login, shelter supply edits + special-needs counts, hazard polygon drawing + apply suggested severity, road-risk layer/popup/panel, SMS & sensor feed. Fixed on the way: supply buttons used a stale state closure (now functional setState).
+- Dashboard map canvas does not repaint while the browser pane is hidden, so screenshots of the map can be stale; verify map state with `window.__map` (dev) / queryRenderedFeatures instead.
 
 ## Schedule (deadline 24 Oct)
 | Days | Work |
@@ -89,7 +109,7 @@ Known gaps / to do:
 | 7 Oct | Order hardware. Backend verified ✅ (25/25). GraphHopper ✅, Michaung loader ✅, demo seed ✅ (Day-2 work finished a day early) |
 | 8 Oct | ✅ rescue-task ids stable; ✅ Flutter + Android toolchain; ✅ dashboard v1 (all layers, map tools, shelter/road/hazard actions, rescue queue, reconciliation, SMS call-backs); ✅ early simulator; ✅ SOS-reason bug fixed |
 | 9–11 Oct | Dashboard: visual check + polish, login, remaining features (see known gaps); start Flutter app early if dashboard is done |
-| 12–15 Oct | Flutter app: normal mode, groups, emergency mode, offline map/route, pings, check-in, SOS, contacts |
+| 12–15 Oct | (planned: Flutter app) — actually: 15 Oct Sprint 1 ✅ all backend + dashboard gaps closed (db restart, unsafe shelters, parallel routing, road-risk model + layer, apply severity, auth, supplies/needs, hazard drawing, SMS/sensor feed). **Flutter starts 16 Oct, ~4 days behind plan** |
 | 16–17 Oct | Wire allocator rebalancing + detector into UI end-to-end |
 | 18 Oct | SMS gateway app/phone + feature-phone commands |
 | 19–20 Oct | ESP32 + LoRa sensor node → dashboard; road risk model |

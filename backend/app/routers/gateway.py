@@ -14,10 +14,12 @@ from sqlalchemy.orm import Session
 from .. import models as m
 from ..config import settings
 from ..core import sms
+from ..core import stranded as st
+from ..core.allocator import UNSAFE_HAZARD
 from ..db import get_db
 from ..services import clock, engine, live
 from ..services.geom import circle_wkt, point_wkt, to_latlon
-from .common import rebalance_in_background
+from .common import OFFICIAL, rebalance_in_background
 
 router = APIRouter(prefix="/api", tags=["gateways"])
 
@@ -74,13 +76,23 @@ def sms_inbound(body: SmsIn, db: Session = Depends(get_db)):
         options = db.scalars(select(m.Shelter).where(m.Shelter.pincode == cmd.pincode,
                                                      m.Shelter.status == "open")).all()
         if options:
-            shelter_line = _shelter_line(max(options, key=lambda s: s.capacity))
+            # Never suggest a shelter inside a HIGH/SEVERE hazard zone if the pincode has another one.
+            zones = engine.hazard_zones(db, em) if em else []
+            def unsafe(s: m.Shelter) -> bool:
+                z = st.hazard_at(to_latlon(s.location), zones)
+                return bool(z and z.severity >= UNSAFE_HAZARD)
+            shelter_line = _shelter_line(min(options, key=lambda s: (unsafe(s), -s.capacity, s.id)))
     elif cmd.kind == "STATUS" and c and em:
         a = engine.assignment_for(db, em, c)
         if a and a.shelter_id:
             shelter_line = _shelter_line(db.get(m.Shelter, a.shelter_id))
 
-    return {"kind": cmd.kind, "reply": sms.reply_for(cmd, shelter_line)}
+    reply = sms.reply_for(cmd, shelter_line)
+    db.add(m.SmsLog(at=clock.now(), phone=phone, body=body.body[:320], kind=cmd.kind[:10],
+                    reply=reply[:320] if reply else None, citizen_id=c.id if c else None))
+    db.commit()
+    live.publish("sms", {"kind": cmd.kind, "phone": phone})
+    return {"kind": cmd.kind, "reply": reply}
 
 
 # ---------- field sensors ----------
@@ -105,7 +117,7 @@ class ReadingIn(BaseModel):
 CLEAR_RATIO = 0.7   # hysteresis: clear only once water drops below 70 % of the threshold
 
 
-@router.post("/sensors/nodes")
+@router.post("/sensors/nodes", dependencies=OFFICIAL)
 def register_node(body: NodeIn, db: Session = Depends(get_db)):
     n = db.get(m.SensorNode, body.id) or m.SensorNode(id=body.id)
     n.name, n.location = body.name, point_wkt(body.lat, body.lon)

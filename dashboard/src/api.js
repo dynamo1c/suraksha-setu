@@ -1,15 +1,55 @@
 // Small helpers for talking to the Suraksha Setu API.
 import { useEffect, useRef, useState } from 'react'
 
-export async function api(method, path, body) {
-  const res = await fetch(path, {
-    method,
-    headers: body !== undefined ? { 'Content-Type': 'application/json' } : undefined,
-    body: body !== undefined ? JSON.stringify(body) : undefined,
-  })
+// ---------- official passcode ----------
+// Officials unlock the dashboard with a passcode; it is sent as X-Official-Key on every call.
+// The demo default is pre-filled so the demo is one click; change OFFICIAL_KEY in .env for real use.
+export const DEFAULT_KEY = import.meta.env.VITE_OFFICIAL_KEY || 'suraksha2026'
+const KEY_STORE = 'suraksha.officialKey'
+
+function readKey() {
+  try {
+    return localStorage.getItem(KEY_STORE) || ''
+  } catch {
+    return ''
+  }
+}
+let officialKey = readKey()
+export const getKey = () => officialKey
+export function setKey(k) {
+  officialKey = k || ''
+  try {
+    if (officialKey) localStorage.setItem(KEY_STORE, officialKey)
+    else localStorage.removeItem(KEY_STORE)
+  } catch {
+    // private window: the key just lasts for this tab
+  }
+}
+
+export async function api(method, path, body, key = officialKey) {
+  const headers = {}
+  if (body !== undefined) headers['Content-Type'] = 'application/json'
+  if (key) headers['X-Official-Key'] = key
+  const res = await fetch(path, { method, headers, body: body !== undefined ? JSON.stringify(body) : undefined })
   const data = res.status === 204 ? null : await res.json().catch(() => null)
-  if (!res.ok) throw new Error(data?.detail || `${method} ${path} failed (${res.status})`)
+  if (!res.ok) {
+    const err = new Error(res.status === 401 ? 'Locked: unlock with the official passcode first' :
+      data?.detail?.[0]?.msg || data?.detail || `${method} ${path} failed (${res.status})`)
+    err.status = res.status
+    throw err
+  }
   return data
+}
+
+/** Checks a passcode against a protected endpoint. */
+export async function checkKey(key) {
+  try {
+    await api('GET', '/api/ops/feed?limit=1', undefined, key)
+    return true
+  } catch (e) {
+    if (e.status === 401) return false
+    throw e
+  }
 }
 
 export const get = (path) => api('GET', path)
@@ -25,6 +65,9 @@ const SOURCES = {
   storm: '/api/data/storm',
   rivers: '/api/data/rivers',
   severity: '/api/data/severity',
+  risk: '/api/roads/risk',
+  // These need the official passcode (they hold names, phone numbers and locations).
+  feed: '/api/ops/feed?limit=60',
   // These answer 409 when no emergency is active; they then simply stay empty.
   tasks: '/api/ops/rescue-tasks',
   people: '/api/ops/people',
@@ -36,7 +79,7 @@ const SOURCES = {
  * Keeps the dashboard data fresh. Data depends on the replay clock, which moves
  * by itself, so we poll every `everyMs`; WebSocket events trigger an immediate refresh.
  */
-export function useLiveData(everyMs = 5000) {
+export function useLiveData(everyMs = 5000, key = '') {
   const [data, setData] = useState({})
   const [error, setError] = useState(null)
   const [connected, setConnected] = useState(false)
@@ -64,7 +107,7 @@ export function useLiveData(everyMs = 5000) {
     let ws
     let retry
     const open = () => {
-      ws = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws`)
+      ws = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws?key=${encodeURIComponent(key)}`)
       ws.onopen = () => setConnected(true)
       ws.onmessage = () => refresh.current()
       ws.onclose = () => {
@@ -81,7 +124,7 @@ export function useLiveData(everyMs = 5000) {
         ws.close()
       }
     }
-  }, [everyMs])
+  }, [everyMs, key])
 
   return { data, error, connected, refresh: () => refresh.current() }
 }
@@ -122,6 +165,9 @@ export const PERSON_COLORS = {
   SAFE: '#2e9d57',
   UNKNOWN: '#9e9e9e',
 }
+
+export const SUPPLY_LEVELS = ['ok', 'low', 'out', 'unknown']
+export const SUPPLY_COLORS = { ok: '#2e9d57', low: '#ec7a1c', out: '#d7263d', unknown: '#9e9e9e' }
 
 export const LEVEL_COLORS = {
   LOW: '#2e9d57',

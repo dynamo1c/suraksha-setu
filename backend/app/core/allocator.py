@@ -5,7 +5,9 @@ Assigns *units* (a family/group, or one person) to shelters so that:
   2. no shelter is filled beyond capacity,
   3. people in the most dangerous areas are placed first,
   4. each unit goes to a nearby, reachable shelter, with a mild preference for
-     emptier shelters so load spreads out instead of the closest one jamming.
+     emptier shelters so load spreads out instead of the closest one jamming,
+  5. nobody is sent to a shelter inside a HIGH/SEVERE hazard zone (severity >= 0.4)
+     while a safe shelter still has room; shelters in milder zones cost a bit more.
 
 Reachability and distance come from a pluggable `distance_fn`. In production
 this calls the routing engine (which already avoids blocked roads); returning
@@ -26,6 +28,8 @@ from .geo import LatLon, haversine_m
 
 DETOUR_FACTOR = 1.3      # road distance is typically ~1.3x straight-line in Indian cities
 LOAD_WEIGHT = 0.5        # how strongly we prefer emptier shelters (0 = nearest only)
+UNSAFE_HAZARD = 0.4      # shelter inside a zone this severe (HIGH/SEVERE) = last resort only
+HAZARD_WEIGHT = 1.0      # milder zones: cost x (1 + weight * severity)
 
 
 @dataclass(frozen=True)
@@ -43,10 +47,15 @@ class Shelter:
     capacity: int
     occupied: int = 0            # people already inside (checked in) and not in this allocation
     open: bool = True
+    hazard: float = 0.0          # 0..1 severity of the hazard zone the shelter sits in (0 = none)
 
     @property
     def free(self) -> int:
         return max(self.capacity - self.occupied, 0)
+
+    @property
+    def unsafe(self) -> bool:
+        return self.hazard >= UNSAFE_HAZARD
 
 
 @dataclass
@@ -82,7 +91,7 @@ def _priority_key(u: Unit):
 
 def _cost(dist: float, shelter: Shelter, load: int, size: int) -> float:
     fill_after = (shelter.occupied + load + size) / shelter.capacity if shelter.capacity else 1.0
-    return dist * (1.0 + LOAD_WEIGHT * fill_after)
+    return dist * (1.0 + LOAD_WEIGHT * fill_after) * (1.0 + HAZARD_WEIGHT * shelter.hazard)
 
 
 def allocate(
@@ -101,9 +110,10 @@ def allocate(
 
     # Rebalance pass 1: keep every still-valid previous assignment before placing
     # anyone new, so people already on their way are never bumped by newcomers.
+    # A shelter that has since ended up inside a HIGH/SEVERE zone is no longer valid.
     for u in ordered:
         prev = preset.get(u.id)
-        if prev in by_id:
+        if prev in by_id and not by_id[prev].unsafe:
             s = by_id[prev]
             d = distance_fn(u.location, s.location)
             if d is not None and result.load[prev] + u.size <= s.free:
@@ -113,7 +123,9 @@ def allocate(
     for u in ordered:
         if u.id in result.assignments:
             continue
-        best: Optional[tuple[float, Shelter, float]] = None
+        # best[unsafe] = (cost, shelter, distance): safe shelters always win; one inside a
+        # HIGH/SEVERE zone is used only when no safe shelter within reach has room.
+        best: dict[bool, tuple[float, Shelter, float]] = {}
         saw_reachable = False
         for s in by_id.values():
             d = distance_fn(u.location, s.location)
@@ -123,16 +135,19 @@ def allocate(
             if result.load[s.id] + u.size > s.free:
                 continue
             c = _cost(d, s, result.load[s.id], u.size)
-            if best is None or c < best[0] or (c == best[0] and s.id < best[1].id):
-                best = (c, s, d)
+            cur = best.get(s.unsafe)
+            if cur is None or c < cur[0] or (c == cur[0] and s.id < cur[1].id):
+                best[s.unsafe] = (c, s, d)
 
-        if best is None:
+        pick = best.get(False) or best.get(True)
+        if pick is None:
             reason = "all reachable shelters full" if saw_reachable else "no reachable shelter"
             result.assignments[u.id] = Assignment(u.id, None, None, reason)
         else:
-            _, s, d = best
+            _, s, d = pick
             result.load[s.id] += u.size
-            result.assignments[u.id] = Assignment(u.id, s.id, d, "assigned")
+            reason = "assigned (last resort: shelter in hazard zone)" if s.unsafe else "assigned"
+            result.assignments[u.id] = Assignment(u.id, s.id, d, reason)
 
     return result
 

@@ -20,10 +20,13 @@ from __future__ import annotations
 import argparse
 import json
 import math
+import os
 import sys
 import urllib.error
 import urllib.request
 
+# Official dashboard passcode (X-Official-Key); same default as the API.
+OFFICIAL_KEY = os.environ.get("SURAKSHA_OFFICIAL_KEY", "suraksha2026")
 EMERGENCY_NAME = "Cyclone Michaung - Chennai (DEMO replay)"
 DECLARE_AT = "2023-12-03T12:00:00Z"
 
@@ -62,9 +65,9 @@ SHELTERS = [
     ("DEMO College Auditorium, Guindy", (13.0122, 80.2324), "600025", 800),
     ("DEMO Community Hall, Taramani", (12.9850, 80.2440), "600113", 300),
     ("DEMO Govt School, Thiruvanmiyur", (12.9830, 80.2600), "600041", 350),
-    ("DEMO Marriage Hall, Perungudi", (12.9650, 80.2470), "600096", 450),
+    ("DEMO Marriage Hall, Perungudi", (12.9640, 80.2440), "600096", 450),
     ("DEMO Govt School, Thoraipakkam", (12.9400, 80.2340), "600097", 300),
-    ("DEMO Community Hall, Sholinganallur", (12.9010, 80.2280), "600119", 400),
+    ("DEMO Community Hall, Sholinganallur", (12.9010, 80.2310), "600119", 400),
     ("DEMO Marriage Hall, Medavakkam", (12.9180, 80.1920), "600100", 500),
     ("DEMO Govt School, Keelkattalai", (12.9530, 80.1830), "600117", 300),
     ("DEMO Community Hall, Kovilambakkam", (12.9420, 80.1850), "600117", 250),
@@ -88,7 +91,7 @@ SHELTERS = [
     ("DEMO Marriage Hall, Madhavaram", (13.1480, 80.2310), "600060", 500),
     ("DEMO Govt School, Kodungaiyur", (13.1370, 80.2480), "600118", 350),
     ("DEMO Community Hall, Tiruvottiyur", (13.1600, 80.3000), "600019", 400),
-    ("DEMO Govt School, Manali New Town", (13.1900, 80.2700), "600103", 300),
+    ("DEMO Govt School, Manali New Town", (13.1900, 80.2665), "600103", 300),
     ("DEMO Marriage Hall, Ambattur", (13.1143, 80.1548), "600053", 600),
     ("DEMO College Auditorium, Ennore", (13.2150, 80.3200), "600057", 300),
 ]
@@ -110,7 +113,8 @@ class Api:
         self.base = base.rstrip("/")
 
     def __call__(self, method: str, path: str, body=None):
-        req = urllib.request.Request(self.base + path, method=method, headers={"Content-Type": "application/json"},
+        req = urllib.request.Request(self.base + path, method=method,
+                                     headers={"Content-Type": "application/json", "X-Official-Key": OFFICIAL_KEY},
                                      data=json.dumps(body).encode() if body is not None else None)
         try:
             with urllib.request.urlopen(req, timeout=60) as r:

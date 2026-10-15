@@ -7,6 +7,7 @@ Plays a mini Cyclone Michaung scenario in Velachery, Chennai, and checks every
 major feature. Run it on a fresh database (docker compose down -v; up -d).
 """
 import json
+import os
 import random
 import sys
 import urllib.error
@@ -14,13 +15,15 @@ import urllib.request
 
 API = (sys.argv[1] if len(sys.argv) > 1 else "http://localhost:8000").rstrip("/")
 SECRET = "change-me"
+OFFICIAL_KEY = os.environ.get("SURAKSHA_OFFICIAL_KEY", "suraksha2026")
 results = []
 
 
-def call(method, path, body=None, token=None, expect=200):
+def call(method, path, body=None, token=None, expect=200, official=True):
     req = urllib.request.Request(API + path, method=method,
                                  data=json.dumps(body).encode() if body is not None else None,
                                  headers={"Content-Type": "application/json",
+                                          **({"X-Official-Key": OFFICIAL_KEY} if official else {}),
                                           **({"X-Citizen-Token": token} if token else {})})
     try:
         with urllib.request.urlopen(req, timeout=60) as r:
@@ -47,6 +50,9 @@ phone = lambda: "9" + "".join(random.choice("0123456789") for _ in range(9))  # 
 
 print(f"Testing {API}\n")
 check("health", call("GET", "/api/health")["ok"])
+call("POST", "/api/ops/clock", {"at": "2023-12-04T03:00:00Z", "speed": 1}, official=False, expect=401)
+call("GET", "/api/ops/clock", official=False)
+check("official writes need the passcode; public reads do not", True)
 
 # Replay starts on the morning of 4 Dec 2023, as Michaung's rain peaks over Chennai.
 call("POST", "/api/ops/clock", {"at": "2023-12-04T03:00:00Z", "speed": 1})
@@ -65,10 +71,13 @@ s_near = call("POST", "/api/shelters", {"name": "Govt School A", "lat": 12.990, 
                                         "pincode": "600042", "address": "Velachery Main Rd"})["id"]
 s_far = call("POST", "/api/shelters", {"name": "Community Hall B", "lat": 13.005, "lon": 80.245, "capacity": 50,
                                        "pincode": "600020", "address": "Adyar"})["id"]
+# A big shelter right inside the severe flood zone: nobody should be sent there while B has room.
+s_wet = call("POST", "/api/shelters", {"name": "Flooded Hall C", "lat": VELACHERY[0] + 0.002, "lon": VELACHERY[1],
+                                       "capacity": 100, "address": "Velachery"})["id"]
 
 # A family of three, plus three people on their own.
 fam = call("POST", "/api/citizens/register", {"name": "Lakshmi", "phone": phone(), "create_group": True,
-                                              "home_pincode": "600042"})
+                                              "home_pincode": "600042", "elderly": 1})
 code = fam["group_code"]
 check("family group created", bool(code))
 members = [fam] + [call("POST", "/api/citizens/register", {"name": n, "phone": phone(), "group_code": code,
@@ -87,10 +96,17 @@ fam_shelters = {call("GET", "/api/citizens/me", token=p["token"])["shelter"]["id
 check("family kept together", len(fam_shelters) == 1, fam_shelters)
 shelters = {s["id"]: s for s in call("GET", "/api/shelters")}
 check("capacity respected", shelters[s_near]["assigned"] <= 4, shelters[s_near])
+check("shelter inside severe flood zone not used", shelters[s_wet]["assigned"] == 0 and shelters[s_wet]["hazard"] >= 0.4,
+      shelters[s_wet])
+check("elderly counted at the family's shelter (not used for allocation)",
+      sum(x["needs"]["assigned"]["elderly"] for x in shelters.values()) == 1, [x["needs"] for x in shelters.values()])
+call("PATCH", f"/api/shelters/{s_far}", {"supplies": {"food": "low", "water": "ok", "notes": "need 200 food packets"}})
+sup = {x["id"]: x for x in call("GET", "/api/shelters")}[s_far]["supplies"]
+check("shelter supply status saved", sup.get("food") == "low" and sup.get("notes") == "need 200 food packets", sup)
 
 pack = call("GET", "/api/citizens/offline-pack", token=solos[0]["token"])
 check("offline pack has shelters, contacts, hazards",
-      len(pack["shelters"]) == 2 and pack["contacts"] and pack["hazards"])
+      len(pack["shelters"]) == 3 and pack["contacts"] and pack["hazards"])
 
 # Shelter A floods and closes -> its people move to B, nobody else moves.
 call("PATCH", f"/api/shelters/{s_near}", {"status": "closed"})
@@ -152,6 +168,24 @@ r = call("POST", "/api/sensors/readings", {"node_id": "SN-01", "water_cm": 25, "
 check("hysteresis: 25 cm does not clear yet", r["road"] is None)
 r = call("POST", "/api/sensors/readings", {"node_id": "SN-01", "water_cm": 10, "secret": SECRET})
 check("water falls -> road cleared", r["road"] == "cleared")
+
+feed = call("GET", "/api/ops/feed")
+call("GET", "/api/ops/feed", official=False, expect=401)
+check("live feed shows SMS and sensor readings",
+      any(i["type"] == "sms" and i["kind"] == "HELP" for i in feed) and
+      sum(i["type"] == "sensor" for i in feed) == 3, [(i["type"], i.get("kind")) for i in feed])
+
+# AI road risk: every key road is rated and explained; one click turns a road into a flooded block.
+risk = call("GET", "/api/roads/risk")["corridors"]
+check("road risk rates every key road", len(risk) >= 10 and all("level" in c and "reasons" in c for c in risk))
+blk = call("POST", "/api/roads/risk/PAL-200/block")
+again = call("POST", "/api/roads/risk/PAL-200/block")
+roads = call("GET", "/api/roads")
+check("block a risky road from the model (once)", again["already"] and blk["id"] == again["id"] and
+      any(x["ref"] == "risk:PAL-200" and x["source"] == "ai" for x in roads))
+call("PATCH", f"/api/roads/{blk['id']}?status=cleared")
+call("POST", "/api/hazards/apply-suggested-severity", expect=409)
+check("apply suggested severity refuses without weather data", True)
 
 rec = call("GET", "/api/ops/reconciliation")
 check("reconciliation counts people", rec["total"] >= 7 and rec["counts"].get("in_shelter") == 1, rec["counts"])

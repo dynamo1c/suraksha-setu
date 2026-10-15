@@ -12,6 +12,9 @@ class Settings(BaseSettings):
     detector_interval_s: int = 60        # how often the stranded detector runs during an emergency
     shelters_considered: int = 5         # nearest N shelters routed per group (keeps routing fast)
     cors_origins: str = "*"
+    # Passcode for the official dashboard (X-Official-Key header). Demo default; change it in
+    # .env for any real deployment. An empty value turns the check off (local development only).
+    official_key: str = "suraksha2026"
 
 
 settings = Settings()

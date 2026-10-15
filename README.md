@@ -31,6 +31,9 @@ docker compose up -d --build
 
 - API docs (try every endpoint in the browser): http://localhost:8000/docs
 - Health check: http://localhost:8000/api/health
+- Official endpoints (all writes, plus reads with names / phones / locations) need the passcode in the
+  `X-Official-Key` header: `OFFICIAL_KEY` in `.env`, demo default `suraksha2026`. The scripts send it
+  automatically; the dashboard asks for it (pre-filled for the demo). Change it for any real deployment.
 
 **Unit tests** (no Docker needed):
 ```bash

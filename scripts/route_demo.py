@@ -8,6 +8,7 @@
 """
 import json
 import math
+import os
 import sys
 import urllib.error
 import urllib.request
@@ -16,9 +17,13 @@ API = (sys.argv[1] if len(sys.argv) > 1 else "http://localhost:8000").rstrip("/"
 FROM, TO = (12.9791, 80.2209), (13.0067, 80.2206)     # Velachery -> Guindy
 BLOCK_RADIUS_M = 40
 
+# Official dashboard passcode (X-Official-Key); same default as the API.
+OFFICIAL_KEY = os.environ.get("SURAKSHA_OFFICIAL_KEY", "suraksha2026")
+
 
 def call(method, path, body=None):
-    req = urllib.request.Request(API + path, method=method, headers={"Content-Type": "application/json"},
+    req = urllib.request.Request(API + path, method=method,
+                                 headers={"Content-Type": "application/json", "X-Official-Key": OFFICIAL_KEY},
                                  data=json.dumps(body).encode() if body is not None else None)
     try:
         with urllib.request.urlopen(req, timeout=30) as r:

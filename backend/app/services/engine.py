@@ -139,15 +139,20 @@ def run_allocation(db: Session, em: m.Emergency) -> dict:
     occupied: dict[int, int] = defaultdict(int)
     for _, sid in inside.items():
         occupied[sid] += 1
-    shelters_db = db.scalars(select(m.Shelter)).all()
-    shelters = [al.Shelter(str(s.id), to_latlon(s.location), s.capacity, occupied[s.id], s.status == "open")
-                for s in shelters_db]
+    shelters = []
+    for s in db.scalars(select(m.Shelter)).all():
+        loc = to_latlon(s.location)
+        z = st.hazard_at(loc, zones)
+        shelters.append(al.Shelter(str(s.id), loc, s.capacity, occupied[s.id], s.status == "open",
+                                   z.severity if z else 0.0))
 
     existing = {a.unit_key: a for a in db.scalars(
         select(m.Assignment).where(m.Assignment.emergency_id == em.id)).all()}
     previous = {k: (str(a.shelter_id) if a.shelter_id else None) for k, a in existing.items()}
 
-    dist = routing.make_distance_fn([s.location for s in shelters if s.open], blocked_areas(db))
+    dist = routing.make_distance_fn([s.location for s in shelters if s.open], blocked_areas(db),
+                                    origins=[u.location for u in units],
+                                    unsafe=[s.location for s in shelters if s.open and s.unsafe])
     result = al.rebalance(units, shelters, previous, dist)
 
     now = clock.now()

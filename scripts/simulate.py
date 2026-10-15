@@ -20,6 +20,7 @@ from __future__ import annotations
 import argparse
 import json
 import math
+import os
 import random
 import sys
 import urllib.error
@@ -37,6 +38,8 @@ SMS_SECRET = "change-me"
 # Where people live: mostly the flood-prone areas, some elsewhere in the city.
 HOME_AREAS = [(name, c, rx, ry) for name, c, rx, ry, _ in HAZARDS]
 CITY = ((12.88, 13.15), (80.10, 80.28))
+# Official dashboard passcode (X-Official-Key); same default as the API.
+OFFICIAL_KEY = os.environ.get("SURAKSHA_OFFICIAL_KEY", "suraksha2026")
 PINCODES = {"Velachery": "600042", "Pallikaranai": "600100", "Madipakkam": "600091", "Mudichur": "600048",
             "Tambaram": "600045", "Perumbakkam": "600100", "Manali": "600068"}
 
@@ -48,7 +51,7 @@ class Api:
     def __call__(self, method, path, body=None, token=None, ok=(200,)):
         req = urllib.request.Request(self.base + path, method=method,
                                      data=json.dumps(body, default=str).encode() if body is not None else None,
-                                     headers={"Content-Type": "application/json",
+                                     headers={"Content-Type": "application/json", "X-Official-Key": OFFICIAL_KEY,
                                               **({"X-Citizen-Token": token} if token else {})})
         try:
             with urllib.request.urlopen(req, timeout=120) as r:

@@ -24,6 +24,8 @@ def get_db():
 UPGRADES = [
     "ALTER TABLE hazard_zones ADD COLUMN IF NOT EXISTS name varchar(80) NOT NULL DEFAULT ''",
     "CREATE UNIQUE INDEX IF NOT EXISTS ux_assignments_emergency_unit ON assignments (emergency_id, unit_key)",
+    "ALTER TABLE road_blocks ADD COLUMN IF NOT EXISTS ref varchar(40)",
+    "CREATE INDEX IF NOT EXISTS ix_road_blocks_ref ON road_blocks (ref)",
 ]
 
 

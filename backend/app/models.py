@@ -136,8 +136,21 @@ class RoadBlock(Base):
     status: Mapped[str] = mapped_column(String(10), default="blocked")     # blocked | flooded | risky | cleared
     source: Mapped[str] = mapped_column(String(10), default="official")    # official | sensor | ai | report
     note: Mapped[str] = mapped_column(String(200), default="")
+    ref: Mapped[Optional[str]] = mapped_column(String(40), index=True)    # e.g. "risk:PAL-200" (AI road-risk corridor)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class SmsLog(Base):
+    """Every SMS the gateway phone forwarded, for the dashboard's live feed."""
+    __tablename__ = "sms_log"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
+    phone: Mapped[str] = mapped_column(String(15))
+    body: Mapped[str] = mapped_column(String(320))
+    kind: Mapped[str] = mapped_column(String(10))                          # HELP | SAFE | SHELTER | STATUS | PING | UNKNOWN
+    reply: Mapped[Optional[str]] = mapped_column(String(320))
+    citizen_id: Mapped[Optional[int]] = mapped_column(ForeignKey("citizens.id"))
 
 
 class SensorNode(Base):

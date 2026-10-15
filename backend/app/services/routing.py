@@ -11,8 +11,8 @@ from __future__ import annotations
 
 import logging
 import time
-from functools import lru_cache
-from typing import Optional, Sequence
+from concurrent.futures import ThreadPoolExecutor
+from typing import Iterable, Optional, Sequence
 
 import httpx
 
@@ -69,11 +69,13 @@ def _http() -> httpx.Client:
     return _client
 
 
-def route(a: LatLon, b: LatLon, blocked: Sequence[list[LatLon]] = (), profile: str = "foot") -> Optional[dict]:
+def route(a: LatLon, b: LatLon, blocked: Sequence[list[LatLon]] = (), profile: str = "foot",
+          detail: bool = True) -> Optional[dict]:
     """Return {"distance_m", "time_s", "points": [(lat, lon), ...]} or None if no safe route.
 
     Tested against GraphHopper 11.1. A start point inside a blocked area is allowed (the
-    person has to get out); a destination inside one is not.
+    person has to get out); a destination inside one is not. `detail=False` skips the
+    route geometry and turn instructions (allocation only needs the distance).
     """
     if any(point_in_polygon(b, ring) for ring in blocked):
         return None                                  # the shelter itself is cut off
@@ -84,7 +86,8 @@ def route(a: LatLon, b: LatLon, blocked: Sequence[list[LatLon]] = (), profile: s
         "points": [[a[1], a[0]], [b[1], b[0]]],
         "profile": profile,
         "points_encoded": False,
-        "instructions": True,
+        "instructions": detail,
+        "calc_points": detail,
     }
     cm = _custom_model(blocked)
     if cm:
@@ -112,31 +115,60 @@ def route(a: LatLon, b: LatLon, blocked: Sequence[list[LatLon]] = (), profile: s
     return {
         "distance_m": path["distance"],
         "time_s": path["time"] / 1000,
-        "points": [(lat, lon) for lon, lat in path["points"]["coordinates"]],
+        "points": [(lat, lon) for lon, lat in path["points"]["coordinates"]] if detail else [a, b],
         "instructions": [{"text": i["text"], "distance_m": i["distance"]} for i in path.get("instructions", [])],
         "fallback": False,
     }
 
 
-def make_distance_fn(shelter_locs: Sequence[LatLon], blocked: Sequence[list[LatLon]]):
+ROUTE_WORKERS = 8           # parallel GraphHopper requests during allocation
+UNSAFE_CONSIDERED = 2       # shelters inside hazard zones routed per group, as a last resort
+
+
+def make_distance_fn(shelter_locs: Sequence[LatLon], blocked: Sequence[list[LatLon]],
+                     origins: Iterable[LatLon] = (), workers: int = ROUTE_WORKERS,
+                     unsafe: Iterable[LatLon] = ()):
     """Distance function for the allocator.
 
     Only the nearest N shelters (straight line) are routed for each group; the
     rest count as unreachable. That keeps a 1,500-group allocation to a few
-    thousand route calls instead of 60,000.
+    thousand route calls instead of 60,000. Shelters in `unsafe` (inside a
+    HIGH/SEVERE hazard zone) do not use up those N places: the N nearest safe
+    shelters are always candidates, plus the nearest 2 unsafe ones as a last resort.
+
+    Every (origin, nearby shelter) pair is routed up front, `workers` requests at a
+    time, and the allocator then only reads the finished table. The allocator itself
+    stays single-threaded, so the result is exactly the same as one call at a time.
     """
     n = settings.shelters_considered
-    blocked_t = tuple(tuple(r) for r in blocked)
+    bad = set(unsafe)
+    shelters = list(dict.fromkeys(shelter_locs))
+    safe_l = [s for s in shelters if s not in bad]
+    unsafe_l = [s for s in shelters if s in bad]
+    blocked_l = [list(r) for r in blocked]
+    nearest: dict[LatLon, frozenset] = {}
+    table: dict[tuple[LatLon, LatLon], Optional[float]] = {}
 
-    @lru_cache(maxsize=None)
-    def nearest(a: LatLon) -> frozenset:
-        return frozenset(sorted(shelter_locs, key=lambda s: haversine_m(a, s))[:n])
+    def near(a: LatLon) -> frozenset:
+        if a not in nearest:
+            key = lambda s: (haversine_m(a, s), s)  # noqa: E731
+            nearest[a] = frozenset(sorted(safe_l, key=key)[:n] + sorted(unsafe_l, key=key)[:UNSAFE_CONSIDERED])
+        return nearest[a]
 
-    @lru_cache(maxsize=None)
-    def dist(a: LatLon, b: LatLon) -> Optional[float]:
-        if b not in nearest(a):
-            return None
-        r = route(a, b, [list(x) for x in blocked_t])
+    def one(pair: tuple[LatLon, LatLon]) -> Optional[float]:
+        r = route(pair[0], pair[1], blocked_l, detail=False)
         return None if r is None else r["distance_m"]
+
+    pairs = [(a, b) for a in dict.fromkeys(origins) for b in sorted(near(a))]
+    if pairs:
+        with ThreadPoolExecutor(max_workers=max(workers, 1)) as pool:
+            table.update(zip(pairs, pool.map(one, pairs)))
+
+    def dist(a: LatLon, b: LatLon) -> Optional[float]:
+        if b not in near(a):
+            return None
+        if (a, b) not in table:              # an origin that was not pre-routed
+            table[(a, b)] = one((a, b))
+        return table[(a, b)]
 
     return dist
