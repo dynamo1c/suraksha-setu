@@ -41,6 +41,41 @@ An integrated disaster management system for **cyclones and floods** that works 
 - Data (free, no key, verified): Open-Meteo archive API `https://archive-api.open-meteo.com/v1/archive` (hourly precip, wind, gusts, pressure; Dec 2023 covered), Open-Meteo Flood API `/v1/flood` (GloFAS river_discharge, daily, 1984→), IBTrACS v4 (Michaung track), SRTM elevation, OSM.
 
 ## Current state of the code (17 Oct: Sprint 1.8 done — live All-India monitor + past-disaster archive)
+Sprint 1.9 (17 Oct, the user's workflow: boundary → shelters → allocation → route network → click a road → phones reroute):
+```
+Road map     GraphHopper now on data/osm/india-ops.osm.pbf = Geofabrik southern-zone (6 Oct) + openstreetmap.fr odisha (+ assam when
+             downloaded: it was crawling at ~10 KB/s) merged with `osmium merge ... -o x.osh.pbf && osmium time-filter` (plain merge →
+             "Possibly duplicate OSM node ID"). Graph in volume suraksha-setu_ghcache_ops (old Chennai-only volume `ghcache` can be deleted),
+             import 18 min, peak 7.7 GB; compose passes JAVA_OPTS -Xmx10g via `command:` and mounts config.yml (no image rebuild:
+             the Dockerfile's ADD re-downloads the 45 MB jar). Verified car routes Kalpetta→Nilambur 76 km, Cuttack→Bhadrak 104 km.
+Roads        Dashboard road layer = GraphHopper's own vector tiles (/mvt, layer "roads": edge_id, street name, road_class) proxied by
+             GET /api/roads/tiles/{z}/{x}/{y}.mvt (z>=12). Mark road: "Click a road" snaps to the GH edge (junction to junction, tile pieces
+             merged), "Stretch A→B" = GH car route between two clicks, "Area (report)" = old circle. core/roadblock.py: narrow strip ±6 m,
+             trimmed 8 m back from both junctions so crossing roads stay open; road_blocks has line, road_name, cause, edge_id.
+Reroute      assignments store route (LINESTRING), route_m/s, route_edges [[edge_id,i0,i1]], route_streets, notice. engine.run_allocation →
+             services/reroute.refresh: new route if none / shelter changed / route crosses a block; logs route_changes (reroute |
+             reassigned | no_route, reason, old/new km) + phone notice ("ROUTE CHANGED: Velachery Main Road is flooded. New route to X:
+             2.4 km (+900 m).") + sms_outbox for feature phones / people last heard by SMS (gateway: GET /api/sms/outbox?secret=,
+             POST /api/sms/outbox/{id}/sent). Verified: blocking the busiest segment rerouted exactly its 10 households, segment unused after.
+             GET /api/ops/route-network (edges with people count → teal map layer), GET /api/ops/route-changes (Roads tab "Rerouted
+             households", Show new route). /api/citizens/me + offline-pack now include route + notice (for the Flutter app).
+Zones        hazard_zones.blocks_routes (OFF by default; engine.ZoneBlock makes an impassable zone block routing like a road and name it in
+             messages). POST /api/hazards/preview {area} → households/people whose route crosses it + open shelters inside (live in the
+             form). PATCH /api/hazards/{id} accepts area + blocks_routes; PATCH /api/emergencies/{id} {zone}. Editor (MapTools + MapView):
+             corners (drag corner, drag midpoint to insert, right-click delete), freehand (traced, Douglas-Peucker), along a line with width;
+             "Reshape / block routes" from the zone inspector; declare-emergency now draws a polygon with the same editor. LOW cells transparent.
+Facilities   facilities table (source osm|official|manual, kind, capacity + capacity_basis, designated). scripts/build_facilities.py
+             (osmium tags-filter + export, cached data/facilities/*.geojsonseq): South India 125,594 + Odisha 2,689 (schools 58k, hospitals
+             27.5k, colleges 12k, worship 13k ≥300 m², halls 6.5k, cyclone shelters only 20: Odisha's ~800 MCS are NOT in OSM).
+             Capacity: building area × floors × 0.75 / 3.5 m² (cap 3,000); site outline 10 % built-up (cap 1,500); point = typical.
+             No official all-India shelter registry with coordinates exists (OSDMA/district PDFs have no lat/lon; data.gov.in hospital
+             directory needs an API key and was already imported into OSM in 2019) → official lists come in as CSV (Shelters → Directory →
+             Import) or officials add/designate one by one. API: /api/facilities?bbox, /search, /stats, /in-zone, /activate
+             (designated | ids | best N of kinds, skips HIGH/SEVERE zones), POST manual, PATCH designate/capacity. Shelters tab: Active |
+             Plan from boundary | Directory. Map layer from zoom 11 (red hospitals, green official, teal cyclone shelters, grey candidates).
+Tests        test_roadblock.py → 62 unit tests; smoke 49/49 (stored route, block-on-route reroute + notice, outbox, zone preview + switch,
+             facility plan + activation).
+```
 Sprint 1.8 (17 Oct), what was added:
 ```
 Modes        core/scenarios.py presets: "live" (All-India, real time) + archive: michaung_2023 (full Phase-2 sim, only one with citizens),

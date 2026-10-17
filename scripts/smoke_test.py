@@ -201,6 +201,52 @@ check("official can adjust a zone's severity", call("GET", "/api/hazards")[0]["s
 call("POST", "/api/hazards/apply-suggested-severity", expect=409)
 check("apply suggested severity refuses without weather data", True)
 
+# Routes are stored per household; blocking a road ON a route reroutes exactly those households.
+import time  # noqa: E402
+call("POST", "/api/ops/allocate")
+me = call("GET", "/api/citizens/me", token=members[0]["token"])
+check("household has a stored walking route", me["route"] and len(me["route"]["line"]["coordinates"]) >= 2, me.get("route"))
+coords = me["route"]["line"]["coordinates"]
+k = len(coords) // 2
+stretch = [[coords[k - 1][1], coords[k - 1][0]], [coords[k][1], coords[k][0]]] if len(coords) > 2 else \
+          [[coords[0][1], coords[0][0]], [coords[1][1], coords[1][0]]]
+blk = call("POST", "/api/roads", {"line": stretch, "trim_m": 0, "status": "flooded", "cause": "flooding",
+                                  "road_name": "Smoke Test Road"})
+for _ in range(20):
+    me2 = call("GET", "/api/citizens/me", token=members[0]["token"])
+    if me2.get("notice"):
+        break
+    time.sleep(0.5)
+changes = call("GET", "/api/ops/route-changes")
+check("road on the route blocked -> household rerouted with the reason on the phone",
+      me2.get("notice") and "Smoke Test Road is flooded" in me2["notice"]["text"]
+      and any(c["road_block_id"] == blk["id"] for c in changes), me2.get("notice"))
+call("GET", "/api/sms/outbox?secret=wrong", expect=403)
+check("SMS outbox reachable for the gateway phone", isinstance(call("GET", f"/api/sms/outbox?secret={SECRET}"), list))
+call("PATCH", f"/api/roads/{blk['id']}?status=cleared")
+
+# Zones only block routes when an official switches it on; the preview says who would be affected.
+zone = box(*VELACHERY, 0.004)
+pv = call("POST", "/api/hazards/preview", {"area": zone})
+check("zone preview counts affected households", "households" in pv and "shelters_inside" in pv, pv)
+hz = call("POST", "/api/hazards", {"name": "Smoke impassable", "kind": "flood", "severity": 0.9, "area": zone})
+check("new zones do not block routes by default", not next(h for h in call("GET", "/api/hazards") if h["id"] == hz["id"])["blocks_routes"])
+call("PATCH", f"/api/hazards/{hz['id']}", {"blocks_routes": True})
+check("official can switch a zone to block routes", next(h for h in call("GET", "/api/hazards") if h["id"] == hz["id"])["blocks_routes"])
+call("DELETE", f"/api/hazards/{hz['id']}")
+
+# Boundary-first shelters: facilities inside the boundary, activated in one click.
+call("POST", "/api/facilities/import", {"facilities": [
+    {"source": "official", "source_ref": "official:smoke:1", "list_name": "Smoke list", "designated": True, "name": "Smoke Relief Centre",
+     "kind": "relief_centre", "lat": 13.010, "lon": 80.250, "capacity": 120},
+    {"source": "osm", "source_ref": "osm:n999999999", "name": "Smoke School", "kind": "school", "lat": 13.012, "lon": 80.252, "capacity": 300},
+    {"source": "osm", "source_ref": "osm:n999999998", "name": "Smoke Hospital", "kind": "hospital", "lat": 13.011, "lon": 80.251, "capacity": 80}]})
+plan = call("GET", "/api/facilities/in-zone")
+check("facilities inside the boundary listed", plan["designated"] >= 1 and plan["hospitals"] >= 1 and plan["counts"].get("school", 0) >= 1, plan["counts"])
+act = call("POST", "/api/facilities/activate", {"designated": True})
+check("official-list shelters activated in one click", act["activated"] >= 1 and
+      any(s["name"] == "Smoke Relief Centre" for s in call("GET", "/api/shelters")), act)
+
 rec = call("GET", "/api/ops/reconciliation")
 check("reconciliation counts people", rec["total"] >= 7 and rec["counts"].get("in_shelter") == 1, rec["counts"])
 

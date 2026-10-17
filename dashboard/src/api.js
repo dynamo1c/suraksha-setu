@@ -70,6 +70,8 @@ const SOURCES = {
   risk: '/api/roads/risk',
   // These need the official passcode (they hold names, phone numbers and locations).
   feed: '/api/ops/feed?limit=60',
+  changes: '/api/ops/route-changes?limit=80',
+  routenet: '/api/ops/route-network',
   // These answer 409 when no emergency is active; they then simply stay empty.
   tasks: '/api/ops/rescue-tasks',
   people: '/api/ops/people',

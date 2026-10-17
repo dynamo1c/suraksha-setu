@@ -1,6 +1,7 @@
 // Zone 5: the selected-item card pinned at the top of the right dock.
 import { useState } from 'react'
 import { SUPPLY_LEVELS, api, fmtIST, shelterFill, shelterTone } from './api'
+import { FacilityBody, KIND_LABEL } from './Facilities'
 import { GaugeBody } from './LivePanels'
 import { Badge, Bar, ErrorLine, Icon, Level, useAction } from './ui'
 
@@ -116,9 +117,12 @@ function TaskBody({ t, busy, run }) {
   )
 }
 
-function RoadBody({ r, busy, run }) {
+function RoadBody({ r, busy, run, changes }) {
+  const hit = (changes || []).filter((c) => c.road_block_id === r.id)
   return (
     <>
+      {r.cause && <p className="small" style={{ margin: 0 }}><b>{r.cause.replace('_', ' ')}</b>{r.line ? ' · exact road stretch (crossing roads stay open)' : ' · area block'}</p>}
+      <p className="small" style={{ margin: 0 }}>{hit.length ? <b>{hit.length} household{hit.length === 1 ? '' : 's'} ({hit.reduce((a, c) => a + c.people, 0)} people) rerouted because of this road</b> : 'No household route used this road.'}</p>
       <div className="row"><Badge tone={r.status === 'flooded' ? 'blue' : r.status === 'risky' ? 'amber' : 'red'}>{r.status.toUpperCase()}</Badge>
         <span className="muted small">source: {r.source} · {fmtIST(r.updated_at)}</span></div>
       <p className="small" style={{ margin: 0 }}>{r.note || 'No note'}</p>
@@ -149,11 +153,13 @@ function RiskBody({ c, busy, run }) {
   )
 }
 
-function HazardBody({ h, live, busy, run }) {
+function HazardBody({ h, live, busy, run, onReshape }) {
   const [sev, setSev] = useState(h.severity)
   return (
     <>
       <div className="row"><Level level={levelOf(h.severity)} score={h.severity} /><span className="muted small">{h.kind} · set by {h.source}</span></div>
+      {h.blocks_routes ? <div className="warn-line"><Icon name="block" size={14} /> Impassable: routing avoids this whole zone.</div>
+        : <p className="muted small" style={{ margin: 0 }}>Does not block routes (only marks shelters unsafe and raises rescue priority).</p>}
       {live && <p className="small" style={{ margin: 0 }}>Live suggestion: <b>{Math.round(live.score * 100)}%</b> {live.level} · {live.reasons[0] || 'no warning signs'}</p>}
       <label className="field">
         <span className="row">Adjust severity <b className="num">{Math.round(sev * 100)}%</b> <Level level={levelOf(sev)} /></span>
@@ -162,6 +168,7 @@ function HazardBody({ h, live, busy, run }) {
       <div className="row">
         <button className="btn primary sm" disabled={busy || sev === h.severity} onClick={() => run(() => api('PATCH', `/api/hazards/${h.id}`, { severity: sev }))}>Save severity</button>
         {live && <button className="btn sm" disabled={busy} onClick={() => setSev(Math.round(live.score * 100) / 100)}>Use live {Math.round(live.score * 100)}%</button>}
+        <button className="btn sm" onClick={() => onReshape?.(h)}><Icon name="pencil" size={13} /> Reshape / block routes</button>
         <button className="btn sm danger-soft" disabled={busy} onClick={() => window.confirm(`Delete hazard zone "${h.name}"?`) && run(() => api('DELETE', `/api/hazards/${h.id}`))}>Delete zone</button>
       </div>
     </>
@@ -186,15 +193,21 @@ function SensorBody({ n, busy, run }) {
   )
 }
 
-const KIND = { gauges: 'RIVER GAUGE · FLOOD HUB STYLE', shelters: 'SHELTER', tasks: 'RESCUE TASK', roads: 'ROAD BLOCK', risk: 'AI ROAD RISK', hazards: 'HAZARD ZONE', sensors: 'FLOOD SENSOR' }
+const KIND = { facilities: 'FACILITY', gauges: 'RIVER GAUGE · FLOOD HUB STYLE', shelters: 'SHELTER', tasks: 'RESCUE TASK', roads: 'ROAD BLOCK', risk: 'AI ROAD RISK', hazards: 'HAZARD ZONE', sensors: 'FLOOD SENSOR' }
 
-export default function Inspector({ selected, data, refresh, onClose, onFly }) {
+export default function Inspector({ selected, data, refresh, onClose, onFly, onReshape }) {
   const { busy, error, run } = useAction(refresh)
   if (!selected) return null
   const { layer, id } = selected
   const find = (list) => (list || []).find((x) => String(x.id) === String(id))
   let title, body, at
-  if (layer === 'gauges') {
+  if (layer === 'facilities') {
+    const f = find(data.facilities) || selected.obj
+    if (!f) return null
+    title = f.name || KIND_LABEL[f.kind]
+    at = { kind: 'point', lat: f.lat, lon: f.lon, zoom: 16 }
+    body = <FacilityBody key={`${f.id}:${f.designated}:${f.shelter_id}`} f={f} busy={busy} run={run} />
+  } else if (layer === 'gauges') {
     const g = find(data.live?.gauges)
     if (!g) return null
     title = `${g.river} · ${g.name}, ${g.state}`
@@ -215,10 +228,10 @@ export default function Inspector({ selected, data, refresh, onClose, onFly }) {
   } else if (layer === 'roads') {
     const r = find(data.roads)
     if (!r) return null
-    title = `Road #${r.id}`
+    title = r.road_name || `Road #${r.id}`
     const ring = r.area.coordinates[0]
     at = { kind: 'point', lon: ring[0][0], lat: ring[0][1], zoom: 15 }
-    body = <RoadBody r={r} busy={busy} run={run} />
+    body = <RoadBody r={r} busy={busy} run={run} changes={data.changes} />
   } else if (layer === 'risk') {
     const c = find(data.risk?.corridors)
     if (!c) return null
@@ -233,7 +246,7 @@ export default function Inspector({ selected, data, refresh, onClose, onFly }) {
     const xs = h.area.coordinates[0]
     at = { kind: 'bounds', bounds: [[Math.min(...xs.map((p) => p[0])), Math.min(...xs.map((p) => p[1]))], [Math.max(...xs.map((p) => p[0])), Math.max(...xs.map((p) => p[1]))]] }
     const live = (data.severity?.zones || []).find((z) => z.hazard_zone_id === h.id)
-    body = <HazardBody key={h.severity} h={h} live={live} busy={busy} run={run} />
+    body = <HazardBody key={h.severity} h={h} live={live} busy={busy} run={run} onReshape={onReshape} />
   } else if (layer === 'sensors') {
     const n = find(data.sensors)
     if (!n) return null

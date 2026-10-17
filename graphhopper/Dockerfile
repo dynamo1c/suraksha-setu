@@ -7,4 +7,6 @@ WORKDIR /gh
 ADD https://github.com/graphhopper/graphhopper/releases/download/${GH_VERSION}/graphhopper-web-${GH_VERSION}.jar /gh/graphhopper-web.jar
 COPY config.yml /gh/config.yml
 EXPOSE 8989
-CMD ["java", "-Xms512m", "-Xmx2g", "-jar", "/gh/graphhopper-web.jar", "server", "/gh/config.yml"]
+# JAVA_OPTS comes from docker-compose (heap size depends on the map: ~10 GB for South India + Odisha + Assam).
+ENV JAVA_OPTS="-Xms512m -Xmx2g"
+CMD ["sh", "-c", "exec java $JAVA_OPTS -jar /gh/graphhopper-web.jar server /gh/config.yml"]

@@ -89,6 +89,8 @@ def route(a: LatLon, b: LatLon, blocked: Sequence[list[LatLon]] = (), profile: s
         "instructions": detail,
         "calc_points": detail,
     }
+    if detail:
+        body["details"] = ["edge_id", "street_name"]
     cm = _custom_model(blocked)
     if cm:
         body["custom_model"] = cm
@@ -112,13 +114,31 @@ def route(a: LatLon, b: LatLon, blocked: Sequence[list[LatLon]] = (), profile: s
     snapped = path.get("snapped_waypoints", {}).get("coordinates") or []
     if snapped and crosses_blocked((snapped[-1][1], snapped[-1][0]), b, blocked):
         return None
+    pts = [(lat, lon) for lon, lat in path["points"]["coordinates"]] if detail else [a, b]
+    det = path.get("details", {})
     return {
         "distance_m": path["distance"],
         "time_s": path["time"] / 1000,
-        "points": [(lat, lon) for lon, lat in path["points"]["coordinates"]] if detail else [a, b],
+        "points": pts,
         "instructions": [{"text": i["text"], "distance_m": i["distance"]} for i in path.get("instructions", [])],
+        # [[edge_id, first point index, last point index], ...] and [[street, metres], ...] along the route
+        "edges": [[e[2], e[0], e[1]] for e in det.get("edge_id", [])],
+        "streets": _streets(det.get("street_name", []), pts),
         "fallback": False,
     }
+
+
+def _streets(intervals: list, pts: list) -> list:
+    """Street names along the route with the metres on each (consecutive repeats merged)."""
+    out: list = []
+    for i0, i1, name in intervals:
+        m = sum(haversine_m(pts[k], pts[k + 1]) for k in range(i0, min(i1, len(pts) - 1)))
+        name = name or ""
+        if out and out[-1][0] == name:
+            out[-1][1] += m
+        else:
+            out.append([name, m])
+    return [[n, round(m)] for n, m in out]
 
 
 ROUTE_WORKERS = 8           # parallel GraphHopper requests during allocation

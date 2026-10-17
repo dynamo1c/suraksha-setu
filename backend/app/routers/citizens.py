@@ -8,6 +8,7 @@ from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
+from geoalchemy2.shape import to_shape
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -112,7 +113,18 @@ def me(c: m.Citizen = Depends(current_citizen), db: Session = Depends(get_db)):
         a = engine.assignment_for(db, em, c)
         if a and a.shelter_id:
             out["shelter"] = _shelter_dict(db.get(m.Shelter, a.shelter_id)) | {"distance_m": a.distance_m}
+        out["route"] = assigned_route(a)
+        out["notice"] = {"text": a.notice, "at": a.notice_at} if a and a.notice else None
     return out
+
+
+def assigned_route(a) -> dict | None:
+    """The walking route the household was given (kept current when roads on it are blocked)."""
+    if a is None or a.route is None:
+        return None
+    return {"distance_m": a.route_m, "time_s": a.route_s, "updated_at": a.route_updated_at,
+            "streets": a.route_streets or [],
+            "line": {"type": "LineString", "coordinates": [[x, y] for x, y in to_shape(a.route).coords]}}
 
 
 @router.post("/ping")
@@ -209,4 +221,6 @@ def offline_pack(c: m.Citizen = Depends(current_citizen), db: Session = Depends(
                            for z in db.scalars(select(m.HazardZone).where(m.HazardZone.emergency_id == em.id)).all()]
         a = engine.assignment_for(db, em, c)
         pack["assigned_shelter_id"] = a.shelter_id if a else None
+        pack["route"] = assigned_route(a)
+        pack["notice"] = {"text": a.notice, "at": a.notice_at} if a and a.notice else None
     return pack

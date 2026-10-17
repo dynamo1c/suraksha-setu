@@ -1,4 +1,4 @@
-# GraphHopper 11.1 config for Suraksha Setu (Chennai metro).
+# GraphHopper 11.1 config for Suraksha Setu: South India + Odisha + Assam (all demo scenarios).
 #
 # Two profiles: foot (citizens walking to shelters) and car (rescue vehicles).
 # Blocked / flooded roads are NOT baked into the graph. The backend sends them
@@ -10,7 +10,8 @@
 # If you change the map file or this config, delete the graph cache volume:
 #   docker compose down && docker volume rm suraksha-setu_ghcache
 graphhopper:
-  datareader.file: /data/chennai.osm.pbf
+  # data/osm/india-ops.osm.pbf = Geofabrik southern-zone + openstreetmap.fr odisha + assam, merged with osmium
+  datareader.file: /data/india-ops.osm.pbf
   graph.location: /gh/graph-cache
 
   profiles:
@@ -32,10 +33,14 @@ graphhopper:
   # Must be set in GH 11. Empty: foot needs footways/steps, car needs motorways.
   import.osm.ignored_highways: ""
   prepare.min_network_size: 200
-  prepare.subnetworks.threads: 1
+  prepare.subnetworks.threads: 4
+  prepare.ch.threads: 3
+  prepare.lm.threads: 3
   routing.snap_preventions_default: tunnel, bridge, ferry
   routing.non_ch.max_waypoint_distance: 1000000
   graph.dataaccess.default_type: RAM_STORE
+  # Flexible (non-CH) routes on a big map: cap the search so one bad request can't stall the server.
+  routing.max_visited_nodes: 4000000
 
 server:
   application_connectors:

@@ -3,6 +3,7 @@ import { useEffect, useRef } from 'react'
 import { LngLatBounds, Map, Marker, NavigationControl, Popup, ScaleControl } from 'maplibre-gl'
 import 'maplibre-gl/dist/maplibre-gl.css'
 import { C, GAUGE_COLORS, IMD_GRADES, LEVEL_COLORS, PERSON_COLORS, TREND_ARROW, fmtIST, shelterFill } from './api'
+import { simplify } from './geo'
 
 export const CHENNAI = [80.2, 13.0] // [lon, lat]
 
@@ -60,6 +61,9 @@ function toGeoJSON(data) {
     type: 'Feature', geometry: r.area, properties: { id: r.id, status: r.status, source: r.source },
   }))
   const roadDots = (data.roads || []).map((r) => pt(...ringCentre(r.area.coordinates[0]), { id: r.id, status: r.status }))
+  const blockLines = (data.roads || []).filter((r) => r.line).map((r) => ({
+    type: 'Feature', geometry: r.line, properties: { id: r.id, status: r.status, name: r.road_name || '' },
+  }))
   const track = data.storm?.points || []
   const shelters = (data.shelters || []).map((s) => pt(s.lon, s.lat, {
     id: s.id, capacity: s.capacity,
@@ -82,6 +86,13 @@ function toGeoJSON(data) {
     hazards: fc(hazards),
     roads: fc(roads),
     roadDots: fc(roadDots),
+    blockLines: fc(blockLines),
+    routenet: data.routenet?.features ? data.routenet : fc([]),
+    highlight: fc(data.highlight ? [{ type: 'Feature', geometry: data.highlight, properties: {} }] : []),
+    facilities: fc((data.facilities || []).filter((f) => !f.shelter_id).map((f) => pt(f.lon, f.lat, {
+      id: f.id, kind: f.kind, designated: f.designated,
+      group: f.kind === 'hospital' || f.kind === 'clinic' ? 'health' : f.designated ? 'official' : f.kind === 'cyclone_shelter' ? 'shelter' : 'candidate',
+    }))),
     risk: fc(risk),
     track: fc(track.length > 1 ? [{ type: 'Feature', geometry: { type: 'LineString', coordinates: track.map((p) => [p.lon, p.lat]) }, properties: {} }] : []),
     trackPoints: fc(track.map((p) => pt(p.lon, p.lat, { grade: p.grade, wind_kmh: p.wind_kmh ?? '', at: p.at }))),
@@ -106,6 +117,9 @@ function selectedPoint(sel, data) {
   } else if (sel.layer === 'hazards') {
     const h = find(data.hazards)
     if (h) at = ringCentre(h.area.coordinates[0])
+  } else if (sel.layer === 'facilities') {
+    const f = sel.obj || find(data.facilities)
+    if (f) at = [f.lon, f.lat]
   } else if (sel.layer === 'gauges') {
     const g = find(data.live?.gauges)
     if (g) at = [g.lon, g.lat]
@@ -122,10 +136,16 @@ const roadColor = ['match', ['get', 'status'], 'flooded', C.blue, 'risky', C.amb
 
 function addLayers(map) {
   ;['cells', 'zone', 'hazards', 'roads', 'risk', 'route', 'track', 'trackPoints', 'shelters', 'sensors', 'people',
-    'tasks', 'draft', 'roadDots', 'selected'].forEach((id) => map.addSource(id, { type: 'geojson', data: fc([]) }))
+    'tasks', 'draft', 'roadDots', 'selected', 'blockLines', 'routenet', 'highlight', 'pick', 'facilities'].forEach((id) => map.addSource(id, { type: 'geojson', data: fc([]) }))
+  // The routing graph's own roads (GraphHopper vector tiles via the API): what officials click to block.
+  map.addSource('ghroads', {
+    type: 'vector', tiles: [`${location.origin}/api/roads/tiles/{z}/{x}/{y}.mvt`], minzoom: 12, maxzoom: 16,
+  })
 
-  map.addLayer({ id: 'cells', type: 'fill', source: 'cells', paint: { 'fill-color': levelColor, 'fill-opacity': 0.18 } })
-  map.addLayer({ id: 'cells-line', type: 'line', source: 'cells', paint: { 'line-color': levelColor, 'line-opacity': 0.3, 'line-width': 0.5 } })
+  // LOW cells stay transparent: only cells with something to say are coloured.
+  const notLow = ['!=', ['get', 'level'], 'LOW']
+  map.addLayer({ id: 'cells', type: 'fill', source: 'cells', filter: notLow, paint: { 'fill-color': levelColor, 'fill-opacity': 0.2 } })
+  map.addLayer({ id: 'cells-line', type: 'line', source: 'cells', filter: notLow, paint: { 'line-color': levelColor, 'line-opacity': 0.35, 'line-width': 0.5 } })
 
   map.addLayer({
     id: 'hazards', type: 'fill', source: 'hazards',
@@ -134,7 +154,40 @@ function addLayers(map) {
   map.addLayer({ id: 'hazards-line', type: 'line', source: 'hazards', paint: { 'line-color': '#B91C1C', 'line-width': 1.4, 'line-opacity': 0.8 } })
   map.addLayer({ id: 'zone', type: 'line', source: 'zone', paint: { 'line-color': C.red, 'line-width': 2, 'line-dasharray': [3, 2], 'line-opacity': 0.7 } })
 
+  // Evacuation route network: every road people were told to walk, wider = more people on it.
+  map.addLayer({
+    id: 'routenet', type: 'line', source: 'routenet', layout: { 'line-cap': 'round', 'line-join': 'round' },
+    paint: {
+      'line-color': C.teal, 'line-opacity': 0.75,
+      'line-width': ['interpolate', ['linear'], ['get', 'people'], 1, 1.5, 10, 4, 40, 9, 120, 14],
+    },
+  })
   map.addLayer({ id: 'roads', type: 'fill', source: 'roads', paint: { 'fill-color': roadColor, 'fill-opacity': 0.55 } })
+  map.addLayer({
+    id: 'gh-roads', type: 'line', source: 'ghroads', 'source-layer': 'roads', layout: { visibility: 'none', 'line-cap': 'round' },
+    paint: { 'line-color': '#475569', 'line-opacity': 0.35, 'line-width': ['interpolate', ['linear'], ['zoom'], 12, 1.5, 16, 6] },
+  })
+  map.addLayer({
+    id: 'gh-roads-hover', type: 'line', source: 'ghroads', 'source-layer': 'roads', filter: ['==', ['get', 'edge_id'], -1],
+    layout: { visibility: 'none', 'line-cap': 'round' },
+    paint: { 'line-color': C.blue, 'line-width': ['interpolate', ['linear'], ['zoom'], 12, 5, 16, 12], 'line-opacity': 0.6 },
+  })
+  map.addLayer({
+    id: 'pick', type: 'line', source: 'pick', layout: { 'line-cap': 'round' },
+    paint: { 'line-color': C.red, 'line-width': ['interpolate', ['linear'], ['zoom'], 12, 5, 16, 12], 'line-opacity': 0.85 },
+  })
+  map.addLayer({
+    id: 'block-lines-casing', type: 'line', source: 'blockLines', layout: { 'line-cap': 'round' },
+    paint: { 'line-color': '#fff', 'line-width': ['interpolate', ['linear'], ['zoom'], 11, 5, 16, 14] },
+  })
+  map.addLayer({
+    id: 'block-lines', type: 'line', source: 'blockLines', layout: { 'line-cap': 'round' },
+    paint: { 'line-color': roadColor, 'line-width': ['interpolate', ['linear'], ['zoom'], 11, 3, 16, 9], 'line-dasharray': [1.2, 0.8] },
+  })
+  map.addLayer({
+    id: 'highlight', type: 'line', source: 'highlight', layout: { 'line-cap': 'round', 'line-join': 'round' },
+    paint: { 'line-color': C.violet, 'line-width': 5, 'line-opacity': 0.9 },
+  })
   // Place names stay readable on top of the shaded zones, but under every line and marker.
   if (map.getSource('labels')) map.addLayer({ id: 'basemap-labels', type: 'raster', source: 'labels', paint: { 'raster-opacity': 0.9 } })
 
@@ -177,6 +230,17 @@ function addLayers(map) {
     paint: { 'circle-radius': 3, 'circle-color': '#fff', 'circle-stroke-color': C.violet, 'circle-stroke-width': 1.8 },
   })
 
+  // Shelter & hospital directory (only in the current view, from zoom 11): red hospitals,
+  // green official-list shelters, teal cyclone shelters, grey candidate buildings.
+  map.addLayer({
+    id: 'facilities', type: 'circle', source: 'facilities', minzoom: 11,
+    paint: {
+      'circle-radius': ['interpolate', ['linear'], ['zoom'], 11, ['match', ['get', 'group'], 'candidate', 2, 3], 16, ['match', ['get', 'group'], 'candidate', 5, 7]],
+      'circle-color': ['match', ['get', 'group'], 'health', C.red, 'official', C.green, 'shelter', C.teal, '#94A3B8'],
+      'circle-stroke-color': '#fff', 'circle-stroke-width': ['interpolate', ['linear'], ['zoom'], 11, 0.5, 16, 1.5],
+      'circle-opacity': ['match', ['get', 'group'], 'candidate', 0.75, 0.95],
+    },
+  })
   map.addLayer({
     id: 'people', type: 'circle', source: 'people',
     paint: {
@@ -219,7 +283,11 @@ function addLayers(map) {
     paint: { 'line-color': C.blue, 'line-width': 2, 'line-dasharray': [1, 1] },
   })
   map.addLayer({
-    id: 'draft-point', type: 'circle', source: 'draft', filter: ['==', ['geometry-type'], 'Point'],
+    id: 'edit-mids', type: 'circle', source: 'draft', filter: ['all', ['==', ['geometry-type'], 'Point'], ['==', ['get', 'kind'], 'mid']],
+    paint: { 'circle-radius': 4, 'circle-color': '#fff', 'circle-stroke-color': C.blue, 'circle-stroke-width': 2, 'circle-opacity': 0.9 },
+  })
+  map.addLayer({
+    id: 'draft-point', type: 'circle', source: 'draft', filter: ['all', ['==', ['geometry-type'], 'Point'], ['!=', ['get', 'kind'], 'mid']],
     paint: { 'circle-radius': 6, 'circle-color': '#fff', 'circle-stroke-color': C.ink, 'circle-stroke-width': 3 },
   })
   map.addLayer({
@@ -234,8 +302,65 @@ const POPUPS = {
   people: (p) => `<b>Citizen #${p.id}</b> · <b>${p.status}</b> (score ${p.score})<br>Battery ${p.battery === '' ? '-' : p.battery + '%'} · last ping ${fmtIST(p.last)}<br><small>${p.reasons}</small>`,
   'track-points': (p) => `<b>${esc(IMD_GRADES[p.grade] || p.grade || 'Low pressure area')}</b><br>${p.wind_kmh} km/h<br>${fmtIST(p.at)}`,
 }
-const SELECTABLE = { tasks: 'tasks', sensors: 'sensors', shelters: 'shelters', 'road-dots': 'roads', roads: 'roads', risk: 'risk', 'risk-blocked': 'risk', hazards: 'hazards' }
-const CLICK_ORDER = ['tasks', 'sensors', 'shelters', 'road-dots', 'people', 'track-points', 'roads', 'risk', 'risk-blocked', 'hazards', 'cells']
+const SELECTABLE = { facilities: 'facilities', tasks: 'tasks', sensors: 'sensors', shelters: 'shelters', 'road-dots': 'roads', roads: 'roads', 'block-lines': 'roads', risk: 'risk', 'risk-blocked': 'risk', hazards: 'hazards' }
+const CLICK_ORDER = ['tasks', 'sensors', 'shelters', 'road-dots', 'block-lines', 'people', 'track-points', 'roads', 'risk', 'risk-blocked', 'facilities', 'hazards', 'cells']
+
+// ---------- picking a real road (routing-graph edge) under the cursor ----------
+
+function distPx(map, p, coords) {
+  let best = Infinity
+  for (let i = 0; i < coords.length - 1; i++) {
+    const a = map.project(coords[i]), b = map.project(coords[i + 1])
+    const dx = b.x - a.x, dy = b.y - a.y
+    const t = Math.max(0, Math.min(1, ((p.x - a.x) * dx + (p.y - a.y) * dy) / (dx * dx + dy * dy || 1)))
+    best = Math.min(best, Math.hypot(p.x - a.x - t * dx, p.y - a.y - t * dy))
+  }
+  return best
+}
+
+const lines = (g) => (g.type === 'LineString' ? [g.coordinates] : g.type === 'MultiLineString' ? g.coordinates : [])
+const same = (a, b) => Math.abs(a[0] - b[0]) < 1e-6 && Math.abs(a[1] - b[1]) < 1e-6
+
+/** Joins the tile-clipped pieces of one edge back into a single line. */
+function mergePieces(pieces) {
+  const left = pieces.map((p) => [...p])
+  let line = left.shift()
+  let grew = true
+  while (left.length && grew) {
+    grew = false
+    for (let i = 0; i < left.length; i++) {
+      const p = left[i]
+      if (same(line[line.length - 1], p[0])) line = [...line, ...p.slice(1)]
+      else if (same(line[0], p[p.length - 1])) line = [...p, ...line.slice(1)]
+      else if (same(line[line.length - 1], p[p.length - 1])) line = [...line, ...[...p].reverse().slice(1)]
+      else if (same(line[0], p[0])) line = [...[...p].reverse(), ...line.slice(1)]
+      else continue
+      left.splice(i, 1)
+      grew = true
+      break
+    }
+  }
+  return line
+}
+
+export function roadAt(map, point) {
+  if (!map.getLayer('gh-roads')) return null
+  const box = [[point.x - 8, point.y - 8], [point.x + 8, point.y + 8]]
+  const hits = map.queryRenderedFeatures(box, { layers: ['gh-roads'] })
+  let best = null
+  for (const f of hits) {
+    for (const c of lines(f.geometry)) {
+      const d = distPx(map, point, c)
+      if (!best || d < best.d) best = { d, f }
+    }
+  }
+  if (!best) return null
+  const id = best.f.properties.edge_id
+  const pieces = map.querySourceFeatures('ghroads', { sourceLayer: 'roads', filter: ['==', ['get', 'edge_id'], id] })
+    .flatMap((f) => lines(f.geometry))
+  const coords = mergePieces(pieces.length ? pieces : lines(best.f.geometry))
+  return { edge_id: id, name: best.f.properties.street_name || best.f.properties.name || '', road_class: best.f.properties.road_class || '', coords }
+}
 
 // Legend groups -> the map layers they switch on/off.
 export const LAYER_GROUPS = {
@@ -244,12 +369,14 @@ export const LAYER_GROUPS = {
   shelters: ['shelters'],
   tasks: ['tasks'],
   people: ['people'],
-  roads: ['roads', 'road-dots'],
+  roads: ['roads', 'road-dots', 'block-lines', 'block-lines-casing'],
+  routes: ['routenet'],
+  facilities: ['facilities'],
   risk: ['risk', 'risk-blocked', 'risk-casing'],
   storm: ['track', 'track-points'],
 }
 
-export default function MapView({ data, focus, tool, onMapClick, onSelect, selected, draft, routes, hidden = {}, onMap }) {
+export default function MapView({ data, focus, tool, onMapClick, onSelect, selected, draft, routes, hidden = {}, onMap, pick, roadMode, editor }) {
   const box = useRef(null)
   const map = useRef(null)
   const ready = useRef(false)
@@ -257,7 +384,7 @@ export default function MapView({ data, focus, tool, onMapClick, onSelect, selec
   // The click handler is bound once; these refs always hold the latest props.
   const latest = useRef({})
   useEffect(() => {
-    latest.current = { tool, onMapClick, onSelect }
+    latest.current = { ...latest.current, tool, onMapClick, onSelect, roadMode, editor }
   })
 
   useEffect(() => {
@@ -281,8 +408,13 @@ export default function MapView({ data, focus, tool, onMapClick, onSelect, selec
     m.on('click', (e) => {
       if (!ready.current) return
       const { tool: t, onMapClick: click, onSelect: select } = latest.current
+      if (latest.current.suppressClick) {       // the click that ends a drag / freehand stroke
+        latest.current.suppressClick = false
+        return
+      }
       if (t) {
-        click?.({ lat: e.lngLat.lat, lon: e.lngLat.lng })
+        const road = t === 'road' && latest.current.roadMode === 'road' ? roadAt(m, e.point) : null
+        click?.({ lat: e.lngLat.lat, lon: e.lngLat.lng, road })
         return
       }
       const box2 = [[e.point.x - 4, e.point.y - 4], [e.point.x + 4, e.point.y + 4]]
@@ -364,6 +496,93 @@ export default function MapView({ data, focus, tool, onMapClick, onSelect, selec
     m.on('suraksha:data', apply)
     return () => m.off('suraksha:data', apply)
   }, [hidden])
+
+  // Mark-road tool: show the routing graph's roads and highlight the one under the cursor.
+  useEffect(() => {
+    const m = map.current
+    if (!m) return undefined
+    const on = tool === 'road' && roadMode === 'road'
+    const apply = () => {
+      if (!ready.current) return
+      for (const l of ['gh-roads', 'gh-roads-hover']) m.setLayoutProperty(l, 'visibility', on ? 'visible' : 'none')
+      m.getSource('pick')?.setData(fc(pick ? [{ type: 'Feature', geometry: { type: 'LineString', coordinates: pick }, properties: {} }] : []))
+    }
+    const hover = (e) => {
+      const r = roadAt(m, e.point)
+      m.setFilter('gh-roads-hover', ['==', ['get', 'edge_id'], r ? r.edge_id : -1])
+    }
+    apply()
+    m.on('suraksha:data', apply)
+    if (on) m.on('mousemove', hover)
+    return () => {
+      m.off('suraksha:data', apply)
+      m.off('mousemove', hover)
+    }
+  }, [tool, roadMode, pick])
+
+  // Shape editor: drag a corner, drag a midpoint to insert one, right-click a corner to delete
+  // it, or (freehand) hold the mouse down and trace. Bound once; reads the latest editor via ref.
+  useEffect(() => {
+    const m = map.current
+    if (!m) return undefined
+    let drag = null
+    const ll = (e) => ({ lat: e.lngLat.lat, lon: e.lngLat.lng })
+    const hitAt = (p) => (m.getLayer('draft-point') ? m.queryRenderedFeatures([[p.x - 7, p.y - 7], [p.x + 7, p.y + 7]],
+      { layers: ['draft-point', 'edit-mids'] }) : [])
+    const down = (e) => {
+      const ed = latest.current.editor
+      if (!ed || (e.originalEvent && e.originalEvent.button !== 0)) return
+      if (ed.freehand) {
+        drag = { free: [ll(e)] }
+      } else {
+        const hits = hitAt(e.point)
+        const v = hits.find((h) => h.properties.kind === 'v'), mid = hits.find((h) => h.properties.kind === 'mid')
+        if (v) drag = { i: v.properties.i }
+        else if (mid) {
+          ed.insert(mid.properties.i, ll(e))
+          drag = { i: mid.properties.i + 1 }
+        } else return
+      }
+      e.preventDefault()
+      m.dragPan.disable()
+    }
+    const move = (e) => {
+      if (!drag) return
+      const ed = latest.current.editor
+      if (drag.free) {
+        drag.free.push(ll(e))
+        if (drag.free.length % 4 === 0) ed?.stroke(drag.free.slice())
+      } else ed?.move(drag.i, ll(e))
+      drag.moved = true
+    }
+    const up = () => {
+      if (!drag) return
+      const ed = latest.current.editor
+      if (drag.free && drag.free.length > 2) ed?.stroke(simplify(drag.free, Math.max(4, 40 / 2 ** (m.getZoom() - 12))))
+      if (drag.moved || drag.free) latest.current.suppressClick = true
+      drag = null
+      m.dragPan.enable()
+    }
+    const context = (e) => {
+      const ed = latest.current.editor
+      if (!ed) return
+      const v = hitAt(e.point).find((h) => h.properties.kind === 'v')
+      if (v) {
+        e.preventDefault()
+        ed.remove(v.properties.i)
+      }
+    }
+    m.on('mousedown', down)
+    m.on('mousemove', move)
+    m.on('mouseup', up)
+    m.on('contextmenu', context)
+    return () => {
+      m.off('mousedown', down)
+      m.off('mousemove', move)
+      m.off('mouseup', up)
+      m.off('contextmenu', context)
+    }
+  }, [])
 
   // Drafts (points / polygons being placed with a tool) and test routes.
   useEffect(() => {

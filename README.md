@@ -41,11 +41,22 @@ cd backend
 python -m unittest discover -s tests -v
 ```
 
-**Routing map (once):** download `southern-zone-latest.osm.pbf` from https://download.geofabrik.de/asia/india/southern-zone.html into `data/osm/southern-zone.osm.pbf`, then clip it to Chennai:
+**Routing map (once):** South India + Odisha + Assam, so routes, road clicking and reroutes work in every scenario.
+Download into `data/osm/`: `southern-zone.osm.pbf` (https://download.geofabrik.de/asia/india/southern-zone-latest.osm.pbf),
+`odisha.osm.pbf` and `assam.osm.pbf` (https://download.openstreetmap.fr/extracts/asia/india/), then merge them. The files come
+from different days, so merge as history and keep only the newest version of each object (a plain merge gives duplicate nodes):
 ```bash
-docker run --rm -v "$PWD/data/osm:/data" debian:bookworm-slim sh -c "apt-get update -qq && apt-get install -y -qq osmium-tool && osmium extract --bbox 79.90,12.65,80.40,13.40 --strategy complete_ways --overwrite -o /data/chennai.osm.pbf /data/southern-zone.osm.pbf"
+docker run --rm -v "$PWD/data/osm:/data" debian:bookworm-slim sh -c "apt-get update -qq && apt-get install -y -qq osmium-tool && osmium merge /data/southern-zone.osm.pbf /data/odisha.osm.pbf /data/assam.osm.pbf -o /tmp/m.osh.pbf && osmium time-filter /tmp/m.osh.pbf -o /data/india-ops.osm.pbf --overwrite"
 ```
-GraphHopper builds its routing graph on first start (~30 s). Without the map the API still works with straight-line routing.
+Build the graph once in the side volume (~20 min, ~8 GB RAM; the running GraphHopper keeps serving meanwhile), then restart it:
+```bash
+docker run --rm -v "$PWD/data/osm:/data:ro" -v "$PWD/graphhopper/config.yml:/gh/config.yml:ro" -v suraksha-setu_ghcache_ops:/gh/graph-cache suraksha-setu-graphhopper java -Xmx10g -jar /gh/graphhopper-web.jar import /gh/config.yml
+docker compose up -d graphhopper
+```
+Without the map the API still works with straight-line routing.
+
+**Shelter & hospital directory (once):** `python scripts/build_facilities.py` (osmium in Docker over each region file; ~130k facilities).
+Official district lists with coordinates can be imported as CSV from the dashboard (Shelters → Directory).
 
 **Demo data** (Cyclone Michaung replay, Chennai, Dec 2023):
 ```bash

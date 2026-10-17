@@ -4,17 +4,22 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Optional
 
-from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Response
+from geoalchemy2.shape import to_shape
+from shapely.geometry import Polygon as ShapelyPolygon
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from .. import models as m
 from ..core import road_risk as rr
+from ..core import roadblock as rb
 from ..core import stranded as st
+from ..config import settings
 from ..db import get_db
 from ..services import clock, engine, live, routing, scenario
-from ..services.geom import circle_wkt, point_wkt, polygon_wkt, to_geojson_polygon, to_latlon
+from ..services.geom import circle_wkt, point_wkt, polygon_wkt, to_geojson_line, to_geojson_polygon, to_latlon
+from ..services.reroute import linestring_wkt
 from .common import OFFICIAL, detect_in_background, rebalance_in_background
 from .data import road_risks, zone_severities
 
@@ -38,6 +43,7 @@ class HazardIn(BaseModel):
     severity: float = Field(ge=0, le=1)
     area: LatLonList = Field(min_length=3)
     source: str = "official"
+    blocks_routes: bool = False                    # OFF by default: zones never block routes unless switched on
 
 
 @router.post("/emergencies", dependencies=OFFICIAL)
@@ -80,7 +86,7 @@ def add_hazard(body: HazardIn, bg: BackgroundTasks, db: Session = Depends(get_db
     if not em:
         raise HTTPException(409, "declare an emergency first")
     z = m.HazardZone(emergency_id=em.id, name=body.name, kind=body.kind, severity=body.severity,
-                     area=polygon_wkt(body.area), source=body.source, updated_at=clock.now())
+                     area=polygon_wkt(body.area), source=body.source, updated_at=clock.now(), blocks_routes=body.blocks_routes)
     db.add(z)
     db.commit()
     live.publish("hazard", {"id": z.id})
@@ -94,7 +100,7 @@ def list_hazards(db: Session = Depends(get_db)):
     if not em:
         return []
     return [{"id": z.id, "name": z.name, "kind": z.kind, "severity": z.severity, "source": z.source,
-             "area": to_geojson_polygon(z.area)}
+             "blocks_routes": z.blocks_routes, "area": to_geojson_polygon(z.area)}
             for z in db.scalars(select(m.HazardZone).where(m.HazardZone.emergency_id == em.id)).all()]
 
 
@@ -112,6 +118,8 @@ def delete_hazard(hid: int, bg: BackgroundTasks, db: Session = Depends(get_db)):
 class HazardPatch(BaseModel):
     name: Optional[str] = Field(default=None, max_length=80)
     severity: Optional[float] = Field(default=None, ge=0, le=1)
+    area: Optional[LatLonList] = Field(default=None, min_length=3)   # reshaped with the editor
+    blocks_routes: Optional[bool] = None
 
 
 @router.patch("/hazards/{hid}", dependencies=OFFICIAL)
@@ -121,15 +129,60 @@ def update_hazard(hid: int, body: HazardPatch, bg: BackgroundTasks, db: Session 
         raise HTTPException(404)
     changes = body.model_dump(exclude_none=True)
     for f, v in changes.items():
-        setattr(z, f, v)
+        setattr(z, f, polygon_wkt(v) if f == "area" else v)
     if "severity" in changes:
         z.source = "official"
     z.updated_at = clock.now()
     db.commit()
     live.publish("hazard", {"id": z.id})
-    if "severity" in changes:
+    if {"severity", "area", "blocks_routes"} & changes.keys():
         bg.add_task(rebalance_in_background, f"hazard {z.name} severity changed")
         bg.add_task(detect_in_background)
+    return {"ok": True}
+
+
+class AreaIn(BaseModel):
+    area: LatLonList = Field(min_length=3)
+
+
+@router.post("/hazards/preview")
+def preview_zone(body: AreaIn, db: Session = Depends(get_db)):
+    """Before saving a zone (or switching on "block routes"): whose assigned route crosses it,
+    and which open shelters are inside it."""
+    em = _need_emergency(db)
+    poly = ShapelyPolygon([(lon, lat) for lat, lon in body.area])
+    if not poly.is_valid:
+        poly = poly.buffer(0)
+    people = {k: len(v) for k, v in _unit_people(db).items()}
+    hit = [a for a in db.scalars(select(m.Assignment).where(m.Assignment.emergency_id == em.id, m.Assignment.route.is_not(None))).all()
+           if to_shape(a.route).intersects(poly)]
+    inside = [s.name for s in db.scalars(select(m.Shelter).where(m.Shelter.status == "open")).all()
+              if poly.contains(to_shape(s.location))]
+    return {"households": len(hit), "people": sum(people.get(a.unit_key, 1) for a in hit),
+            "shelters_inside": inside, "area_km2": round(_area_km2(body.area), 2)}
+
+
+def _area_km2(ring: LatLonList) -> float:
+    import math
+    lat0 = sum(p[0] for p in ring) / len(ring)
+    kx, ky = 111.32 * math.cos(math.radians(lat0)), 111.32
+    pts = [(lon * kx, lat * ky) for lat, lon in ring] + [(ring[0][1] * kx, ring[0][0] * ky)]
+    return abs(sum(x1 * y2 - x2 * y1 for (x1, y1), (x2, y2) in zip(pts, pts[1:]))) / 2
+
+
+class ZoneIn(BaseModel):
+    zone: LatLonList = Field(min_length=3)
+
+
+@router.patch("/emergencies/{eid}", dependencies=OFFICIAL)
+def reshape_emergency(eid: int, body: ZoneIn, db: Session = Depends(get_db)):
+    """Redraw the emergency boundary (location tracking applies inside it)."""
+    em = db.get(m.Emergency, eid)
+    if not em:
+        raise HTTPException(404)
+    em.zone = polygon_wkt(body.zone)
+    db.commit()
+    live.publish("emergency_declared", {"id": em.id})
     return {"ok": True}
 
 
@@ -273,13 +326,32 @@ def update_shelter(sid: int, body: ShelterPatch, bg: BackgroundTasks, db: Sessio
 
 # ---------- roads ----------
 
+CAUSE = "^(flooding|landslide|tree_fall|bridge_down|debris|accident|other)$"
+
+
 class RoadBlockIn(BaseModel):
-    area: Optional[LatLonList] = None              # drawn polygon, or ...
-    lat: Optional[float] = None                    # ... a point plus radius
+    line: Optional[LatLonList] = None              # the road stretch clicked on the map (preferred), or ...
+    area: Optional[LatLonList] = None              # ... a drawn polygon, or ...
+    lat: Optional[float] = None                    # ... a point plus radius (sensors, survivor reports)
     lon: Optional[float] = None
     radius_m: float = 50
+    half_width_m: float = Field(default=rb.HALF_WIDTH_M, ge=2, le=60)
+    trim_m: float = Field(default=rb.TRIM_M, ge=0, le=50)
     status: str = Field(default="blocked", pattern="^(blocked|flooded|risky)$")
     source: str = Field(default="official", pattern="^(official|sensor|ai|report)$")
+    cause: Optional[str] = Field(default=None, pattern=CAUSE)
+    road_name: Optional[str] = Field(default=None, max_length=120)
+    edge_id: Optional[int] = None
+    note: str = ""
+
+
+class StretchIn(BaseModel):
+    from_lat: float
+    from_lon: float
+    to_lat: float
+    to_lon: float
+    status: str = Field(default="blocked", pattern="^(blocked|flooded|risky)$")
+    cause: Optional[str] = Field(default=None, pattern=CAUSE)
     note: str = ""
 
 
@@ -289,7 +361,9 @@ def list_roads(include_cleared: bool = False, db: Session = Depends(get_db)):
     if not include_cleared:
         q = q.where(m.RoadBlock.status != "cleared")
     return [{"id": r.id, "status": r.status, "source": r.source, "note": r.note, "updated_at": r.updated_at,
-             "ref": r.ref, "area": to_geojson_polygon(r.area)} for r in db.scalars(q).all()]
+             "ref": r.ref, "cause": r.cause, "road_name": r.road_name,
+             "line": to_geojson_line(r.line) if r.line is not None else None,
+             "area": to_geojson_polygon(r.area)} for r in db.scalars(q).all()]
 
 
 # ---------- AI road flood risk ----------
@@ -366,20 +440,59 @@ def block_risk_corridor(cid: str, bg: BackgroundTasks, db: Session = Depends(get
 
 @router.post("/roads", dependencies=OFFICIAL)
 def block_road(body: RoadBlockIn, bg: BackgroundTasks, db: Session = Depends(get_db)):
-    if body.area and len(body.area) >= 3:
+    """Block a road. Preferred: `line` = the exact road stretch clicked on the map; only that stretch
+    (a narrow strip, trimmed back from the junctions) is avoided, so crossing roads stay open."""
+    line = None
+    if body.line and len(body.line) >= 2:
+        geom, line = polygon_wkt(rb.block_polygon(body.line, body.half_width_m, body.trim_m)), linestring_wkt(body.line)
+    elif body.area and len(body.area) >= 3:
         geom = polygon_wkt(body.area)
     elif body.lat is not None and body.lon is not None:
         geom = circle_wkt(body.lat, body.lon, body.radius_m)
     else:
-        raise HTTPException(422, "give an area polygon or lat/lon")
-    r = m.RoadBlock(area=geom, status=body.status, source=body.source, note=body.note,
+        raise HTTPException(422, "give a road line, an area polygon or lat/lon")
+    return _save_block(db, bg, geom, line, body.status, body.source, body.cause, body.road_name, body.edge_id, body.note)
+
+
+def _save_block(db: Session, bg: BackgroundTasks, geom: str, line: Optional[str], status: str, source: str,
+                cause: Optional[str], road_name: Optional[str], edge_id: Optional[int], note: str) -> dict:
+    r = m.RoadBlock(area=geom, line=line, status=status, source=source, cause=cause, road_name=road_name,
+                    edge_id=edge_id, note=note or (rb.block_reason(road_name, status, cause) if road_name else ""),
                     created_at=clock.now(), updated_at=clock.now())
     db.add(r)
     db.commit()
     live.publish("road", {"id": r.id, "status": r.status, "source": r.source})
     if r.status in ("blocked", "flooded"):
-        bg.add_task(rebalance_in_background, "road blocked")
-    return {"id": r.id}
+        bg.add_task(rebalance_in_background, f"road blocked: {road_name or r.id}")
+    return {"id": r.id, "road_name": road_name}
+
+
+@router.post("/roads/stretch", dependencies=OFFICIAL)
+def block_stretch(body: StretchIn, bg: BackgroundTasks, db: Session = Depends(get_db)):
+    """Two clicks on the same road: block the road between them, following the road (not a straight line)."""
+    r = routing.route((body.from_lat, body.from_lon), (body.to_lat, body.to_lon), [], "car")
+    if r is None or r.get("fallback") or len(r["points"]) < 2:
+        raise HTTPException(409, "no road found between the two points")
+    if r["distance_m"] > 5000:
+        raise HTTPException(422, "stretch longer than 5 km: block it in parts")
+    name = rb.main_street(r.get("streets") or [])
+    geom = polygon_wkt(rb.block_polygon(r["points"], rb.HALF_WIDTH_M, 0))   # the clicked ends are mid-road: no trim
+    return {**_save_block(db, bg, geom, linestring_wkt(r["points"]), body.status, "official", body.cause, name, None,
+                          body.note), "length_m": round(r["distance_m"])}
+
+
+@router.get("/roads/tiles/{z}/{x}/{y}.mvt")
+def road_tiles(z: int, x: int, y: int):
+    """The routing graph's own roads as vector tiles (GraphHopper /mvt): what the map lets officials click."""
+    if z < 12 or not settings.graphhopper_url:
+        return Response(status_code=204)
+    try:
+        r = routing._http().get(f"/mvt/{z}/{x}/{y}.mvt", params=[("details", "road_class"), ("details", "street_name")])
+    except Exception:
+        return Response(status_code=204)
+    if r.status_code != 200:
+        return Response(status_code=204)
+    return Response(r.content, media_type="application/x-protobuf", headers={"Cache-Control": "public, max-age=3600"})
 
 
 @router.get("/route")
@@ -525,6 +638,57 @@ def live_feed(limit: int = Query(40, ge=1, le=200), db: Session = Depends(get_db
                       "over": bool(n and x.water_cm >= n.flood_threshold_cm)})
     items.sort(key=lambda i: i["at"], reverse=True)
     return items[:limit]
+
+
+def _unit_people(db: Session) -> dict[str, list[m.Citizen]]:
+    out: dict[str, list[m.Citizen]] = {}
+    for c in db.scalars(select(m.Citizen)).all():
+        out.setdefault(engine.unit_key(c), []).append(c)
+    return out
+
+
+@router.get("/ops/route-network")
+def route_network(db: Session = Depends(get_db)):
+    """Every road segment people are told to walk on, with how many people use it (map line width)."""
+    em = _need_emergency(db)
+    people = {k: len(v) for k, v in _unit_people(db).items()}
+    edges: dict[int, dict] = {}
+    for a in db.scalars(select(m.Assignment).where(m.Assignment.emergency_id == em.id, m.Assignment.route.is_not(None))).all():
+        pts = [(x, y) for x, y in to_shape(a.route).coords]
+        n = people.get(a.unit_key, 1)
+        for eid, i0, i1 in a.route_edges or []:
+            e = edges.get(eid)
+            if e is None:
+                edges[eid] = {"coords": pts[i0:i1 + 1], "people": n, "units": 1}
+            else:
+                e["people"] += n
+                e["units"] += 1
+    feats = [{"type": "Feature", "geometry": {"type": "LineString", "coordinates": e["coords"]},
+              "properties": {"edge_id": eid, "people": e["people"], "units": e["units"]}}
+             for eid, e in edges.items() if len(e["coords"]) >= 2]
+    return {"type": "FeatureCollection", "features": feats,
+            "max_people": max((f["properties"]["people"] for f in feats), default=0)}
+
+
+@router.get("/ops/route-changes", dependencies=OFFICIAL)
+def route_changes(limit: int = Query(50, ge=1, le=500), db: Session = Depends(get_db)):
+    """Households rerouted or moved to another shelter, newest first, with the reason and message."""
+    em = _need_emergency(db)
+    units = _unit_people(db)
+    names = dict(db.execute(select(m.Shelter.id, m.Shelter.name)).all())
+    out = []
+    for c in db.scalars(select(m.RouteChange).where(m.RouteChange.emergency_id == em.id, m.RouteChange.at <= clock.now())
+                        .order_by(m.RouteChange.at.desc(), m.RouteChange.id.desc()).limit(limit)).all():
+        members = units.get(c.unit_key, [])
+        a = db.scalars(select(m.Assignment).where(m.Assignment.emergency_id == em.id, m.Assignment.unit_key == c.unit_key)).first()
+        out.append({"id": c.id, "at": c.at, "kind": c.kind, "reason": c.reason, "message": c.message, "people": c.people,
+                    "unit_key": c.unit_key, "names": [x.name for x in members][:6],
+                    "phones": [x.phone for x in members if not x.smartphone],
+                    "road_block_id": c.road_block_id, "old_shelter": names.get(c.old_shelter_id),
+                    "new_shelter": names.get(c.new_shelter_id), "old_m": c.old_m, "new_m": c.new_m,
+                    "route": {"type": "LineString", "coordinates": [list(p) for p in to_shape(a.route).coords]}
+                    if a is not None and a.route is not None else None})
+    return out
 
 
 @router.get("/ops/reconciliation")

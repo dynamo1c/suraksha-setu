@@ -211,3 +211,37 @@ def demo_sensor(body: DemoSensorIn, bg: BackgroundTasks, db: Session = Depends(g
         db.commit()
     return sensor_reading(ReadingIn(node_id=nid, water_cm=body.water_cm, battery_v=3.9, rssi=-92,
                                     secret=settings.sensor_secret), bg, db)
+
+
+# ---------- outgoing SMS (the gateway phone sends these) ----------
+
+@router.get("/sms/outbox")
+def sms_outbox(secret: str, limit: int = 20, db: Session = Depends(get_db)):
+    """Queued messages for the gateway phone (route changes for phones without data), oldest first."""
+    if not secrets.compare_digest(secret, settings.sms_gateway_secret):
+        raise HTTPException(403)
+    rows = db.scalars(select(m.SmsOutbox).where(m.SmsOutbox.status == "queued").order_by(m.SmsOutbox.id).limit(limit)).all()
+    return [{"id": r.id, "phone": r.phone, "body": r.body, "at": r.at} for r in rows]
+
+
+class SentIn(BaseModel):
+    secret: str
+
+
+@router.post("/sms/outbox/{oid}/sent")
+def sms_sent(oid: int, body: SentIn, db: Session = Depends(get_db)):
+    if not secrets.compare_digest(body.secret, settings.sms_gateway_secret):
+        raise HTTPException(403)
+    r = db.get(m.SmsOutbox, oid)
+    if r is None:
+        raise HTTPException(404)
+    r.status, r.sent_at = "sent", clock.now()
+    db.commit()
+    return {"ok": True}
+
+
+@router.get("/ops/sms-outbox", dependencies=OFFICIAL)
+def sms_outbox_view(limit: int = 40, db: Session = Depends(get_db)):
+    """Outgoing SMS for the dashboard feed."""
+    rows = db.scalars(select(m.SmsOutbox).where(m.SmsOutbox.at <= clock.now()).order_by(m.SmsOutbox.id.desc()).limit(limit)).all()
+    return [{"id": r.id, "phone": r.phone, "body": r.body, "at": r.at, "status": r.status} for r in rows]

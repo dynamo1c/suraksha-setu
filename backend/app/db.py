@@ -31,6 +31,20 @@ UPGRADES = [
     "UPDATE emergencies SET scenario = 'michaung_2023' WHERE scenario IS NULL AND name LIKE 'Cyclone Michaung - Chennai%'",
     "ALTER TABLE weather_points ADD COLUMN IF NOT EXISTS region varchar(20) NOT NULL DEFAULT 'michaung_2023'",
     "ALTER TABLE river_points ADD COLUMN IF NOT EXISTS region varchar(20) NOT NULL DEFAULT 'michaung_2023'",
+    "ALTER TABLE assignments ADD COLUMN IF NOT EXISTS route geometry(LINESTRING, 4326)",
+    "ALTER TABLE assignments ADD COLUMN IF NOT EXISTS route_m double precision",
+    "ALTER TABLE assignments ADD COLUMN IF NOT EXISTS route_s double precision",
+    "ALTER TABLE assignments ADD COLUMN IF NOT EXISTS route_edges json",
+    "ALTER TABLE assignments ADD COLUMN IF NOT EXISTS route_streets json",
+    "ALTER TABLE assignments ADD COLUMN IF NOT EXISTS route_updated_at timestamptz",
+    "ALTER TABLE assignments ADD COLUMN IF NOT EXISTS notice text",
+    "ALTER TABLE assignments ADD COLUMN IF NOT EXISTS notice_at timestamptz",
+    "ALTER TABLE road_blocks ADD COLUMN IF NOT EXISTS cause varchar(20)",
+    "ALTER TABLE road_blocks ADD COLUMN IF NOT EXISTS road_name varchar(120)",
+    "ALTER TABLE road_blocks ADD COLUMN IF NOT EXISTS edge_id integer",
+    "ALTER TABLE road_blocks ADD COLUMN IF NOT EXISTS line geometry(LINESTRING, 4326)",
+    "ALTER TABLE shelters ADD COLUMN IF NOT EXISTS facility_id integer REFERENCES facilities(id)",
+    "ALTER TABLE hazard_zones ADD COLUMN IF NOT EXISTS blocks_routes boolean NOT NULL DEFAULT false",
 ]
 
 

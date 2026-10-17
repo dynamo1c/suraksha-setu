@@ -17,7 +17,7 @@ from ..core import allocator as al
 from ..core import stranded as st
 from ..core.geo import LatLon, centroid, haversine_m
 from ..core.reconciliation import reconcile
-from . import clock, routing
+from . import clock, reroute, routing
 from .geom import point_wkt, to_latlon, to_ring
 
 CHECKIN_RADIUS_M = 75.0
@@ -49,9 +49,30 @@ def hazard_zones(db: Session, em: m.Emergency) -> list[st.HazardZone]:
     return [st.HazardZone(str(z.id), to_ring(z.area), z.severity, z.kind) for z in rows]
 
 
+class ZoneBlock:
+    """An impassable hazard zone, shaped like a RoadBlock for routing and reroute messages."""
+    ZONE_CAUSE = {"flood": "flooding", "surge": "flooding", "landslide": "landslide"}
+
+    def __init__(self, z: m.HazardZone):
+        self.id = None                    # not a road_blocks row
+        self.area, self.status = z.area, "blocked"
+        self.road_name = z.name or "A hazard zone on your route"
+        self.cause = self.ZONE_CAUSE.get(z.kind, "other")
+
+
+def route_blocks(db: Session) -> list:
+    """What routing must avoid: blocked / flooded roads ("risky" only warns) and hazard zones an
+    official switched to "block routes" in the active emergency."""
+    out: list = list(db.scalars(select(m.RoadBlock).where(m.RoadBlock.status.in_(("blocked", "flooded")))).all())
+    em = active_emergency(db)
+    if em is not None:
+        out += [ZoneBlock(z) for z in db.scalars(select(m.HazardZone).where(
+            m.HazardZone.emergency_id == em.id, m.HazardZone.blocks_routes.is_(True))).all()]
+    return out
+
+
 def blocked_areas(db: Session) -> list[list[LatLon]]:
-    rows = db.scalars(select(m.RoadBlock).where(m.RoadBlock.status.in_(("blocked", "flooded")))).all()
-    return [to_ring(r.area) for r in rows]
+    return [to_ring(r.area) for r in route_blocks(db)]
 
 
 # Everything below only looks at events up to the replay clock's "now", so rewinding the
@@ -168,13 +189,16 @@ def run_allocation(db: Session, em: m.Emergency) -> dict:
     existing = {a.unit_key: a for a in db.scalars(
         select(m.Assignment).where(m.Assignment.emergency_id == em.id)).all()}
     previous = {k: (str(a.shelter_id) if a.shelter_id else None) for k, a in existing.items()}
+    blocks = route_blocks(db)
+    blocked = [to_ring(b.area) for b in blocks]
 
-    dist = routing.make_distance_fn([s.location for s in shelters if s.open], blocked_areas(db),
+    dist = routing.make_distance_fn([s.location for s in shelters if s.open], blocked,
                                     origins=[u.location for u in units],
                                     unsafe=[s.location for s in shelters if s.open and s.unsafe])
     result = al.rebalance(units, shelters, previous, dist)
 
     now = clock.now()
+    rows = {}
     for key, a in result.assignments.items():
         row = existing.get(key) or m.Assignment(emergency_id=em.id, unit_key=key)
         row.shelter_id = int(a.shelter_id) if a.shelter_id else None
@@ -182,8 +206,15 @@ def run_allocation(db: Session, em: m.Emergency) -> dict:
         row.reason = a.reason
         row.updated_at = now
         db.add(row)
+        rows[key] = row
+    db.flush()
+    routes = reroute.refresh(
+        db, em, rows, {k: (int(v) if v else None) for k, v in previous.items()},
+        {u.id: u.location for u in units}, {k: [int(p.id) for p in ps] for k, ps in members.items()},
+        blocks, blocked, {int(s.id): s.hazard for s in shelters}, now)
     db.commit()
     return {
+        "routes": routes,
         "units": len(units),
         "people": sum(u.size for u in units),
         "unassigned": len(result.unassigned),

@@ -14,7 +14,7 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from .config import settings
 from .db import SessionLocal, init_db
-from .routers import citizens, data, gateway, modes, official
+from .routers import citizens, data, facilities, gateway, modes, official
 from .routers.common import official_key_ok
 from .services import clock, engine, live, live_feeds, scenario
 
@@ -66,6 +66,7 @@ app.include_router(official.router)
 app.include_router(gateway.router)
 app.include_router(data.router)
 app.include_router(modes.router)
+app.include_router(facilities.router)
 
 
 @app.get("/api/health")

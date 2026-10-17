@@ -44,3 +44,6 @@ graphhopper/data/
 Thumbs.db
 .vscode/
 .idea/
+
+# Partial downloads
+*.part

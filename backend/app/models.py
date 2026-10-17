@@ -90,6 +90,37 @@ class HazardZone(Base):
     area = mapped_column(Geometry("POLYGON", srid=4326))
     source: Mapped[str] = mapped_column(String(20), default="official")    # official | model | sensor
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    # OFF by default: zones decide unsafe shelters and rescue priority only. Switched on by an
+    # official, routing avoids the whole zone (and routes through it are re-planned).
+    blocks_routes: Mapped[bool] = mapped_column(Boolean, default=False)
+
+
+class Facility(Base):
+    """A building that can serve as a shelter, or a hospital, anywhere in the covered regions.
+
+    Sources: OpenStreetMap (candidates, capacity estimated from the building's floor area),
+    official lists where published (designated = True), or added by an official.
+    Activating one creates a Shelter linked back here.
+    """
+    __tablename__ = "facilities"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    source: Mapped[str] = mapped_column(String(20), index=True)            # osm | official | manual
+    source_ref: Mapped[Optional[str]] = mapped_column(String(60), unique=True)  # e.g. "osm:w123456", "official:odisha-mcs:42"
+    list_name: Mapped[Optional[str]] = mapped_column(String(80))           # official list it came from
+    name: Mapped[str] = mapped_column(String(160), default="")
+    kind: Mapped[str] = mapped_column(String(20), index=True)              # hospital | clinic | school | college | community_hall | marriage_hall | worship | cyclone_shelter | relief_centre | other
+    location = mapped_column(Geometry("POINT", srid=4326))                 # GiST index created by GeoAlchemy2
+    area_m2: Mapped[Optional[float]] = mapped_column(Float)
+    levels: Mapped[Optional[int]] = mapped_column(Integer)
+    capacity: Mapped[Optional[int]] = mapped_column(Integer)               # people (shelters) or beds (hospitals)
+    capacity_basis: Mapped[str] = mapped_column(String(80), default="")    # how the number was obtained
+    designated: Mapped[bool] = mapped_column(Boolean, default=False)       # on an official shelter / relief-centre list
+    address: Mapped[str] = mapped_column(String(200), default="")
+    district: Mapped[Optional[str]] = mapped_column(String(60))
+    state: Mapped[Optional[str]] = mapped_column(String(40), index=True)
+    pincode: Mapped[Optional[str]] = mapped_column(String(6))
+    phone: Mapped[Optional[str]] = mapped_column(String(30))
+    emergency: Mapped[Optional[bool]] = mapped_column(Boolean)             # hospitals: has an emergency department
 
 
 class Shelter(Base):
@@ -103,6 +134,7 @@ class Shelter(Base):
     status: Mapped[str] = mapped_column(String(10), default="open")        # open | closed
     contact_phone: Mapped[Optional[str]] = mapped_column(String(15))
     supplies: Mapped[dict] = mapped_column(JSON, default=dict)             # e.g. {"water_l": 2000, "food_packets": 500}
+    facility_id: Mapped[Optional[int]] = mapped_column(ForeignKey("facilities.id"), index=True)  # activated from the facility list
 
 
 class Assignment(Base):
@@ -115,6 +147,15 @@ class Assignment(Base):
     distance_m: Mapped[Optional[float]] = mapped_column(Float)
     reason: Mapped[str] = mapped_column(String(60), default="")
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    # The walking route the phone is told to follow (refreshed when a road on it is blocked).
+    route = mapped_column(Geometry("LINESTRING", srid=4326))
+    route_m: Mapped[Optional[float]] = mapped_column(Float)
+    route_s: Mapped[Optional[float]] = mapped_column(Float)
+    route_edges: Mapped[Optional[list]] = mapped_column(JSON)              # [[gh_edge_id, from_idx, to_idx], ...]
+    route_streets: Mapped[Optional[list]] = mapped_column(JSON)            # [[street name, metres], ...] in order
+    route_updated_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
+    notice: Mapped[Optional[str]] = mapped_column(Text)                     # "Route changed: ..." shown on the phone
+    notice_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
 
 
 Index("ux_assignments_emergency_unit", Assignment.emergency_id, Assignment.unit_key, unique=True)
@@ -139,6 +180,10 @@ class RoadBlock(Base):
     source: Mapped[str] = mapped_column(String(10), default="official")    # official | sensor | ai | report
     note: Mapped[str] = mapped_column(String(200), default="")
     ref: Mapped[Optional[str]] = mapped_column(String(40), index=True)    # e.g. "risk:PAL-200" (AI road-risk corridor)
+    cause: Mapped[Optional[str]] = mapped_column(String(20))              # flooding | landslide | tree_fall | bridge_down | debris | other
+    road_name: Mapped[Optional[str]] = mapped_column(String(120))         # what the phone message says, e.g. "Velachery Main Road"
+    edge_id: Mapped[Optional[int]] = mapped_column(Integer)               # GraphHopper edge clicked on the map
+    line = mapped_column(Geometry("LINESTRING", srid=4326))               # the road stretch itself (area = narrow buffer of it)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
@@ -153,6 +198,36 @@ class SmsLog(Base):
     kind: Mapped[str] = mapped_column(String(10))                          # HELP | SAFE | SHELTER | STATUS | PING | UNKNOWN
     reply: Mapped[Optional[str]] = mapped_column(String(320))
     citizen_id: Mapped[Optional[int]] = mapped_column(ForeignKey("citizens.id"))
+
+
+class RouteChange(Base):
+    """Why a household's route or shelter changed: the log officials see and the phone message."""
+    __tablename__ = "route_changes"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    emergency_id: Mapped[int] = mapped_column(ForeignKey("emergencies.id"), index=True)
+    unit_key: Mapped[str] = mapped_column(String(20), index=True)
+    at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
+    kind: Mapped[str] = mapped_column(String(12))                           # reroute | reassigned | no_route
+    reason: Mapped[str] = mapped_column(String(240))
+    road_block_id: Mapped[Optional[int]] = mapped_column(ForeignKey("road_blocks.id"))
+    old_shelter_id: Mapped[Optional[int]] = mapped_column(ForeignKey("shelters.id"))
+    new_shelter_id: Mapped[Optional[int]] = mapped_column(ForeignKey("shelters.id"))
+    old_m: Mapped[Optional[float]] = mapped_column(Float)
+    new_m: Mapped[Optional[float]] = mapped_column(Float)
+    people: Mapped[int] = mapped_column(Integer, default=1)
+    message: Mapped[str] = mapped_column(Text, default="")
+
+
+class SmsOutbox(Base):
+    """SMS the gateway phone must send (route changes for phones without data)."""
+    __tablename__ = "sms_outbox"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
+    phone: Mapped[str] = mapped_column(String(15))
+    body: Mapped[str] = mapped_column(String(320))
+    citizen_id: Mapped[Optional[int]] = mapped_column(ForeignKey("citizens.id"))
+    status: Mapped[str] = mapped_column(String(8), default="queued")       # queued | sent
+    sent_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
 
 
 class SensorNode(Base):

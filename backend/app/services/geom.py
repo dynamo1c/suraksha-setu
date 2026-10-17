@@ -39,5 +39,9 @@ def to_ring(geom) -> list[LatLon]:
     return [(y, x) for x, y in poly.exterior.coords]
 
 
+def to_geojson_line(geom) -> dict:
+    return {"type": "LineString", "coordinates": [[x, y] for x, y in to_shape(geom).coords]}
+
+
 def to_geojson_polygon(geom) -> dict:
     return {"type": "Polygon", "coordinates": [[[x, y] for x, y in to_shape(geom).exterior.coords]]}

@@ -24,17 +24,21 @@ services:
         condition: service_healthy
     restart: unless-stopped
 
-  # Routing engine. Needs data/osm/chennai.osm.pbf (see README). First start builds the
-  # routing graph (~1-3 min); after that it starts in seconds. If it is down, the API
+  # Routing engine. Needs data/osm/india-ops.osm.pbf (see README). First start builds the
+  # routing graph (~1 h for South India + Odisha + Assam); then it starts in a minute. If it is down, the API
   # falls back to straight-line distance x 1.3, so everything still works.
   graphhopper:
     build: ./graphhopper
     ports: ["8989:8989"]
+    environment:
+      JAVA_OPTS: "-Xms1g -Xmx10g"
+    command: ["sh", "-c", "exec java $$JAVA_OPTS -jar /gh/graphhopper-web.jar server /gh/config.yml"]
     volumes:
       - ./data/osm:/data:ro
-      - ghcache:/gh/graph-cache
+      - ./graphhopper/config.yml:/gh/config.yml:ro
+      - ghcache_ops:/gh/graph-cache
     restart: unless-stopped
 
 volumes:
   dbdata:
-  ghcache:
+  ghcache_ops:          # graph for data/osm/india-ops.osm.pbf (the old Chennai-only graph was "ghcache")

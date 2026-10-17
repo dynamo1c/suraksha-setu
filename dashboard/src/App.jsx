@@ -11,6 +11,7 @@ import ReplayDock from './ReplayDock'
 import TopBar from './TopBar'
 import WeatherOverlay, { WeatherSwitcher } from './WeatherOverlay'
 import { api, getKey, inBbox, setKey, useLiveData, useLiveOverview } from './api'
+import { Directory, OfficialListImport, ShelterPlan } from './Facilities'
 import { FeedTab, RescueTab, RoadsTab, SheltersTab } from './ops'
 import { IntelTab } from './panels'
 
@@ -26,6 +27,10 @@ export default function App() {
   const [hidden, setHidden] = useState({ grid: true })
   const [weather, setWeather] = useState('wind')
   const [map, setMap] = useState(null)
+  const [highlight, setHighlight] = useState(null)       // a household's route shown from the reroute log
+  const [facilities, setFacilities] = useState([])        // directory entries in the current map view
+  const [facTick, setFacTick] = useState(0)
+  const [shelterView, setShelterView] = useState('active') // active | plan | directory
   const tools = useMapTools(refresh)
   const em = data.emergency
   const locked = !officialKey
@@ -59,7 +64,21 @@ export default function App() {
   // Shelters of the region on screen (live mode: all, they stand by).
   const shelters = useMemo(() => (data.shelters || []).filter((s) => isLive || !scenario || inBbox(s.lat, s.lon, scenario.bbox)),
     [data.shelters, isLive, scenario])
-  const view = useMemo(() => ({ ...data, shelters, live: isLive ? live : null }), [data, shelters, isLive, live])
+  // Directory points in view (zoom 11+), refreshed when the map stops moving or shelters change.
+  useEffect(() => {
+    if (!map) return undefined
+    const load = () => {
+      if (map.getZoom() < 11) { setFacilities([]); return }
+      const b = map.getBounds()
+      api('GET', `/api/facilities?bbox=${b.getWest()},${b.getSouth()},${b.getEast()},${b.getNorth()}&limit=4000`)
+        .then((r) => setFacilities(r.facilities)).catch(() => {})
+    }
+    load()
+    map.on('moveend', load)
+    return () => map.off('moveend', load)
+  }, [map, facTick, data.shelters?.length])
+  const view = useMemo(() => ({ ...data, shelters, live: isLive ? live : null, highlight, facilities }),
+    [data, shelters, isLive, live, highlight, facilities])
   const chennaiShelters = (data.shelters || []).filter((s) => inBbox(s.lat, s.lon, [79.95, 12.75, 80.4, 13.3])).length
 
   const highRisk = (data.risk?.corridors || []).filter((c) => (c.level === 'HIGH' || c.level === 'SEVERE') && !c.block_id).length
@@ -68,7 +87,7 @@ export default function App() {
     ...(isLive ? [['live', 'Live India', warnGauges, 'amber']] : []),
     ['rescue', 'Rescue', data.tasks?.length || 0, 'red'],
     ['shelters', 'Shelters', shelters.length, ''],
-    ['roads', 'Roads', highRisk, highRisk ? 'amber' : ''],
+    ['roads', 'Roads', (data.changes?.length || 0) || highRisk, data.changes?.length ? 'red' : highRisk ? 'amber' : ''],
     ['feed', 'SMS & IoT', (data.feed?.length || 0), ''],
     ...(isLive ? [] : [['intel', 'Hazards & Intel', null, '']]),
   ]
@@ -84,6 +103,7 @@ export default function App() {
       <div className="cc-body">
         <main className="cc-map">
           <MapView data={view} focus={focus} tool={tools.tool} onMapClick={tools.onMapClick} onSelect={setSelected} onMap={setMap}
+                   pick={tools.picked?.coords} roadMode={tools.roadMode} editor={tools.editor}
                    selected={selected} draft={tools.draft} routes={tools.routeLines} hidden={hidden} />
           {isLive && <WeatherOverlay map={map} grid={live?.grid} layer={weather} />}
           <ToolRail t={tools} emergency={em} />
@@ -104,7 +124,8 @@ export default function App() {
           {error && <div className="map-banner" style={{ background: 'var(--red)' }}>{error}</div>}
         </main>
         <aside className="dock" aria-label="Operations">
-          <Inspector selected={selected} data={view} refresh={refresh} onClose={() => setSelectedState(null)} onFly={fly} />
+          <Inspector selected={selected} data={view} refresh={refresh} onClose={() => setSelectedState(null)} onFly={fly}
+                     onReshape={(h) => { setSelectedState(null); tools.startEdit(h) }} />
           <nav className="tabs" role="tablist">
             {tabs.map(([k, label, n, tone]) => (
               <button key={k} role="tab" aria-selected={tab === k} className={`tab ${tab === k ? 'on' : ''}`} onClick={() => setTab(k)}>
@@ -115,8 +136,26 @@ export default function App() {
           <div className="tab-body">
             {tab === 'live' && <LiveTab live={live} {...common} />}
             {tab === 'rescue' && <RescueTab tasks={data.tasks} callbacks={data.callbacks} emergency={em} locked={locked} scenario={scenario} {...common} />}
-            {tab === 'shelters' && <SheltersTab shelters={shelters} scenario={scenario} onDeploy={() => setTab('intel')} {...common} />}
-            {tab === 'roads' && <RoadsTab risk={data.risk} roads={data.roads} scenario={scenario} {...common} />}
+            {tab === 'shelters' && (
+              <>
+                <div className="seg">
+                  {[['active', `Active (${shelters.length})`], ['plan', 'Plan from boundary'], ['directory', 'Directory']].map(([k, label]) => (
+                    <button key={k} className={shelterView === k ? 'on' : ''} onClick={() => setShelterView(k)}>{label}</button>
+                  ))}
+                </div>
+                {shelterView === 'active' && <SheltersTab shelters={shelters} scenario={scenario} onDeploy={() => setTab('intel')} {...common} />}
+                {shelterView === 'plan' && (em ? <ShelterPlan emergency={em} tick={facTick} {...common} refresh={() => { refresh(); setFacTick((x) => x + 1) }} />
+                  : <p className="muted small">Declare an emergency (draw its boundary) first; the shelters and hospitals inside it are listed here.</p>)}
+                {shelterView === 'directory' && (
+                  <>
+                    <Directory onFly={fly} onSelect={setSelected} />
+                    {!locked && <OfficialListImport refresh={() => { refresh(); setFacTick((x) => x + 1) }} />}
+                  </>
+                )}
+              </>
+            )}
+            {tab === 'roads' && <RoadsTab risk={data.risk} roads={data.roads} scenario={scenario} changes={data.changes}
+                                          onRoute={setHighlight} highlight={highlight} {...common} />}
             {tab === 'feed' && <FeedTab sensors={data.sensors} feed={data.feed} locked={locked} {...common} />}
             {tab === 'intel' && (
               <>

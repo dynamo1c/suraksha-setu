@@ -223,7 +223,46 @@ export function SheltersTab({ shelters, scenario, onDeploy, refresh, onSelect, o
 
 // ---------- road risk ----------
 
-export function RoadsTab({ risk, roads, scenario, refresh, onSelect, onFly, selected }) {
+const KIND_LABEL = { reroute: 'REROUTED', reassigned: 'NEW SHELTER', no_route: 'NO SAFE ROUTE' }
+const KIND_TONE = { reroute: 'blue', reassigned: 'amber', no_route: 'red' }
+
+/** Households whose route or shelter changed because of a blocked road / closed shelter. */
+export function Reroutes({ changes, onRoute, onFly, highlight, filterBlock }) {
+  const list = (changes || []).filter((c) => !filterBlock || c.road_block_id === filterBlock)
+  if (!list.length) return filterBlock ? <p className="muted small" style={{ margin: 0 }}>No household was using this road.</p> : null
+  const people = list.reduce((a, c) => a + c.people, 0)
+  return (
+    <Section title={`Rerouted households · ${list.length} (${people} people)`} right={<span className="muted small">pushed to phones · SMS for no-data</span>}>
+      {list.map((c) => {
+        const on = highlight && c.route && highlight === c.route
+        return (
+          <div key={c.id} className={`card ${on ? 'selected' : ''}`}>
+            <div className="card-head">
+              <Badge tone={KIND_TONE[c.kind]}>{KIND_LABEL[c.kind]}</Badge>
+              <div className="grow">
+                <div className="card-title">{c.names.join(', ') || c.unit_key} <span className="muted small">· {c.people} {c.people === 1 ? 'person' : 'people'}</span></div>
+                <div className="card-sub num">{c.old_shelter && c.old_shelter !== c.new_shelter ? `${c.old_shelter.replace('DEMO ', '')} → ` : ''}
+                  {(c.new_shelter || 'no shelter').replace('DEMO ', '')} · {c.old_m ? `${(c.old_m / 1000).toFixed(1)} → ` : ''}{c.new_m ? `${(c.new_m / 1000).toFixed(1)} km` : '—'} · {timeIST(c.at)}</div>
+              </div>
+            </div>
+            <div className="feed-reply">“{c.message}”</div>
+            {c.phones.length > 0 && <div className="card-sub">SMS queued to {c.phones.join(', ')}</div>}
+            {c.route && (
+              <div className="card-actions">
+                <button className="btn sm" onClick={() => {
+                  onRoute(on ? null : c.route)
+                  if (!on) onFly({ kind: 'bounds', bounds: bboxOf(c.route.coordinates) })
+                }}><Icon name="route" size={13} /> {on ? 'Hide route' : 'Show new route'}</button>
+              </div>
+            )}
+          </div>
+        )
+      })}
+    </Section>
+  )
+}
+
+export function RoadsTab({ risk, roads, scenario, changes, onRoute, highlight, refresh, onSelect, onFly, selected }) {
   const { busy, error, run } = useAction(refresh)
   const [msg, setMsg] = useState(null)
   const list = risk?.corridors || []
@@ -236,6 +275,7 @@ export function RoadsTab({ risk, roads, scenario, refresh, onSelect, onFly, sele
   const active = roads || []
   return (
     <>
+      <Reroutes changes={changes} onRoute={onRoute} onFly={onFly} highlight={highlight} />
       <div className="summary">
         {['SEVERE', 'HIGH', 'MODERATE', 'LOW'].map((l) => (
           <div key={l} style={{ borderTopColor: LEVEL_COLORS[l] }}><b>{list.filter((c) => c.level === l).length}</b><span>{l.toLowerCase()}</span></div>
@@ -284,7 +324,7 @@ export function RoadsTab({ risk, roads, scenario, refresh, onSelect, onFly, sele
             <div className="card-head">
               <Badge tone={r.status === 'flooded' ? 'blue' : r.status === 'risky' ? 'amber' : 'red'}>{r.status.toUpperCase()}</Badge>
               <div className="grow" style={{ cursor: 'pointer' }} onClick={() => onSelect({ layer: 'roads', id: r.id })}>
-                <div className="card-title">Road #{r.id} <span className="muted small">· {r.source}</span></div>
+                <div className="card-title">{r.road_name || `Road #${r.id}`} <span className="muted small">· {r.cause ? r.cause.replace('_', ' ') : r.source}</span></div>
                 <div className="card-sub">{r.note || 'No note'}</div>
               </div>
               <button className="btn sm green-soft" disabled={busy} onClick={() => run(() => api('PATCH', `/api/roads/${r.id}?status=cleared`))}>Clear</button>
