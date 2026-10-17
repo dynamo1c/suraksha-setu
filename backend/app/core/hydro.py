@@ -127,6 +127,23 @@ INDIA_GRID = {"lat0": 6.0, "lat1": 36.0, "lon0": 66.0, "lon1": 99.0, "step": 3.0
 OUTER_GRID = {"lat0": -30.0, "lat1": 60.0, "lon0": 20.0, "lon1": 146.0, "step": 6.0}
 
 
+# Rough outline of India and its seas (lat, lon), for the "strongest wind / most rain" extremes, so a
+# windy Tibetan plateau or Pakistan point is not reported as India's worst. Deliberately coarse (the
+# grid is 3 degrees): it keeps the Bay of Bengal, Arabian Sea, Andaman and Lakshadweep waters, and
+# cannot cut out Bangladesh or Sri Lanka.
+INDIA_WATCH = [
+    (37.0, 74.0), (35.5, 80.0), (32.5, 79.0), (30.2, 81.0), (29.0, 80.5), (27.3, 84.0), (26.5, 88.0),
+    (28.0, 88.2), (27.8, 92.0), (28.3, 97.0), (27.0, 97.0), (26.0, 95.0), (24.0, 94.0), (22.0, 93.3),
+    (20.0, 92.5), (13.0, 95.0), (6.0, 94.5), (5.0, 80.0), (6.0, 76.0), (8.0, 71.0), (15.0, 70.0),
+    (20.0, 66.5), (23.6, 68.2), (25.0, 70.5), (27.8, 71.0), (30.0, 74.0), (32.5, 74.5),
+]
+
+
+def in_india_watch(lat: float, lon: float) -> bool:
+    from .geo import point_in_polygon
+    return point_in_polygon((lat, lon), INDIA_WATCH)
+
+
 def grid_points(spec: dict = INDIA_GRID) -> list[tuple[float, float]]:
     """Regular lat/lon grid (south to north, west to east) used for the live wind/rain overlay."""
     lats, lons = [], []

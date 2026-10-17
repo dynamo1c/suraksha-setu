@@ -25,7 +25,7 @@ export function hoverInfo(layer, props, data, mode) {
         ['Supplies', ['food', 'water', 'medical', 'power'].map((k) => `${k} ${SUPPLY[s.supplies?.[k] || 'unknown']}`).join(' · ')],
         low.length ? ['Short of', low.join(', ')] : null,
       ],
-      hint: 'Click to manage: capacity, supplies, close / reopen',
+      hint: mode === 'shelter' ? 'Already a shelter: click to open its card' : 'Click to manage: capacity, supplies, close / reopen',
     }
   }
   if (layer === 'facilities') {
@@ -46,7 +46,7 @@ export function hoverInfo(layer, props, data, mode) {
         f.phone ? ['Phone', f.phone] : null,
         ['Source', f.source === 'osm' ? 'OpenStreetMap' : f.source === 'manual' ? 'added by an official' : `official list${f.list_name ? `: ${f.list_name}` : ''}`],
       ],
-      hint: hosp ? 'Click for details' : mode === 'shelter' ? 'Click to open this building as a shelter' : 'Click to activate as a shelter or add to the official list',
+      hint: hosp ? (mode === 'shelter' ? 'Hospitals stay hospitals: not used as shelters' : 'Click for details') : mode === 'shelter' ? 'Click to open this building as a shelter' : 'Click to activate as a shelter or add to the official list',
     }
   }
   if (layer === 'tasks') {
@@ -148,7 +148,8 @@ export function HoverCard({ hover }) {
   if (!hover?.info) return null
   const { x, y, w, h, info, key } = hover
   const left = x + 18 + 300 > w ? x - 18 - 300 : x + 18
-  const top = Math.min(Math.max(y - 20, 8), h - 40)
+  // Near the bottom edge the card moves up (cards are at most ~260 px tall) instead of being clipped.
+  const top = Math.max(8, Math.min(y - 20, h - 268))
   return (
     <>
       {hover.ring && <div className={`hover-ring tone-${info.tone}`} style={{ left: hover.ring[0], top: hover.ring[1] }} />}

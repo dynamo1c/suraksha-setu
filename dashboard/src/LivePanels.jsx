@@ -124,7 +124,8 @@ export function LiveTab({ live, onSelect, onFly, selected }) {
     .filter((g) => !needle || `${g.river} ${g.name} ${g.state}`.toLowerCase().includes(needle))
     .sort((a, b) => (GAUGE_RANK[b.forecast_severity] - GAUGE_RANK[a.forecast_severity]) || (GAUGE_RANK[b.severity] - GAUGE_RANK[a.severity]) ||
       ((b.ratio_to_normal || 0) - (a.ratio_to_normal || 0)))
-  const pts = live.grid?.points || []
+  // Extremes over India and its seas only (the grid box also covers Tibet, Nepal, Pakistan).
+  const pts = (live.grid?.points || []).filter((p) => p.india !== false)
   const top = (k) => [...pts].sort((a, b) => (b[k] || 0) - (a[k] || 0))[0]
   const wind = top('wind_kt'), rain = top('rain_24h_mm')
   return (
@@ -137,10 +138,10 @@ export function LiveTab({ live, onSelect, onFly, selected }) {
       {wind && (
         <div className="telecard">
           <div style={{ cursor: 'pointer' }} onClick={() => onFly({ kind: 'point', lat: wind.lat, lon: wind.lon, zoom: 6 })}>
-            <b>{Math.round(wind.wind_kt)}<small> kt</small></b><span>strongest wind · {wind.lat}°N {wind.lon}°E</span></div>
+            <b>{Math.round(wind.wind_kt)}<small> kt</small></b><span title="Open-Meteo forecast model, 3° grid over India and its seas">strongest wind (model) · {wind.lat}°N {wind.lon}°E</span></div>
           <div style={{ cursor: 'pointer' }} onClick={() => onFly({ kind: 'point', lat: rain.lat, lon: rain.lon, zoom: 6 })}>
-            <b>{Math.round(rain.rain_24h_mm)}<small> mm</small></b><span>most rain, 24 h · {rain.lat}°N {rain.lon}°E</span></div>
-          <div><b>{Math.round(Math.min(...pts.map((p) => p.pressure_hpa || 9999)))}<small> hPa</small></b><span>lowest pressure</span></div>
+            <b>{Math.round(rain.rain_24h_mm)}<small> mm</small></b><span title="Open-Meteo forecast model, 3° grid over India and its seas">most rain 24 h (model) · {rain.lat}°N {rain.lon}°E</span></div>
+          <div><b>{Math.round(Math.min(...pts.map((p) => p.pressure_hpa || 9999)))}<small> hPa</small></b><span>lowest pressure (model)</span></div>
         </div>
       )}
       <Section title={`River gauges · ${live.gauges.length}`} right={<span className="muted small">GloFAS v4 · 7-day forecast</span>}>

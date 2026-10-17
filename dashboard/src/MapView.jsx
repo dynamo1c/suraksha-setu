@@ -421,9 +421,13 @@ export default function MapView({ data, focus, tool, onMapClick, onSelect, selec
       if (t) {
         const road = t === 'road' && latest.current.roadMode === 'road' ? roadAt(m, e.point) : null
         let facility = null
-        if (t === 'shelter' && m.getLayer('facilities')) {
-          const hit = m.queryRenderedFeatures([[e.point.x - 5, e.point.y - 5], [e.point.x + 5, e.point.y + 5]], { layers: ['facilities'] })[0]
-          if (hit) facility = (latest.current.data.facilities || []).find((f) => f.id === hit.properties.id) || null
+        if (t === 'shelter') {
+          // An existing shelter under the cursor opens its card instead of placing a second one on top.
+          const near = [[e.point.x - 5, e.point.y - 5], [e.point.x + 5, e.point.y + 5]]
+          const own = m.getLayer('shelters') && m.queryRenderedFeatures(near, { layers: ['shelters'] })[0]
+          if (own) return select?.({ layer: 'shelters', id: own.properties.id })
+          const hit = m.getLayer('facilities') && m.queryRenderedFeatures(near, { layers: ['facilities'] })[0]
+          if (hit) facility = (latest.current.data.facilities || []).find((f) => String(f.id) === String(hit.properties.id)) || null
         }
         click?.({ lat: e.lngLat.lat, lon: e.lngLat.lng, road, facility })
         return
@@ -440,19 +444,26 @@ export default function MapView({ data, focus, tool, onMapClick, onSelect, selec
     })
     // Hover cards: throttled to one lookup per animation frame.
     let pending = null
+    let hoverCursor = false                  // the cursor was changed by a hover card, not by a tool
+    const unhover = () => {
+      setHover(null)
+      if (hoverCursor) m.getCanvas().style.cursor = latest.current.tool ? 'crosshair' : ''
+      hoverCursor = false
+    }
     const hoverAt = (point) => {
       const { tool: t, data: d } = latest.current
       if (t && t !== 'shelter') return setHover(null)
       const layers = (t === 'shelter' ? HOVER_IN_SHELTER_TOOL : HOVER_ORDER).filter((l) => m.getLayer(l) && m.getLayoutProperty(l, 'visibility') !== 'none')
       const hits = m.queryRenderedFeatures([[point.x - 5, point.y - 5], [point.x + 5, point.y + 5]], { layers })
       const f = layers.map((l) => hits.find((h) => h.layer.id === l)).find(Boolean)
-      if (!f) return setHover(null)
+      if (!f) return unhover()
       const info = hoverInfo(f.layer.id, f.properties, d, t)
-      if (!info) return setHover(null)
+      if (!info) return unhover()
       const c = m.getCanvas().getBoundingClientRect()
       const ring = f.geometry.type === 'Point' ? Object.values(m.project(f.geometry.coordinates)) : null
       setHover({ x: point.x, y: point.y, w: c.width, h: c.height, info, ring, key: `${f.layer.id}:${f.properties.id ?? f.properties.edge_id}` })
-      m.getCanvas().style.cursor = t ? 'copy' : 'pointer'
+      m.getCanvas().style.cursor = t && f.layer.id === 'facilities' ? 'copy' : 'pointer'
+      hoverCursor = true
     }
     m.on('mousemove', (e) => {
       if (!ready.current) return
@@ -461,7 +472,7 @@ export default function MapView({ data, focus, tool, onMapClick, onSelect, selec
       pending = requestAnimationFrame(() => { pending = null; hoverAt(p) })
     })
     m.on('movestart', () => setHover(null))
-    m.getCanvas().addEventListener('mouseleave', () => setHover(null))
+    m.getCanvas().addEventListener('mouseleave', unhover)
     latest.current.hoverMarker = (props, el) => {
       const c = m.getCanvas().getBoundingClientRect(), r = el.getBoundingClientRect()
       const info = hoverInfo('gauges', props, latest.current.data)

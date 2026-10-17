@@ -78,6 +78,8 @@ const SOURCES = {
   recon: '/api/ops/reconciliation',
   callbacks: '/api/ops/sos-callbacks',
 }
+// Asked for only once unlocked: without the passcode they answer 401 on every poll.
+const PRIVATE = new Set(['feed', 'changes', 'tasks', 'people', 'callbacks'])
 
 /**
  * Keeps the dashboard data fresh. Data depends on the replay clock, which moves
@@ -95,7 +97,7 @@ export function useLiveData(everyMs = 5000, key = '') {
     busy.current = true
     try {
       const entries = await Promise.all(
-        Object.entries(SOURCES).map(async ([k, p]) => [k, await get(p).catch(() => null)]),
+        Object.entries(SOURCES).map(async ([k, p]) => [k, key || !PRIVATE.has(k) ? await get(p).catch(() => null) : null]),
       )
       setData(Object.fromEntries(entries))
       setError(entries.every(([, v]) => v === null) ? 'API not reachable' : null)
@@ -110,7 +112,9 @@ export function useLiveData(everyMs = 5000, key = '') {
 
     let ws
     let retry
+    // The live socket needs the passcode too; locked, the 5 s poll keeps the map fresh.
     const open = () => {
+      if (!key) return
       ws = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws?key=${encodeURIComponent(key)}`)
       ws.onopen = () => setConnected(true)
       ws.onmessage = () => refresh.current()

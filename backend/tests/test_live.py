@@ -58,6 +58,15 @@ class GaugeRuleTests(unittest.TestCase):
         self.assertTrue(any(la <= 8 for la, _ in pts) and any(la >= 34 for la, _ in pts))
         self.assertTrue(any(lo <= 68 for _, lo in pts) and any(lo >= 96 for _, lo in pts))
 
+    def test_india_watch_keeps_seas_drops_neighbours(self):
+        self.assertTrue(hydro.in_india_watch(21.0, 78.0))       # Nagpur
+        self.assertTrue(hydro.in_india_watch(15.0, 87.0))       # Bay of Bengal
+        self.assertTrue(hydro.in_india_watch(12.0, 93.0))       # Andaman Sea
+        self.assertFalse(hydro.in_india_watch(30.0, 87.0))      # Tibet
+        self.assertFalse(hydro.in_india_watch(27.0, 66.0))      # Pakistan
+        outer = hydro.grid_points(hydro.OUTER_GRID)
+        self.assertEqual(len(outer), 16 * 22)
+
     def test_google_mapping(self):
         self.assertEqual(hydro.GOOGLE_SEVERITY["EXTREME"], "EXTREME_DANGER")
         self.assertEqual(hydro.GOOGLE_TREND["RISE"], "RISING")

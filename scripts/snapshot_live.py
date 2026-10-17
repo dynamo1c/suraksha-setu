@@ -23,4 +23,5 @@ with urllib.request.urlopen(req, timeout=120) as r:
 if not raw.get("weather") or not raw.get("floods"):
     sys.exit("the API has no live data cached yet; open /api/live/overview once with internet and retry")
 OUT.write_text(json.dumps({"saved_at": datetime.now(timezone.utc).isoformat(), "raw": raw}), encoding="utf-8")
-print(f"wrote {OUT} ({OUT.stat().st_size // 1024} KB): {len(raw['weather'])} grid points, {len(raw['floods'])} gauges")
+print(f"wrote {OUT} ({OUT.stat().st_size // 1024} KB): {len(raw['weather'])} grid points, "
+      f"{len(raw.get('weather_outer') or [])} outer grid points, {len(raw['floods'])} gauges")

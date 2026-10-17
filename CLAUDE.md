@@ -75,6 +75,19 @@ Facilities   facilities table (source osm|official|manual, kind, capacity + capa
              Plan from boundary | Directory. Map layer from zoom 11 (red hospitals, green official, teal cyclone shelters, grey candidates).
 Tests        test_roadblock.py → 62 unit tests; smoke 49/49 (stored route, block-on-route reroute + notice, outbox, zone preview + switch,
              facility plan + activation).
+Hover        Hover.jsx: hoverInfo(layer, props, data, mode) → card (kind, title, badges, bar, rows, hint) for shelters, facilities, tasks,
+             people, road blocks, AI risk, hazards, sensors, route network, gauges (DOM markers), track points; pulsing ring on points.
+             MapView mousemove is rAF-throttled; card flips at the right edge, moves up near the bottom. Inspect = all layers; Add shelter
+             = only shelters + facilities: clicking a building fills the form "Open this building as a shelter" (POST /api/facilities/
+             activate {ids}); clicking an existing shelter opens its card (no duplicate); hospitals are never offered as shelters.
+Wind field   hydro.OUTER_GRID: 6° ring −30..60 N, 20..146 E (352 pts, Open-Meteo in 3 requests of 120, TTL 3 h) blended under the 3° India
+             grid (WeatherOverlay makeBlend: fine grid wins inside, fades over one cell), so zoomed out the wind covers Africa→Japan.
+             live_feeds._cached never blocks: stale/missing data refreshes in a background thread, best data at hand returned at once;
+             _get retries 429/5xx/timeouts 3× (Open-Meteo returned 503 + read timeouts on 17 Oct 13:45 IST, which left the outer grid
+             "unavailable"), and a failed feed waits 120 s before the next try. Snapshot (scripts/snapshot_live.py) now holds weather_outer.
+             Live extremes (top-bar MAX WIND / RAIN, Live India tele-card) only over hydro.INDIA_WATCH (coarse India + seas polygon: drops
+             Tibet/Nepal/Pakistan, keeps Bay of Bengal / Arabian Sea; cannot cut out Bangladesh/Sri Lanka), labelled "(model)".
+Locked UI    Without the passcode the dashboard no longer polls the 5 PII endpoints (401 every 5 s) or opens the WebSocket.
 ```
 Sprint 1.8 (17 Oct), what was added:
 ```

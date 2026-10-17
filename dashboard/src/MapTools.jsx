@@ -236,8 +236,10 @@ function ShelterForm({ t }) {
   const at = t.points[0]
   const b = t.facility
   if (b) {
+    const hospital = b.kind === 'hospital' || b.kind === 'clinic'
     const activate = () => t.action.run(async () => {
-      await api('POST', '/api/facilities/activate', { ids: [b.id], skip_hazard: false })
+      const r = await api('POST', '/api/facilities/activate', { ids: [b.id], skip_hazard: false })
+      if (!r.activated && !r.reopened) throw new Error('Not opened: this building is already an open shelter.')
       t.setPoints([])
       t.setFacility(null)
     })
@@ -250,7 +252,8 @@ function ShelterForm({ t }) {
         </div>
         {b.capacity_basis && <p className="muted small">Capacity: {b.capacity_basis}. Correct it later in the shelter card.</p>}
         {b.hazard >= 0.4 && <div className="warn-line">Inside a HIGH/SEVERE hazard zone: only used when no safe shelter has room.</div>}
-        {b.shelter_id ? <p className="small">Already a shelter ({b.shelter_status}).</p> : (
+        {hospital ? <p className="small">Hospitals are kept for patients and are never used as shelters. Pick a school, hall or college.</p>
+          : b.shelter_id ? <p className="small">Already a shelter ({b.shelter_status}).</p> : (
           <button className="btn primary" disabled={t.action.busy} onClick={activate}>Open as shelter</button>
         )}
         <button className="link" onClick={() => t.setFacility(null)}>Place a new shelter here instead</button>

@@ -44,8 +44,8 @@ export function ShelterPlan({ emergency, refresh, onFly, onSelect, tick }) {
   const [kinds, setKinds] = useState(['cyclone_shelter', 'school', 'college', 'community_hall'])
   const [count, setCount] = useState(25)
   const [msg, setMsg] = useState(null)
-  const { busy, error, run } = useAction(async () => { refresh(); load() })
   const load = () => api('GET', '/api/facilities/in-zone?limit=400').then(setPlan).catch(() => setPlan(null))
+  const { busy, error, run } = useAction(async () => { refresh(); load() })
   useEffect(() => { if (emergency) load() }, [emergency?.id, tick]) // eslint-disable-line react-hooks/exhaustive-deps
   if (!emergency) return null
   const act = (body, what) => run(async () => {

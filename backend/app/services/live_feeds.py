@@ -42,6 +42,8 @@ GLOFAS_SOURCE = "GloFAS v4 via Open-Meteo"
 _mem: dict[str, dict] = {}            # key -> {"at": epoch, "data": ...}
 _locks = {k: threading.Lock() for k in ("weather", "weather_outer", "floods", "google")}
 OUTER_TTL_S = 3 * 3600          # the coarse surrounding grid changes little and costs 352 API units per refresh
+RETRY_AFTER_S = 120             # after a failed refresh, wait this long before trying that feed again
+_failed_at: dict[str, float] = {}
 
 
 def _now() -> datetime:
@@ -77,10 +79,12 @@ def _refresh(key: str, fetch: Callable[[], object]) -> None:
     try:
         data = fetch()
         _mem[key] = {"at": time.time(), "data": data}
+        _failed_at.pop(key, None)
         _save_file()
         log.info("live %s refreshed", key)
     except Exception as e:                                   # network down, slow, rate limit, bad payload
-        log.warning("live %s refresh failed: %s", key, e)
+        _failed_at[key] = time.time()
+        log.warning("live %s refresh failed: %s", key, str(e)[:200])
     finally:
         _locks[key].release()
 
@@ -95,7 +99,8 @@ def _cached(key: str, ttl_s: int, fetch: Callable[[], object]) -> tuple[object, 
         _mem.update(_load_file())
     hit = _mem.get(key)
     fresh = hit is not None and time.time() - hit["at"] < ttl_s
-    if not fresh and _locks[key].acquire(blocking=False):
+    backing_off = time.time() - _failed_at.get(key, 0) < RETRY_AFTER_S
+    if not fresh and not backing_off and _locks[key].acquire(blocking=False):
         threading.Thread(target=_refresh, args=(key, fetch), daemon=True).start()
     if hit is not None:
         return hit["data"], "live" if fresh else "cached", hit["at"]
@@ -103,10 +108,21 @@ def _cached(key: str, ttl_s: int, fetch: Callable[[], object]) -> tuple[object, 
     return (snap, "snapshot", None) if snap is not None else (None, "unavailable", None)
 
 
-def _get(url: str, params: dict) -> object:
-    r = httpx.get(url, params=params, timeout=90)     # slow links: this runs in the background anyway
-    r.raise_for_status()
-    return r.json()
+def _get(url: str, params: dict, attempts: int = 3) -> object:
+    """GET with retries: Open-Meteo answers 503 / times out now and then under load."""
+    for i in range(attempts):
+        try:
+            r = httpx.get(url, params=params, timeout=90)     # slow links: this runs in the background anyway
+            if r.status_code in (429, 500, 502, 503, 504) and i < attempts - 1:
+                time.sleep(4 * (i + 1))
+                continue
+            r.raise_for_status()
+            return r.json()
+        except (httpx.TimeoutException, httpx.TransportError):
+            if i == attempts - 1:
+                raise
+            time.sleep(4 * (i + 1))
+    raise RuntimeError("unreachable")
 
 
 # ---------- fetchers (return raw-ish, cacheable JSON) ----------
@@ -207,7 +223,7 @@ def gauge_status(gid: str, series: Optional[dict], today: str) -> dict:
 def overview() -> dict:
     weather, w_status, w_at = _cached("weather", settings.live_weather_ttl_s, fetch_weather)
     floods, f_status, f_at = _cached("floods", settings.live_flood_ttl_s, fetch_floods)
-    outer, o_status, _ = _cached("weather_outer", OUTER_TTL_S, lambda: fetch_weather(hydro.OUTER_GRID))
+    outer, o_status, o_at = _cached("weather_outer", OUTER_TTL_S, lambda: fetch_weather(hydro.OUTER_GRID))
     today = _now().strftime("%Y-%m-%d")
     if f_status == "snapshot" or (f_at and datetime.fromtimestamp(f_at, timezone.utc).strftime("%Y-%m-%d") != today):
         # Old data: show it as of the day it was fetched, so "current" is still the first day of that forecast.
@@ -220,19 +236,23 @@ def overview() -> dict:
         google = google or []
 
     iso = lambda t: datetime.fromtimestamp(t, timezone.utc).isoformat() if t else None  # noqa: E731
+    for p in weather or []:
+        p["india"] = hydro.in_india_watch(p["lat"], p["lon"])
+    ours = [p for p in weather or [] if p["india"]]
     counts = {s: sum(1 for g in gauges if g["severity"] == s) for s in hydro.SEVERITIES}
     return {
         "generated_at": _now().isoformat(),
         "status": {"weather": w_status, "floods": f_status, "google_flood_api": google_status},
-        "fetched_at": {"weather": iso(w_at), "floods": iso(f_at)},
+        "fetched_at": {"weather": iso(w_at), "floods": iso(f_at), "weather_outer": iso(o_at)},
         "sources": {"weather": "Open-Meteo forecast API (live)", "floods": GLOFAS_SOURCE,
                     "google": "Google Flood Forecasting API" if settings.google_flood_api_key else None},
         "grid": {**hydro.INDIA_GRID, "points": weather or []},
         "grid_outer": {**hydro.OUTER_GRID, "points": outer or [], "status": o_status},
         "gauges": gauges,
         "google_gauges": google,
-        "summary": {"gauges": counts, "max_wind_kt": max((p["wind_kt"] or 0 for p in weather or []), default=None),
-                    "max_rain_24h_mm": max((p["rain_24h_mm"] or 0 for p in weather or []), default=None)},
+        # Extremes over India and its seas only (hydro.INDIA_WATCH), from the forecast model, not stations.
+        "summary": {"gauges": counts, "max_wind_kt": max((p["wind_kt"] or 0 for p in ours), default=None),
+                    "max_rain_24h_mm": max((p["rain_24h_mm"] or 0 for p in ours), default=None)},
     }
 
 
