@@ -41,68 +41,64 @@ const ringCentre = (ring) => {
   return [ring.slice(0, n).reduce((a, p) => a + p[0], 0) / n, ring.slice(0, n).reduce((a, p) => a + p[1], 0) / n]
 }
 
-function toGeoJSON(data) {
-  const CELL_HALF = (data.severity?.cell_deg || 0.1) / 2 // weather grid spacing differs per scenario
-  const cells = (data.severity?.cells || []).map((c) => ({
-    type: 'Feature',
-    geometry: {
-      type: 'Polygon',
-      coordinates: [[
-        [c.lon - CELL_HALF, c.lat - CELL_HALF], [c.lon + CELL_HALF, c.lat - CELL_HALF],
-        [c.lon + CELL_HALF, c.lat + CELL_HALF], [c.lon - CELL_HALF, c.lat + CELL_HALF],
-        [c.lon - CELL_HALF, c.lat - CELL_HALF],
-      ]],
-    },
-    properties: { name: c.name, level: c.level, score: c.score, reasons: c.reasons.map(esc).join('<br>') },
-  }))
-  const hazards = (data.hazards || []).map((h) => ({
+// Each map source: which data it is built from, and how. A source is rebuilt and re-uploaded to
+// MapLibre only when one of its inputs changed (the poller keeps unchanged responses as the same
+// object), so a quiet 5 s poll costs nothing on the map.
+const SOURCES = {
+  cells: [(d) => [d.severity], (d) => {
+    const half = (d.severity?.cell_deg || 0.1) / 2 // weather grid spacing differs per scenario
+    return fc((d.severity?.cells || []).map((c) => ({
+      type: 'Feature',
+      geometry: {
+        type: 'Polygon',
+        coordinates: [[
+          [c.lon - half, c.lat - half], [c.lon + half, c.lat - half],
+          [c.lon + half, c.lat + half], [c.lon - half, c.lat + half],
+          [c.lon - half, c.lat - half],
+        ]],
+      },
+      properties: { name: c.name, level: c.level, score: c.score, reasons: c.reasons.map(esc).join('<br>') },
+    })))
+  }],
+  zone: [(d) => [d.emergency?.zone], (d) => fc(d.emergency?.zone ? [{ type: 'Feature', geometry: d.emergency.zone, properties: {} }] : [])],
+  hazards: [(d) => [d.hazards], (d) => fc((d.hazards || []).map((h) => ({
     type: 'Feature', geometry: h.area, properties: { id: h.id, name: h.name || `Hazard ${h.id}`, severity: h.severity },
-  }))
-  const roads = (data.roads || []).map((r) => ({
+  })))],
+  roads: [(d) => [d.roads], (d) => fc((d.roads || []).map((r) => ({
     type: 'Feature', geometry: r.area, properties: { id: r.id, status: r.status, source: r.source },
-  }))
-  const roadDots = (data.roads || []).map((r) => pt(...ringCentre(r.area.coordinates[0]), { id: r.id, status: r.status }))
-  const blockLines = (data.roads || []).filter((r) => r.line).map((r) => ({
+  })))],
+  roadDots: [(d) => [d.roads], (d) => fc((d.roads || []).map((r) => pt(...ringCentre(r.area.coordinates[0]), { id: r.id, status: r.status })))],
+  blockLines: [(d) => [d.roads], (d) => fc((d.roads || []).filter((r) => r.line).map((r) => ({
     type: 'Feature', geometry: r.line, properties: { id: r.id, status: r.status, name: r.road_name || '' },
-  }))
-  const track = data.storm?.points || []
-  const shelters = (data.shelters || []).map((s) => pt(s.lon, s.lat, {
+  })))],
+  routenet: [(d) => [d.routenet], (d) => (d.routenet?.features ? d.routenet : fc([]))],
+  highlight: [(d) => [d.highlight], (d) => fc(d.highlight ? [{ type: 'Feature', geometry: d.highlight, properties: {} }] : [])],
+  facilities: [(d) => [d.facilities], (d) => fc((d.facilities || []).filter((f) => !f.shelter_id).map((f) => pt(f.lon, f.lat, {
+    id: f.id, kind: f.kind, designated: Boolean(f.designated),
+    group: f.kind === 'hospital' || f.kind === 'clinic' ? 'health' : f.designated ? 'official' : f.kind === 'cyclone_shelter' ? 'shelter' : 'candidate',
+  })))],
+  risk: [(d) => [d.risk], (d) => fc((d.risk?.corridors || []).map((c) => ({
+    type: 'Feature', geometry: c.line, properties: { id: c.id, level: c.level, blocked: Boolean(c.block_id) },
+  })))],
+  track: [(d) => [d.storm], (d) => {
+    const track = d.storm?.points || []
+    return fc(track.length > 1 ? [{ type: 'Feature', geometry: { type: 'LineString', coordinates: track.map((p) => [p.lon, p.lat]) }, properties: {} }] : [])
+  }],
+  trackPoints: [(d) => [d.storm], (d) => fc((d.storm?.points || []).map((p) => pt(p.lon, p.lat, { grade: p.grade, wind_kmh: p.wind_kmh ?? '', at: p.at })))],
+  shelters: [(d) => [d.shelters], (d) => fc((d.shelters || []).map((s) => pt(s.lon, s.lat, {
     id: s.id, capacity: s.capacity,
     tone: s.status === 'closed' || shelterFill(s) >= 1 ? 'red' : shelterFill(s) > 0.8 ? 'amber' : 'blue',
-  }))
-  const sensors = (data.sensors || []).map((n) => pt(n.lon, n.lat, {
+  })))],
+  sensors: [(d) => [d.sensors], (d) => fc((d.sensors || []).map((n) => pt(n.lon, n.lat, {
     id: n.id, name: n.name, water_cm: n.water_cm ?? '', threshold_cm: n.threshold_cm, road_status: n.road_status,
-  }))
-  const tasks = (data.tasks || []).map((t) => pt(t.lon, t.lat, { id: t.id, people: t.people.length, status: t.status }))
-  const people = (data.people || []).map((p) => pt(p.lon, p.lat, {
+  })))],
+  people: [(d) => [d.people], (d) => fc((d.people || []).map((p) => pt(p.lon, p.lat, {
     id: p.id, status: p.status, score: p.score, battery: p.battery ?? '', last: p.last_ping_at || '',
     reasons: p.reasons.map(esc).join('<br>'),
-  }))
-  const risk = (data.risk?.corridors || []).map((c) => ({
-    type: 'Feature', geometry: c.line, properties: { id: c.id, level: c.level, blocked: Boolean(c.block_id) },
-  }))
-  return {
-    cells: fc(cells),
-    zone: fc(data.emergency?.zone ? [{ type: 'Feature', geometry: data.emergency.zone, properties: {} }] : []),
-    hazards: fc(hazards),
-    roads: fc(roads),
-    roadDots: fc(roadDots),
-    blockLines: fc(blockLines),
-    routenet: data.routenet?.features ? data.routenet : fc([]),
-    highlight: fc(data.highlight ? [{ type: 'Feature', geometry: data.highlight, properties: {} }] : []),
-    facilities: fc((data.facilities || []).filter((f) => !f.shelter_id).map((f) => pt(f.lon, f.lat, {
-      id: f.id, kind: f.kind, designated: f.designated,
-      group: f.kind === 'hospital' || f.kind === 'clinic' ? 'health' : f.designated ? 'official' : f.kind === 'cyclone_shelter' ? 'shelter' : 'candidate',
-    }))),
-    risk: fc(risk),
-    track: fc(track.length > 1 ? [{ type: 'Feature', geometry: { type: 'LineString', coordinates: track.map((p) => [p.lon, p.lat]) }, properties: {} }] : []),
-    trackPoints: fc(track.map((p) => pt(p.lon, p.lat, { grade: p.grade, wind_kmh: p.wind_kmh ?? '', at: p.at }))),
-    shelters: fc(shelters),
-    sensors: fc(sensors),
-    people: fc(people),
-    tasks: fc(tasks),
-  }
+  })))],
+  tasks: [(d) => [d.tasks], (d) => fc((d.tasks || []).map((t) => pt(t.lon, t.lat, { id: t.id, people: t.people.length, status: t.status })))],
 }
+const sameInputs = (a, b) => a && b && a.length === b.length && a.every((x, i) => x === b[i])
 
 /** Where a selected item sits, for the highlight ring. */
 function selectedPoint(sel, data) {
@@ -305,8 +301,9 @@ const POPUPS = {
 }
 const SELECTABLE = { facilities: 'facilities', tasks: 'tasks', sensors: 'sensors', shelters: 'shelters', 'road-dots': 'roads', roads: 'roads', 'block-lines': 'roads', risk: 'risk', 'risk-blocked': 'risk', hazards: 'hazards' }
 // What a hover card is shown for (most specific first). In "Add shelter" mode only buildings.
+// Hazard zones answer on their border only: their fill covers whole districts and would never go quiet.
 const HOVER_ORDER = ['tasks', 'sensors', 'shelters', 'facilities', 'road-dots', 'block-lines', 'people', 'track-points', 'roads',
-  'risk', 'risk-blocked', 'routenet', 'hazards']
+  'risk', 'risk-blocked', 'routenet', 'hazards-line']
 const HOVER_IN_SHELTER_TOOL = ['shelters', 'facilities']
 const CLICK_ORDER = ['tasks', 'sensors', 'shelters', 'road-dots', 'block-lines', 'people', 'track-points', 'roads', 'risk', 'risk-blocked', 'facilities', 'hazards', 'cells']
 
@@ -386,6 +383,7 @@ export default function MapView({ data, focus, tool, onMapClick, onSelect, selec
   const map = useRef(null)
   const ready = useRef(false)
   const markers = useRef([])
+  const built = useRef({})          // source id -> the inputs it was last built from
   // The click handler is bound once; these refs always hold the latest props.
   const latest = useRef({})
   const [hover, setHover] = useState(null)
@@ -494,8 +492,25 @@ export default function MapView({ data, focus, tool, onMapClick, onSelect, selec
     const m = map.current
     const apply = () => {
       if (!ready.current) return
-      Object.entries(toGeoJSON(data)).forEach(([id, d]) => m.getSource(id)?.setData(d))
+      for (const [id, [inputs, build]] of Object.entries(SOURCES)) {
+        const now = inputs(data)
+        if (sameInputs(now, built.current[id])) continue
+        built.current[id] = now
+        m.getSource(id)?.setData(build(data))
+      }
       m.getSource('selected')?.setData(fc(selectedPoint(selected, data)))
+    }
+    apply()
+    m.on('suraksha:data', apply)
+    return () => m.off('suraksha:data', apply)
+  }, [data, selected])
+
+  // HTML markers (storm eye, river gauges, river tags): rebuilt only when what they show changes,
+  // so a gauge being hovered is not torn down by the next poll.
+  useEffect(() => {
+    const m = map.current
+    const apply = () => {
+      if (!ready.current) return
       markers.current.forEach((mk) => mk.remove())
       markers.current = []
       const s = data.storm?.latest
@@ -536,7 +551,7 @@ export default function MapView({ data, focus, tool, onMapClick, onSelect, selec
     apply()
     m.on('suraksha:data', apply)
     return () => m.off('suraksha:data', apply)
-  }, [data, selected, hidden.rivers, hidden.storm, hidden.gauges])
+  }, [data.storm?.latest, data.live?.gauges, data.rivers, hidden.rivers, hidden.storm, hidden.gauges]) // eslint-disable-line react-hooks/exhaustive-deps
 
   // Layer switches from the legend.
   useEffect(() => {

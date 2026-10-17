@@ -68,7 +68,7 @@ export function hoverInfo(layer, props, data, mode) {
       kind: 'CITIZEN', title: `Citizen #${p.id}`, tone: { RESCUE: 'red', WATCH: 'amber', SAFE: 'green' }[p.status] || 'blue',
       badges: [[p.status, { RESCUE: 'red', WATCH: 'amber', SAFE: 'green' }[p.status] || 'blue']],
       dot: PERSON_COLORS[p.status],
-      rows: [['Risk score', p.score], ['Last ping', fmtIST(p.last_ping_at)], ['Battery', p.battery !== null ? `${p.battery}%` : '—'],
+      rows: [['Risk score', p.score], ['Last ping', fmtIST(p.last_ping_at)], ['Battery', p.battery != null ? `${p.battery}%` : '—'],
         ...p.reasons.slice(0, 2).map((r) => ['Why', r])],
     }
   }
@@ -95,7 +95,7 @@ export function hoverInfo(layer, props, data, mode) {
       hint: 'Click to block this road',
     }
   }
-  if (layer === 'hazards') {
+  if (layer === 'hazards' || layer === 'hazards-line') {
     const h = find(data.hazards)
     if (!h) return null
     const z = (data.severity?.zones || []).find((x) => x.hazard_zone_id === h.id)

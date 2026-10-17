@@ -54,6 +54,29 @@ export async function checkKey(key) {
 
 export const get = (path) => api('GET', path)
 
+// Conditional polling: the API tags every JSON answer with an ETag; asking again with it costs a
+// 304 and no body. An unchanged answer is returned as the SAME object, so React and the map can
+// skip everything that did not change (see MapView SOURCES).
+const tagged = new Map() // path -> { etag, key, data }
+export async function getFresh(path, key = officialKey) {
+  const prev = tagged.get(path)
+  const headers = {}
+  if (key) headers['X-Official-Key'] = key
+  if (prev?.etag && prev.key === key) headers['If-None-Match'] = prev.etag
+  const res = await fetch(path, { headers, cache: 'no-store' })
+  if (res.status === 304 && prev) return prev.data
+  const data = await res.json().catch(() => null)
+  if (!res.ok) {
+    tagged.delete(path)
+    const err = new Error(`GET ${path} failed (${res.status})`)
+    err.status = res.status
+    throw err
+  }
+  const etag = res.headers.get('ETag')
+  if (etag) tagged.set(path, { etag, key, data })
+  return data
+}
+
 // Everything the map and side panels show, fetched together.
 const SOURCES = {
   clock: '/api/ops/clock',
@@ -97,9 +120,10 @@ export function useLiveData(everyMs = 5000, key = '') {
     busy.current = true
     try {
       const entries = await Promise.all(
-        Object.entries(SOURCES).map(async ([k, p]) => [k, key || !PRIVATE.has(k) ? await get(p).catch(() => null) : null]),
+        Object.entries(SOURCES).map(async ([k, p]) => [k, key || !PRIVATE.has(k) ? await getFresh(p, key).catch(() => null) : null]),
       )
-      setData(Object.fromEntries(entries))
+      // Keep the previous object when nothing at all changed: no re-render on a quiet poll.
+      setData((old) => (entries.every(([k, v]) => old[k] === v) ? old : Object.fromEntries(entries)))
       setError(entries.every(([, v]) => v === null) ? 'API not reachable' : null)
     } finally {
       busy.current = false
@@ -143,7 +167,7 @@ export function useLiveOverview(enabled, everyMs = 60000) {
   useEffect(() => {
     if (!enabled) return undefined
     let stop = false
-    const load = () => get('/api/live/overview').then((d) => !stop && setLive(d)).catch(() => {})
+    const load = () => getFresh('/api/live/overview').then((d) => !stop && setLive(d)).catch(() => {})
     load()
     const t = setInterval(load, everyMs)
     return () => {

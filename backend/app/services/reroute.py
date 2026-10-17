@@ -21,6 +21,7 @@ from sqlalchemy.orm import Session
 
 from .. import models as m
 from ..core import roadblock as rb
+from ..core import wire
 from ..core.geo import LatLon
 from . import live, routing
 from .geom import to_latlon, to_ring
@@ -123,9 +124,20 @@ def refresh(db: Session, em: m.Emergency, rows: dict[str, m.Assignment], prev_sh
             c = citizens.get(cid)
             if c is not None and (not c.smartphone or _last_source(db, em, cid) == "sms"):
                 db.add(m.SmsOutbox(at=now, phone=c.phone, body=msg[:320], citizen_id=cid))
+                if c.smartphone and row.route is not None and row.shelter_id:
+                    # Same news in Wire v1 for the app: shelter, distance and the new line in one SMS.
+                    db.add(m.SmsOutbox(at=now, phone=c.phone, citizen_id=cid, body=wire.route_sms(
+                        row.shelter_id, row.route_m or 0, wire_reason(kind, block),
+                        [[x, y] for x, y in to_shape(row.route).coords])))
     if changes:
         live.publish("route_change", {"changes": changes})
     return {"routes": len(todo), "changes": changes}
+
+
+def wire_reason(kind: str, block) -> str:
+    if block is not None:
+        return "road flooded" if block.status == "flooded" else "road blocked"
+    return "new shelter" if kind == "reassigned" else "update"
 
 
 def _last_source(db: Session, em: m.Emergency, cid: int) -> Optional[str]:

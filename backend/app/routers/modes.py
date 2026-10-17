@@ -10,7 +10,7 @@ from .. import models as m
 from ..config import settings
 from ..core import scenarios as sc
 from ..db import get_db
-from ..services import clock, live, live_feeds, scenario
+from ..services import clock, live, live_feeds, memo, scenario
 from ..services.geom import point_wkt
 from .common import OFFICIAL, detect_in_background, rebalance_in_background
 
@@ -82,13 +82,15 @@ def _scenario_dict(db: Session, s: sc.Scenario) -> dict:
             "default_at": s.default_at or None, "chapters": [list(c) for c in s.chapters],
             "deployable": bool(s.shelters), "emergency_id": em.id if em else None,
             "ready": s.id == "live" or em is not None or bool(s.hazards),
-            "gauges": list(s.gauges), "metrics": _metrics(db, s) if s.id != "live" else {}}
+            "gauges": list(s.gauges),
+            # ~70 ms of aggregate SQL per scenario: rebuilt only after a change or every 2 minutes.
+            "metrics": memo.cached(f"metrics:{s.id}", 120, lambda: _metrics(db, s)) if s.id != "live" else {}}
 
 
 @router.get("/scenarios")
 def list_scenarios(db: Session = Depends(get_db)):
-    return {"current": scenario.current(), "clock": clock.status(),
-            "scenarios": [_scenario_dict(db, s) for s in sc.SCENARIOS]}
+    # No live clock here (GET /api/ops/clock has it): the answer stays identical between polls (304).
+    return {"current": scenario.current(), "scenarios": [_scenario_dict(db, s) for s in sc.SCENARIOS]}
 
 
 class SelectIn(BaseModel):

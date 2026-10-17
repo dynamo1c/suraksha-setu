@@ -43,8 +43,8 @@ An integrated disaster management system for **cyclones and floods** that works 
 ## Current state of the code (17 Oct: Sprint 1.8 done — live All-India monitor + past-disaster archive)
 Sprint 1.9 (17 Oct, the user's workflow: boundary → shelters → allocation → route network → click a road → phones reroute):
 ```
-Road map     GraphHopper now on data/osm/india-ops.osm.pbf = Geofabrik southern-zone (6 Oct) + openstreetmap.fr odisha (+ assam when
-             downloaded: it was crawling at ~10 KB/s) merged with `osmium merge ... -o x.osh.pbf && osmium time-filter` (plain merge →
+Road map     GraphHopper now on data/osm/india-ops.osm.pbf = Geofabrik southern-zone (6 Oct) + openstreetmap.fr odisha + assam (17 Oct;
+             Guwahati→Jorhat car 291 km / 4.3 h verified; Assam facilities 2,218) merged with `osmium merge ... -o x.osh.pbf && osmium time-filter` (plain merge →
              "Possibly duplicate OSM node ID"). Graph in volume suraksha-setu_ghcache_ops (old Chennai-only volume `ghcache` can be deleted),
              import 18 min, peak 7.7 GB; compose passes JAVA_OPTS -Xmx10g via `command:` and mounts config.yml (no image rebuild:
              the Dockerfile's ADD re-downloads the 45 MB jar). Verified car routes Kalpetta→Nilambur 76 km, Cuttack→Bhadrak 104 km.
@@ -88,6 +88,37 @@ Wind field   hydro.OUTER_GRID: 6° ring −30..60 N, 20..146 E (352 pts, Open-Me
              Live extremes (top-bar MAX WIND / RAIN, Live India tele-card) only over hydro.INDIA_WATCH (coarse India + seas polygon: drops
              Tibet/Nepal/Pakistan, keeps Bay of Bengal / Arabian Sea; cannot cut out Bangladesh/Sri Lanka), labelled "(model)".
 Locked UI    Without the passcode the dashboard no longer polls the 5 PII endpoints (401 every 5 s) or opens the WebSocket.
+```
+Sprint 2.0 (17 Oct evening): performance pass + Wire v1 low-data protocol + wind rendering:
+```
+HTTP         app/http_cache.py ETagMiddleware (pure ASGI): every 200 JSON GET under /api/ gets a weak ETag (BLAKE2b of the body) +
+             Cache-Control no-cache; matching If-None-Match → bodiless 304. GZipMiddleware (≥1 KB) outside it. CORS exposes ETag.
+             Endpoints must be byte-stable between polls for this to work: /api/scenarios no longer carries the clock;
+             live overview generated_at = newest feed time (LiveBar ticks its own clock).
+Caches       services/memo.cached(key, ttl, build): reused while younger than ttl AND live.version() unchanged (live.publish bumps it
+             on every write). Used for scenario metrics (120 s; /api/scenarios 416 → 10 ms), route network (30 s; coords rounded
+             to 1e-5 → 343 KB → 31 KB gzipped, then 304), engine.assessments_now (3 s, keyed by clock minute: people map + KPIs share it).
+             Facilities list drops empty fields.
+Dashboard    api.getFresh: per-path ETag, cache 'no-store', a 304 returns the SAME object; useLiveData keeps the old data object if
+             nothing changed. MapView SOURCES {id: [inputs(d), build(d)]}: a source is rebuilt + setData only when its inputs changed;
+             HTML markers (storm eye, gauges, river tags) have their own effect (a hovered gauge is no longer torn down every 5 s).
+             Measured: Michaung poll ~450 KB → mostly 304s; live page 58 API calls / 12 s = 43 KB incl. first load.
+Wind         WeatherOverlay: typed-array sampler (no string keys; 43k-sample heat field 6.5 ms, 3,000 particles 1.1 ms/frame), 512-step
+             colour LUT, HiDPI canvases (dpr ≤ 2), up to 3,000 particles with staggered lifetimes, trails binned by speed (faster =
+             brighter/thicker) with a soft dark edge so they read on the light basemap, FADE .94, HEAT_ALPHA 120 (coastlines show),
+             trails pause while the map moves and respawn on moveend; spot readout adds km/h. The Claude pane runs at ~1.5 fps in the
+             background, so judge the animation on a real browser window.
+Wire v1      core/wire.py (pure codec, docs/WIRE_PROTOCOL.md): uplink = version, flags (SOS/SAFE/AT_SHELTER/NOTE), seq, state_v,
+             battery, n fixes as varint/zigzag deltas at 1e-5° from epoch 2020-01-01 (20 fixes = 132 B vs ~2.2 KB JSON). Transports:
+             POST /api/citizens/up (raw bytes or base64url) and SMS "S2 <base64url>" (gateway routes it before sms.parse; split by
+             uplink_sms so each text ≤160 chars stands alone). services/uplink.handle: seq de-dup (citizens.uplink_seq), privacy (fixes
+             outside the emergency zone dropped, none stored without an emergency), SOS/SAFE/arrived flags, reply {a ack, n next fix s
+             (wire.next_ping_s: RESCUE 120 / hazard or WATCH 300 / 900 / sheltered 1800, ×2 <30 % battery, ×3 <15 %), v, s state only
+             if the phone's state_v is stale}. GET /api/citizens/sync = compact state (shelter, route as encoded polyline, notice, v =
+             CRC32) — 596 B vs 2,413 B /me, then 304. Route changes for phones last heard by SMS also queue an "S2R" one-SMS update
+             (shelter, distance, reason code, polyline simplified until it fits). test_wire.py (fixed vectors incl. Google's polyline
+             example) → 75 unit tests. Verified end to end against Michaung (test citizen deleted afterwards).
+             For the Flutter app: implement the same codec in Dart and check it against the vectors in docs/WIRE_PROTOCOL.md.
 ```
 Sprint 1.8 (17 Oct), what was added:
 ```

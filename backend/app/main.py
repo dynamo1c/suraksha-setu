@@ -11,9 +11,11 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.middleware.gzip import GZipMiddleware
 
 from .config import settings
 from .db import SessionLocal, init_db
+from .http_cache import ETagMiddleware
 from .routers import citizens, data, facilities, gateway, modes, official
 from .routers.common import official_key_ok
 from .services import clock, engine, live, live_feeds, scenario
@@ -60,7 +62,10 @@ app = FastAPI(title="Suraksha Setu API", version="0.1.0", lifespan=lifespan,
               description="Integrated cyclone & flood disaster management: shelters, safe routes, "
                           "stranded-person detection, SMS fallback and field sensors.")
 app.add_middleware(CORSMiddleware, allow_origins=settings.cors_origins.split(","),
-                   allow_methods=["*"], allow_headers=["*"])
+                   allow_methods=["*"], allow_headers=["*"], expose_headers=["ETag"])
+# Inner to outer: CORS, ETag/304 (hashes the plain JSON), GZip (compresses what is left to send).
+app.add_middleware(ETagMiddleware)
+app.add_middleware(GZipMiddleware, minimum_size=1024, compresslevel=5)
 app.include_router(citizens.router)
 app.include_router(official.router)
 app.include_router(gateway.router)

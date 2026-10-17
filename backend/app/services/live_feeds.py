@@ -241,7 +241,8 @@ def overview() -> dict:
     ours = [p for p in weather or [] if p["india"]]
     counts = {s: sum(1 for g in gauges if g["severity"] == s) for s in hydro.SEVERITIES}
     return {
-        "generated_at": _now().isoformat(),
+        # The newest feed time, not "now": the answer stays byte-identical until a feed refreshes (ETag / 304).
+        "generated_at": iso(max([t for t in (w_at, f_at, o_at) if t] or [0])) or _now().isoformat(),
         "status": {"weather": w_status, "floods": f_status, "google_flood_api": google_status},
         "fetched_at": {"weather": iso(w_at), "floods": iso(f_at), "weather_outer": iso(o_at)},
         "sources": {"weather": "Open-Meteo forecast API (live)", "floods": GLOFAS_SOURCE,

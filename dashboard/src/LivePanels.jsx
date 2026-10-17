@@ -1,6 +1,6 @@
 // Live All-India monitor and past-disaster pieces: scenario menu, region chips, live bar,
 // river-gauge list, gauge forecast chart and the archive scenario card.
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { GAUGE_COLORS, GAUGE_LABEL, GAUGE_RANK, REGIONS, TREND_ARROW, api, fmtIST } from './api'
 import { WEATHER_LAYERS } from './WeatherOverlay'
 import { Badge, Empty, ErrorLine, Icon, Section, useAction } from './ui'
@@ -87,13 +87,24 @@ export function RegionChips({ onFly, shelters }) {
 
 const STATUS_TEXT = { live: 'live', cached: 'cached (feed down)', snapshot: 'offline snapshot', unavailable: 'unavailable' }
 
+/** Wall clock that re-renders every `ms` (the live overview itself only changes when feeds refresh). */
+function useNow(ms) {
+  const [now, setNow] = useState(() => Date.now())
+  useEffect(() => {
+    const t = setInterval(() => setNow(Date.now()), ms)
+    return () => clearInterval(t)
+  }, [ms])
+  return now
+}
+
 export function LiveBar({ live, layer, onChennai, onMichaung, canSimulate }) {
   const c = live?.summary?.gauges || {}
+  const now = useNow(20000)
   return (
     <div className="float replay livebar" aria-label="Live hydromet">
       <div className="replay-top">
         <span className="badge tone-green"><span className="pulse green" />LIVE</span>
-        <span className="replay-time">{fmtIST(live?.generated_at)}</span>
+        <span className="replay-time">{fmtIST(new Date(now).toISOString())}</span>
         <span className="small muted livebar-status">weather {STATUS_TEXT[live?.status?.weather] || '…'} · rivers {STATUS_TEXT[live?.status?.floods] || '…'}
           {live?.status?.google_flood_api !== 'off' && live?.status?.google_flood_api ? ` · Google Flood Hub ${live.status.google_flood_api}` : ''}</span>
         <span className="gauge-sum num">

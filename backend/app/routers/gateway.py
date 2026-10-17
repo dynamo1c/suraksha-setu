@@ -13,11 +13,11 @@ from sqlalchemy.orm import Session
 
 from .. import models as m
 from ..config import settings
-from ..core import sms
+from ..core import sms, wire
 from ..core import stranded as st
 from ..core.allocator import UNSAFE_HAZARD
 from ..db import get_db
-from ..services import clock, engine, live
+from ..services import clock, engine, live, uplink
 from ..services.geom import circle_wkt, point_wkt, to_latlon
 from .common import OFFICIAL, rebalance_in_background
 
@@ -48,6 +48,8 @@ def sms_inbound(body: SmsIn, db: Session = Depends(get_db)):
     if not secrets.compare_digest(body.secret, settings.sms_gateway_secret):
         raise HTTPException(403)
     phone = _normalise(body.from_number)
+    if body.body.strip().startswith(wire.SMS_UP_PREFIX.strip()):
+        return _wire_sms(body, phone, db)
     cmd = sms.parse(body.body)
     em = engine.active_emergency(db)
     c = db.scalars(select(m.Citizen).where(m.Citizen.phone == phone)).first()
@@ -93,6 +95,30 @@ def sms_inbound(body: SmsIn, db: Session = Depends(get_db)):
     db.commit()
     live.publish("sms", {"kind": cmd.kind, "phone": phone})
     return {"kind": cmd.kind, "reply": reply}
+
+
+def _wire_sms(body: SmsIn, phone: str, db: Session) -> dict:
+    """A Wire v1 packet sent by the app as SMS ("S2 <base64url>") when it has no data at all.
+    The reply (sent back by the gateway phone) is a one-SMS route update, only if it changed."""
+    c = uplink.citizen_by_phone(db, phone)
+    try:
+        u = wire.decode_uplink(wire.b64d(body.body.strip()[len(wire.SMS_UP_PREFIX.strip()):]))
+    except wire.WireError as e:
+        u, kind, err = None, "BADWIRE", str(e)
+    else:
+        kind, err = "WIRE", None
+    out = uplink.handle(db, c, u, source="sms") if (u and c) else None
+    reply = None
+    if out and "s" in out and out["s"].get("sh") and out["s"].get("r"):
+        st_, r = out["s"], out["s"]["r"]
+        reply = wire.route_sms(st_["sh"]["id"], r["d"], "update", wire.decode_polyline(r["p"]))
+    db.add(m.SmsLog(at=clock.now(), phone=phone, body=body.body[:320], kind=kind, reply=reply,
+                    citizen_id=c.id if c else None))
+    db.commit()
+    live.publish("sms", {"kind": kind, "phone": phone})
+    if c is None:
+        return {"kind": kind, "reply": None, "error": "unknown phone: register in the app first"}
+    return {"kind": kind, "reply": reply, "error": err, "ack": out["a"] if out else None}
 
 
 # ---------- field sensors ----------

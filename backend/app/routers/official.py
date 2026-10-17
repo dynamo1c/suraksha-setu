@@ -17,7 +17,7 @@ from ..core import roadblock as rb
 from ..core import stranded as st
 from ..config import settings
 from ..db import get_db
-from ..services import clock, engine, live, routing, scenario
+from ..services import clock, engine, live, memo, routing, scenario
 from ..services.geom import circle_wkt, point_wkt, polygon_wkt, to_geojson_line, to_geojson_polygon, to_latlon
 from ..services.reroute import linestring_wkt
 from .common import OFFICIAL, detect_in_background, rebalance_in_background
@@ -651,10 +651,15 @@ def _unit_people(db: Session) -> dict[str, list[m.Citizen]]:
 def route_network(db: Session = Depends(get_db)):
     """Every road segment people are told to walk on, with how many people use it (map line width)."""
     em = _need_emergency(db)
+    # Polled every 5 s by every dashboard; it only changes when allocation / reroute publishes.
+    return memo.cached(f"routenet:{em.id}", 30, lambda: _route_network(db, em))
+
+
+def _route_network(db: Session, em: m.Emergency) -> dict:
     people = {k: len(v) for k, v in _unit_people(db).items()}
     edges: dict[int, dict] = {}
     for a in db.scalars(select(m.Assignment).where(m.Assignment.emergency_id == em.id, m.Assignment.route.is_not(None))).all():
-        pts = [(x, y) for x, y in to_shape(a.route).coords]
+        pts = [(round(x, 5), round(y, 5)) for x, y in to_shape(a.route).coords]   # 1 m: halves the payload
         n = people.get(a.unit_key, 1)
         for eid, i0, i1 in a.route_edges or []:
             e = edges.get(eid)

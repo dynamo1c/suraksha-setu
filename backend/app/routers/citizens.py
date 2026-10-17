@@ -6,7 +6,8 @@ import string
 from datetime import datetime
 from typing import Optional
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel, Field
 from geoalchemy2.shape import to_shape
 from sqlalchemy import select
@@ -15,7 +16,8 @@ from sqlalchemy.orm import Session
 from .. import models as m
 from ..core.geo import point_in_polygon
 from ..db import get_db
-from ..services import clock, engine, live, routing
+from ..core import wire
+from ..services import clock, engine, live, routing, uplink
 from ..services.geom import to_geojson_polygon, to_latlon, to_ring
 from ..config import settings
 from .common import EMERGENCY_CONTACTS, current_citizen
@@ -154,6 +156,34 @@ def _accept_pings(pings: list[PingIn], c: m.Citizen, db: Session, source: str):
         live.publish("checkin", {"citizen_id": c.id, "shelter_id": checkin.shelter_id})
     return {"stored": stored, "tracking": True, "checked_in": bool(checkin),
             "next_ping_s": 15 * 60}
+
+
+# ---------- Wire v1: the low-data link (core/wire.py, docs/WIRE_PROTOCOL.md) ----------
+
+@router.post("/up")
+async def wire_up(request: Request, c: m.Citizen = Depends(current_citizen), db: Session = Depends(get_db)):
+    """One Wire v1 uplink packet: queued fixes + SOS / SAFE / "I have reached" in ~10-150 bytes.
+
+    Body: the raw bytes (Content-Type application/octet-stream) or the same bytes base64url
+    (text/plain, as in an "S2 ..." SMS). Answer: {a: acked seq, n: seconds to the next fix,
+    v: state version, s: new state only if the phone's state_v is stale}.
+    """
+    raw = await request.body()
+    if len(raw) > 4096:
+        raise HTTPException(413, "packet too large")
+    try:
+        data = raw if request.headers.get("content-type", "").startswith("application/octet-stream") else wire.b64d(raw.decode("ascii"))
+        u = wire.decode_uplink(data)
+    except (wire.WireError, UnicodeDecodeError) as e:
+        raise HTTPException(400, f"bad Wire v1 packet: {e}") from None
+    return await run_in_threadpool(uplink.handle, db, c, u, "app")     # DB work off the event loop
+
+
+@router.get("/sync")
+def wire_sync(c: m.Citizen = Depends(current_citizen), db: Session = Depends(get_db)):
+    """Compact state (shelter, route as an encoded polyline, notice). Send If-None-Match with the
+    last ETag: an unchanged state costs a bodiless 304."""
+    return uplink.sync_state(db, c, engine.active_emergency(db))
 
 
 @router.post("/sos")

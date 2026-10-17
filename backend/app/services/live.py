@@ -37,8 +37,17 @@ async def _send_all(message: str) -> None:
         _clients.discard(ws)
 
 
+_version = 0      # bumped on every published change: server-side caches key on it (services/memo.py)
+
+
+def version() -> int:
+    return _version
+
+
 def publish(event: str, data: dict | None = None) -> None:
     """Safe to call from sync route handlers (they run in a worker thread)."""
+    global _version
+    _version += 1
     if _loop is None or not _clients:
         return
     msg = json.dumps({"event": event, "data": data or {}}, default=str)

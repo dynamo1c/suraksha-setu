@@ -80,6 +80,7 @@ It should end with `N/N checks passed`. If anything fails, send the output back.
 | Shelters overflow; families separated | Groups are never split; capacity is never exceeded; people in the worst zones are placed first; when a shelter closes only its people are moved |
 | Roads flood or slide during evacuation | Officials, field sensors (LoRa, no cell network) and survivor reports mark roads; routes avoid them instantly |
 | No data / feature phones | App falls back to SMS pings; anyone can text HELP, SAFE, SHELTER <pincode>, STATUS |
+| 2G, congested or no network | **Suraksha Wire v1** ([docs/WIRE_PROTOCOL.md](docs/WIRE_PROTOCOL.md)): 20 queued location fixes in 132 bytes (vs ~2.2 KB JSON), the same packet over HTTP or one SMS, retries de-duplicated, state downloaded only when it changed (304), route changes delivered as one SMS, and the server tells each phone how often to report (2 min at risk, 30 min once sheltered, slower on low battery) |
 | Privacy | Location is accepted **only** during a declared emergency and only inside its zone |
 | "Did everyone make it?" | Live reconciliation: in shelter / safe elsewhere / needs rescue / unaccounted, by area |
 
@@ -89,4 +90,4 @@ The replay clock (`POST /api/ops/clock`) makes the whole system run on Cyclone M
 
 ## Next
 
-Day 2: GraphHopper routing on the Chennai map, Michaung data loader. Then the dashboard, the citizen app, SMS gateway, sensor node, simulator.
+Citizen app (Flutter: normal + emergency mode, offline pack, Wire v1 codec in Dart), SMS gateway phone, ESP32 + LoRa sensor node, 2,000-citizen simulator.

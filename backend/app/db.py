@@ -27,6 +27,7 @@ UPGRADES = [
     "ALTER TABLE road_blocks ADD COLUMN IF NOT EXISTS ref varchar(40)",
     "CREATE INDEX IF NOT EXISTS ix_road_blocks_ref ON road_blocks (ref)",
     "ALTER TABLE citizens ADD COLUMN IF NOT EXISTS sos_handled_at timestamptz",
+    "ALTER TABLE citizens ADD COLUMN IF NOT EXISTS uplink_seq integer NOT NULL DEFAULT 0",
     "ALTER TABLE emergencies ADD COLUMN IF NOT EXISTS scenario varchar(20)",
     "UPDATE emergencies SET scenario = 'michaung_2023' WHERE scenario IS NULL AND name LIKE 'Cyclone Michaung - Chennai%'",
     "ALTER TABLE weather_points ADD COLUMN IF NOT EXISTS region varchar(20) NOT NULL DEFAULT 'michaung_2023'",

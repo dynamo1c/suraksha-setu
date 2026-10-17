@@ -29,9 +29,12 @@ export const WEATHER_LAYERS = {
       [1013, [240, 230, 140]], [1018, [240, 160, 80]], [1025, [200, 80, 60]]],
   },
 }
-const HEAT_ALPHA = 125 // of 255
-const PARTICLE_SPEED = 0.07 // px per frame per knot
-const MAX_AGE = 90 // frames
+const HEAT_ALPHA = 120 // of 255: coastlines and labels must still read through it
+const PARTICLE_SPEED = 0.085 // px per frame per knot
+const FADE = 0.94 // share of the previous frame kept: longer = longer trails
+// Trails by wind speed (kt): faster wind = brighter, thicker streak. Each is drawn over a soft dark
+// edge so it reads on the light basemap as well as on the colour field.
+const BINS = [[6, 0.45, 0.9], [14, 0.7, 1.2], [26, 0.9, 1.6], [Infinity, 1, 2.1]] // [upto kt, alpha, width]
 
 function colorAt(stops, v) {
   if (v === null || Number.isNaN(v)) return null
@@ -47,37 +50,52 @@ function colorAt(stops, v) {
   return stops[stops.length - 1][1]
 }
 
-/** Regular-grid sampler: values[row][col], rows south->north, cols west->east. */
+// 512-step colour lookup per layer: the heat field asks for ~40k colours per redraw.
+const LUTS = {}
+function lutFor(name) {
+  if (LUTS[name]) return LUTS[name]
+  const { stops } = WEATHER_LAYERS[name]
+  const lo = stops[0][0], hi = stops[stops.length - 1][0], N = 512
+  const rgba = new Uint8ClampedArray(N * 4)
+  for (let i = 0; i < N; i++) {
+    const c = colorAt(stops, lo + ((hi - lo) * i) / (N - 1))
+    rgba.set([c[0], c[1], c[2], c[3] ?? 255], i * 4)
+  }
+  LUTS[name] = { lo, scale: (N - 1) / (hi - lo), N, rgba }
+  return LUTS[name]
+}
+
+const FIELDS = ['wind_kt', 'gust_kt', 'rain_24h_mm', 'pressure_hpa', 'temp_c']
+
+/** Regular-grid sampler over typed arrays (row-major, rows south->north, cols west->east). */
 export function makeSampler(grid) {
   if (!grid?.points?.length) return null
   const { lat0, lon0, step } = grid
   const rows = Math.round((grid.lat1 - lat0) / step) + 1
   const cols = Math.round((grid.lon1 - lon0) / step) + 1
-  const at = {}
-  for (const p of grid.points) at[`${Math.round((p.lat - lat0) / step)},${Math.round((p.lon - lon0) / step)}`] = p
-  const U = [], V = []
-  const cell = (r, c) => at[`${r},${c}`]
-  for (let r = 0; r < rows; r++) {
-    U.push([]); V.push([])
-    for (let c = 0; c < cols; c++) {
-      const p = cell(r, c)
-      // Meteorological direction = where the wind comes FROM; the vector points the other way.
-      const rad = ((p?.wind_dir_deg ?? 0) * Math.PI) / 180
-      const s = p?.wind_kt ?? 0
-      U[r].push(-s * Math.sin(rad))
-      V[r].push(-s * Math.cos(rad))
-    }
+  const n = rows * cols
+  const F = Object.fromEntries(FIELDS.map((f) => [f, new Float32Array(n).fill(NaN)]))
+  const U = new Float32Array(n).fill(NaN), V = new Float32Array(n).fill(NaN)
+  for (const p of grid.points) {
+    const r = Math.round((p.lat - lat0) / step), c = Math.round((p.lon - lon0) / step)
+    if (r < 0 || c < 0 || r >= rows || c >= cols) continue
+    const k = r * cols + c
+    for (const f of FIELDS) if (p[f] !== null && p[f] !== undefined) F[f][k] = p[f]
+    // Meteorological direction = where the wind comes FROM; the vector points the other way.
+    const rad = ((p.wind_dir_deg ?? 0) * Math.PI) / 180
+    const s = p.wind_kt ?? 0
+    U[k] = -s * Math.sin(rad)
+    V[k] = -s * Math.cos(rad)
   }
-  const bilinear = (lat, lon, get) => {
-    const fr = (lat - lat0) / step
-    const fc = (lon - lon0) / step
+  const bilinear = (A, lat, lon) => {
+    const fr = (lat - lat0) / step, fc = (lon - lon0) / step
     if (fr < 0 || fc < 0 || fr > rows - 1 || fc > cols - 1) return null
     const r0 = Math.floor(fr), c0 = Math.floor(fc)
-    const r1 = Math.min(r0 + 1, rows - 1), c1 = Math.min(c0 + 1, cols - 1)
+    const r1 = r0 + 1 < rows ? r0 + 1 : r0, c1 = c0 + 1 < cols ? c0 + 1 : c0
     const tr = fr - r0, tc = fc - c0
-    const a = get(r0, c0), b = get(r0, c1), c = get(r1, c0), d = get(r1, c1)
-    if ([a, b, c, d].some((x) => x === null || x === undefined)) return null
-    return (a * (1 - tc) + b * tc) * (1 - tr) + (c * (1 - tc) + d * tc) * tr
+    const a = A[r0 * cols + c0], b = A[r0 * cols + c1], c = A[r1 * cols + c0], d = A[r1 * cols + c1]
+    const v = (a * (1 - tc) + b * tc) * (1 - tr) + (c * (1 - tc) + d * tc) * tr
+    return Number.isNaN(v) ? null : v
   }
   return {
     /** 0 at the grid border, 1 one cell inside it: lets the colour field fade out instead of ending in a hard box. */
@@ -85,11 +103,12 @@ export function makeSampler(grid) {
       const fr = (lat - lat0) / step, fc = (lon - lon0) / step
       return Math.max(0, Math.min(1, fr, fc, rows - 1 - fr, cols - 1 - fc))
     },
-    value: (lat, lon, field) => bilinear(lat, lon, (r, c) => cell(r, c)?.[field] ?? null),
+    value: (lat, lon, field) => (F[field] ? bilinear(F[field], lat, lon) : null),
     wind: (lat, lon) => {
-      const u = bilinear(lat, lon, (r, c) => U[r][c])
-      const v = bilinear(lat, lon, (r, c) => V[r][c])
-      return u === null || v === null ? null : [u, v]
+      const u = bilinear(U, lat, lon)
+      if (u === null) return null
+      const v = bilinear(V, lat, lon)
+      return v === null ? null : [u, v]
     },
   }
 }
@@ -107,7 +126,9 @@ export function makeBlend(fine, coarse) {
     edge: (lat, lon) => Math.max(f.edge(lat, lon), c.edge(lat, lon)),
     value: (lat, lon, field) => mix(f.value(lat, lon, field), c.value(lat, lon, field), f.edge(lat, lon)),
     wind: (lat, lon) => {
-      const a = f.wind(lat, lon), b = c.wind(lat, lon), w = f.edge(lat, lon)
+      const w = f.edge(lat, lon)
+      if (w >= 1) return f.wind(lat, lon)
+      const a = w > 0 ? f.wind(lat, lon) : null, b = c.wind(lat, lon)
       if (!a) return b
       if (!b) return a
       return [a[0] * w + b[0] * (1 - w), a[1] * w + b[1] * (1 - w)]
@@ -122,8 +143,8 @@ function projector(map, w, h) {
   const yN = merc(b.getNorth()), yS = merc(b.getSouth())
   const west = b.getWest(), east = b.getEast()
   return {
-    toLonLat: (x, y) => [west + (x / w) * (east - west), (Math.atan(Math.sinh(yN - (y / h) * (yN - yS))) * 180) / Math.PI],
-    pxPerDegLon: w / (east - west),
+    lon: (x) => west + (x / w) * (east - west),
+    lat: (y) => (Math.atan(Math.sinh(yN - (y / h) * (yN - yS))) * 180) / Math.PI,
   }
 }
 
@@ -142,48 +163,79 @@ export default function WeatherOverlay({ map, grid, outer, layer }) {
     const heat = heatRef.current, flow = flowRef.current
     const hctx = heat.getContext('2d'), fctx = flow.getContext('2d')
     const lowres = document.createElement('canvas')
+    const lctx = lowres.getContext('2d')
     let raf = 0
-    let w = 0, h = 0
+    let w = 0, h = 0, dpr = 1
+    let moving = false
 
+    const newParticle = (p = {}) => {
+      p.x = Math.random() * w; p.y = Math.random() * h
+      p.age = 0; p.life = 50 + Math.random() * 70          // staggered, so trails never respawn in step
+      return p
+    }
+    const spawn = () => {
+      const n = Math.min(Math.round((w * h) / 650), 3000)
+      state.current.particles = Array.from({ length: n }, () => {
+        const p = newParticle()
+        p.age = Math.random() * p.life
+        return p
+      })
+    }
     const resize = () => {
       const r = map.getCanvas().getBoundingClientRect()
       w = Math.round(r.width); h = Math.round(r.height)
-      for (const c of [heat, flow]) { c.width = w; c.height = h }
+      dpr = Math.min(window.devicePixelRatio || 1, 2)      // crisp trails on HiDPI, capped for speed
+      for (const c of [heat, flow]) {
+        c.width = Math.round(w * dpr); c.height = Math.round(h * dpr)
+        c.style.width = `${w}px`; c.style.height = `${h}px`
+      }
+      fctx.setTransform(dpr, 0, 0, dpr, 0, 0)
       state.current.dirty = true
-    }
-    const spawn = () => {
-      const n = Math.min(Math.round((w * h) / 900), 2200)
-      state.current.particles = Array.from({ length: n }, () => ({ x: Math.random() * w, y: Math.random() * h, age: Math.random() * MAX_AGE }))
+      spawn()
     }
     const drawHeat = () => {
       const s = state.current.sampler
-      hctx.clearRect(0, 0, w, h)
+      hctx.setTransform(1, 0, 0, 1, 0, 0)
+      hctx.clearRect(0, 0, heat.width, heat.height)
       if (!s) return
       const cfg = WEATHER_LAYERS[layer]
+      const lut = lutFor(layer)
       const P = projector(map, w, h)
-      const cw = Math.ceil(w / 6), ch = Math.ceil(h / 6)
-      lowres.width = cw; lowres.height = ch
-      const lctx = lowres.getContext('2d')
+      const STEP = 5
+      const cw = Math.ceil(w / STEP), ch = Math.ceil(h / STEP)
+      if (lowres.width !== cw || lowres.height !== ch) { lowres.width = cw; lowres.height = ch }
       const img = lctx.createImageData(cw, ch)
+      const lons = Array.from({ length: cw }, (_, i) => P.lon((i + 0.5) * STEP))
       for (let j = 0; j < ch; j++) {
+        const lat = P.lat((j + 0.5) * STEP)
         for (let i = 0; i < cw; i++) {
-          const [lon, lat] = P.toLonLat((i + 0.5) * 6, (j + 0.5) * 6)
-          const col = colorAt(cfg.stops, s.value(lat, lon, cfg.field))
+          const lon = lons[i]
           const k = (j * cw + i) * 4
-          if (!col) { img.data[k + 3] = 0; continue }
-          img.data[k] = col[0]; img.data[k + 1] = col[1]; img.data[k + 2] = col[2]
-          img.data[k + 3] = (col[3] !== undefined ? Math.min(col[3], HEAT_ALPHA) : HEAT_ALPHA) * s.edge(lat, lon)
+          const v = s.value(lat, lon, cfg.field)
+          if (v === null) continue
+          const q = Math.max(0, Math.min(lut.N - 1, Math.round((v - lut.lo) * lut.scale))) * 4
+          img.data[k] = lut.rgba[q]; img.data[k + 1] = lut.rgba[q + 1]; img.data[k + 2] = lut.rgba[q + 2]
+          img.data[k + 3] = Math.min(lut.rgba[q + 3], HEAT_ALPHA) * s.edge(lat, lon)
         }
       }
       lctx.putImageData(img, 0, 0)
       hctx.imageSmoothingEnabled = true
-      hctx.drawImage(lowres, 0, 0, w, h)
+      hctx.imageSmoothingQuality = 'high'
+      hctx.drawImage(lowres, 0, 0, heat.width, heat.height)
     }
-    const onMove = () => {
-      state.current.dirty = true
+    // While the map moves, the colour field follows every frame and the trails pause (they would
+    // smear across the pan); they restart from fresh positions once it stops.
+    const onMoveStart = () => {
+      moving = true
       fctx.clearRect(0, 0, w, h)
+    }
+    const onMove = () => { state.current.dirty = true }
+    const onMoveEnd = () => {
+      moving = false
+      state.current.dirty = true
       spawn()
     }
+    const paths = BINS.map(() => new Path2D())
     const frame = () => {
       raf = requestAnimationFrame(frame)
       const s = state.current.sampler
@@ -191,43 +243,53 @@ export default function WeatherOverlay({ map, grid, outer, layer }) {
         drawHeat()
         state.current.dirty = false
       }
-      if (!s) return
+      if (!s || moving) return
       const P = projector(map, w, h)
-      // Fade the previous frame so particles leave short trails.
+      // Fade the previous frame so particles leave trails.
       fctx.globalCompositeOperation = 'destination-in'
-      fctx.fillStyle = 'rgba(0, 0, 0, 0.9)'
+      fctx.fillStyle = `rgba(0, 0, 0, ${FADE})`
       fctx.fillRect(0, 0, w, h)
       fctx.globalCompositeOperation = 'source-over'
-      fctx.strokeStyle = 'rgba(255, 255, 255, 0.85)'
-      fctx.lineWidth = 1.1
-      fctx.beginPath()
+      for (let b = 0; b < paths.length; b++) paths[b] = new Path2D()
       for (const p of state.current.particles) {
-        const [lon, lat] = P.toLonLat(p.x, p.y)
-        const uv = s.wind(lat, lon)
-        if (!uv || p.age > MAX_AGE) {
-          p.x = Math.random() * w; p.y = Math.random() * h; p.age = 0
-          continue
-        }
+        const uv = p.age <= p.life ? s.wind(P.lat(p.y), P.lon(p.x)) : null
+        if (!uv) { newParticle(p); continue }
         const nx = p.x + uv[0] * PARTICLE_SPEED
         const ny = p.y - uv[1] * PARTICLE_SPEED
-        fctx.moveTo(p.x, p.y)
-        fctx.lineTo(nx, ny)
+        const kt = Math.hypot(uv[0], uv[1])
+        let b = 0
+        while (kt > BINS[b][0]) b++
+        paths[b].moveTo(p.x, p.y)
+        paths[b].lineTo(nx, ny)
         p.x = nx; p.y = ny; p.age += 1
-        if (p.x < 0 || p.y < 0 || p.x > w || p.y > h) p.age = MAX_AGE + 1
+        if (p.x < 0 || p.y < 0 || p.x > w || p.y > h) p.age = p.life + 1
       }
-      fctx.stroke()
+      fctx.lineCap = 'round'
+      for (let b = 0; b < paths.length; b++) {
+        const [, a, lw] = BINS[b]
+        fctx.strokeStyle = `rgba(15, 23, 42, ${a * 0.35})`
+        fctx.lineWidth = lw + 1.4
+        fctx.stroke(paths[b])
+        fctx.strokeStyle = `rgba(255, 255, 255, ${a})`
+        fctx.lineWidth = lw
+        fctx.stroke(paths[b])
+      }
     }
 
     resize()
-    spawn()
+    map.on('movestart', onMoveStart)
     map.on('move', onMove)
+    map.on('moveend', onMoveEnd)
     map.on('resize', resize)
     raf = requestAnimationFrame(frame)
     return () => {
       cancelAnimationFrame(raf)
+      map.off('movestart', onMoveStart)
       map.off('move', onMove)
+      map.off('moveend', onMoveEnd)
       map.off('resize', resize)
-      hctx.clearRect(0, 0, w, h)
+      hctx.setTransform(1, 0, 0, 1, 0, 0)
+      hctx.clearRect(0, 0, heat.width, heat.height)
       fctx.clearRect(0, 0, w, h)
     }
   }, [map, layer])
@@ -296,7 +358,7 @@ export function WeatherSwitcher({ map, grid, outer, layer, setLayer, status }) {
           {spot ? (
             <>
               <b>{Math.abs(spot.lat).toFixed(1)}°{spot.lat >= 0 ? 'N' : 'S'} {spot.lon.toFixed(1)}°E</b>
-              <span><Icon name="wind" size={12} /> {Math.round(spot.wind)} kt {spot.dir !== null ? `from ${COMPASS[Math.round(spot.dir / 45) % 8]}` : ''}</span>
+              <span><Icon name="wind" size={12} /> {Math.round(spot.wind)} kt ({Math.round(spot.wind * 1.852)} km/h) {spot.dir !== null ? `from ${COMPASS[Math.round(spot.dir / 45) % 8]}` : ''}</span>
               <span>gust {Math.round(spot.gust ?? 0)} kt</span>
               <span><Icon name="rain" size={12} /> {Math.round(spot.rain ?? 0)} mm/24 h</span>
               <span>{Math.round(spot.p ?? 0)} hPa · {Math.round(spot.t ?? 0)}°C</span>

@@ -50,6 +50,7 @@ class Citizen(Base):
     sos_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
     sos_note: Mapped[Optional[str]] = mapped_column(Text)
     sos_handled_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))   # control room called back
+    uplink_seq: Mapped[int] = mapped_column(Integer, default=0)   # last Wire v1 packet stored (drops resends over SMS)
 
 
 class Ping(Base):

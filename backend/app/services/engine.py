@@ -17,7 +17,7 @@ from ..core import allocator as al
 from ..core import stranded as st
 from ..core.geo import LatLon, centroid, haversine_m
 from ..core.reconciliation import reconcile
-from . import clock, reroute, routing
+from . import clock, memo, reroute, routing
 from .geom import point_wkt, to_latlon, to_ring
 
 CHECKIN_RADIUS_M = 75.0
@@ -231,7 +231,7 @@ def assignment_for(db: Session, em: m.Emergency, c: m.Citizen) -> Optional[m.Ass
 # ---------- pings & check-in ----------
 
 def record_ping(db: Session, em: m.Emergency, c: m.Citizen, lat: float, lon: float,
-                battery: Optional[int], sent_at: datetime, source: str) -> Optional[m.CheckIn]:
+                battery: Optional[int], sent_at: datetime, source: str, commit: bool = True) -> Optional[m.CheckIn]:
     db.add(m.Ping(citizen_id=c.id, emergency_id=em.id, location=point_wkt(lat, lon),
                   battery_pct=battery, source=source, sent_at=sent_at, received_at=clock.now()))
     ci = None
@@ -243,7 +243,9 @@ def record_ping(db: Session, em: m.Emergency, c: m.Citizen, lat: float, lon: flo
         if s and not already and haversine_m((lat, lon), to_latlon(s.location)) <= CHECKIN_RADIUS_M:
             ci = m.CheckIn(emergency_id=em.id, citizen_id=c.id, shelter_id=s.id, method="auto", at=sent_at)
             db.add(ci)
-    db.commit()
+            db.flush()
+    if commit:
+        db.commit()
     return ci
 
 
@@ -291,9 +293,13 @@ def run_detector(db: Session, em: m.Emergency) -> dict:
 
 
 def assessments_now(db: Session, em: m.Emergency) -> tuple[list[st.PersonStatus], dict[str, st.Assessment]]:
-    zones = hazard_zones(db, em)
-    people = person_statuses(db, em, zones)
-    return people, st.assess_all(people, zones, clock.now())
+    """Everyone's status now. One dashboard poll asks for it 2-3 times (people map, KPIs), so the
+    result is shared for 3 s (or until the next published change)."""
+    def build():
+        zones = hazard_zones(db, em)
+        people = person_statuses(db, em, zones)
+        return people, st.assess_all(people, zones, clock.now())
+    return memo.cached(f"assess:{em.id}:{int(clock.now().timestamp()) // 60}", 3, build)   # a clock jump never reuses
 
 
 def reconciliation(db: Session, em: m.Emergency):
