@@ -1,5 +1,6 @@
 // The operations map: every live layer on a quiet CARTO Positron base map.
-import { useEffect, useRef } from 'react'
+import { useEffect, useRef, useState } from 'react'
+import { HoverCard, hoverInfo } from './Hover'
 import { LngLatBounds, Map, Marker, NavigationControl, Popup, ScaleControl } from 'maplibre-gl'
 import 'maplibre-gl/dist/maplibre-gl.css'
 import { C, GAUGE_COLORS, IMD_GRADES, LEVEL_COLORS, PERSON_COLORS, TREND_ARROW, fmtIST, shelterFill } from './api'
@@ -303,6 +304,10 @@ const POPUPS = {
   'track-points': (p) => `<b>${esc(IMD_GRADES[p.grade] || p.grade || 'Low pressure area')}</b><br>${p.wind_kmh} km/h<br>${fmtIST(p.at)}`,
 }
 const SELECTABLE = { facilities: 'facilities', tasks: 'tasks', sensors: 'sensors', shelters: 'shelters', 'road-dots': 'roads', roads: 'roads', 'block-lines': 'roads', risk: 'risk', 'risk-blocked': 'risk', hazards: 'hazards' }
+// What a hover card is shown for (most specific first). In "Add shelter" mode only buildings.
+const HOVER_ORDER = ['tasks', 'sensors', 'shelters', 'facilities', 'road-dots', 'block-lines', 'people', 'track-points', 'roads',
+  'risk', 'risk-blocked', 'routenet', 'hazards']
+const HOVER_IN_SHELTER_TOOL = ['shelters', 'facilities']
 const CLICK_ORDER = ['tasks', 'sensors', 'shelters', 'road-dots', 'block-lines', 'people', 'track-points', 'roads', 'risk', 'risk-blocked', 'facilities', 'hazards', 'cells']
 
 // ---------- picking a real road (routing-graph edge) under the cursor ----------
@@ -383,8 +388,9 @@ export default function MapView({ data, focus, tool, onMapClick, onSelect, selec
   const markers = useRef([])
   // The click handler is bound once; these refs always hold the latest props.
   const latest = useRef({})
+  const [hover, setHover] = useState(null)
   useEffect(() => {
-    latest.current = { ...latest.current, tool, onMapClick, onSelect, roadMode, editor }
+    latest.current = { ...latest.current, tool, onMapClick, onSelect, roadMode, editor, data }
   })
 
   useEffect(() => {
@@ -414,7 +420,12 @@ export default function MapView({ data, focus, tool, onMapClick, onSelect, selec
       }
       if (t) {
         const road = t === 'road' && latest.current.roadMode === 'road' ? roadAt(m, e.point) : null
-        click?.({ lat: e.lngLat.lat, lon: e.lngLat.lng, road })
+        let facility = null
+        if (t === 'shelter' && m.getLayer('facilities')) {
+          const hit = m.queryRenderedFeatures([[e.point.x - 5, e.point.y - 5], [e.point.x + 5, e.point.y + 5]], { layers: ['facilities'] })[0]
+          if (hit) facility = (latest.current.data.facilities || []).find((f) => f.id === hit.properties.id) || null
+        }
+        click?.({ lat: e.lngLat.lat, lon: e.lngLat.lng, road, facility })
         return
       }
       const box2 = [[e.point.x - 4, e.point.y - 4], [e.point.x + 4, e.point.y + 4]]
@@ -427,6 +438,36 @@ export default function MapView({ data, focus, tool, onMapClick, onSelect, selec
         new Popup({ maxWidth: '300px' }).setLngLat(e.lngLat).setHTML(POPUPS[f.layer.id](f.properties)).addTo(m)
       }
     })
+    // Hover cards: throttled to one lookup per animation frame.
+    let pending = null
+    const hoverAt = (point) => {
+      const { tool: t, data: d } = latest.current
+      if (t && t !== 'shelter') return setHover(null)
+      const layers = (t === 'shelter' ? HOVER_IN_SHELTER_TOOL : HOVER_ORDER).filter((l) => m.getLayer(l) && m.getLayoutProperty(l, 'visibility') !== 'none')
+      const hits = m.queryRenderedFeatures([[point.x - 5, point.y - 5], [point.x + 5, point.y + 5]], { layers })
+      const f = layers.map((l) => hits.find((h) => h.layer.id === l)).find(Boolean)
+      if (!f) return setHover(null)
+      const info = hoverInfo(f.layer.id, f.properties, d, t)
+      if (!info) return setHover(null)
+      const c = m.getCanvas().getBoundingClientRect()
+      const ring = f.geometry.type === 'Point' ? Object.values(m.project(f.geometry.coordinates)) : null
+      setHover({ x: point.x, y: point.y, w: c.width, h: c.height, info, ring, key: `${f.layer.id}:${f.properties.id ?? f.properties.edge_id}` })
+      m.getCanvas().style.cursor = t ? 'copy' : 'pointer'
+    }
+    m.on('mousemove', (e) => {
+      if (!ready.current) return
+      if (pending) cancelAnimationFrame(pending)
+      const p = e.point
+      pending = requestAnimationFrame(() => { pending = null; hoverAt(p) })
+    })
+    m.on('movestart', () => setHover(null))
+    m.getCanvas().addEventListener('mouseleave', () => setHover(null))
+    latest.current.hoverMarker = (props, el) => {
+      const c = m.getCanvas().getBoundingClientRect(), r = el.getBoundingClientRect()
+      const info = hoverInfo('gauges', props, latest.current.data)
+      if (info) setHover({ x: r.left - c.left + 8, y: r.top - c.top + 8, w: c.width, h: c.height, info, ring: [r.left - c.left + 8, r.top - c.top + 9], key: `g:${props.id}` })
+    }
+    latest.current.unhover = () => setHover(null)
     CLICK_ORDER.forEach((l) => {
       m.on('mouseenter', l, () => !latest.current.tool && (m.getCanvas().style.cursor = 'pointer'))
       m.on('mouseleave', l, () => !latest.current.tool && (m.getCanvas().style.cursor = ''))
@@ -464,6 +505,9 @@ export default function MapView({ data, focus, tool, onMapClick, onSelect, selec
             ev.stopPropagation()
             latest.current.onSelect?.({ layer: 'gauges', id: g.id })
           })
+          el.removeAttribute('title')
+          el.addEventListener('mouseenter', () => latest.current.hoverMarker?.({ id: g.id }, el))
+          el.addEventListener('mouseleave', () => latest.current.unhover?.())
           markers.current.push(new Marker({ element: el, anchor: 'left', offset: [-5, 0] }).setLngLat([g.lon, g.lat]).addTo(m))
         }
       }
@@ -616,5 +660,10 @@ export default function MapView({ data, focus, tool, onMapClick, onSelect, selec
     }
   }, [focus]) // eslint-disable-line react-hooks/exhaustive-deps
 
-  return <div ref={box} className="map" />
+  return (
+    <>
+      <div ref={box} className="map" />
+      <HoverCard hover={hover} />
+    </>
+  )
 }

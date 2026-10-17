@@ -94,6 +94,27 @@ export function makeSampler(grid) {
   }
 }
 
+/**
+ * The fine India grid blended into the coarse ring around it: inside India the 3-degree data
+ * wins, fading over one cell into the 6-degree data outside, so the field has no hard box.
+ */
+export function makeBlend(fine, coarse) {
+  const f = makeSampler(fine), c = makeSampler(coarse)
+  if (!f) return c
+  if (!c) return f
+  const mix = (a, b, w) => (a === null ? b : b === null ? a : a * w + b * (1 - w))
+  return {
+    edge: (lat, lon) => Math.max(f.edge(lat, lon), c.edge(lat, lon)),
+    value: (lat, lon, field) => mix(f.value(lat, lon, field), c.value(lat, lon, field), f.edge(lat, lon)),
+    wind: (lat, lon) => {
+      const a = f.wind(lat, lon), b = c.wind(lat, lon), w = f.edge(lat, lon)
+      if (!a) return b
+      if (!b) return a
+      return [a[0] * w + b[0] * (1 - w), a[1] * w + b[1] * (1 - w)]
+    },
+  }
+}
+
 // Screen <-> lon/lat for a north-up web-mercator map (rotation is disabled in MapView).
 function projector(map, w, h) {
   const b = map.getBounds()
@@ -106,15 +127,15 @@ function projector(map, w, h) {
   }
 }
 
-export default function WeatherOverlay({ map, grid, layer }) {
+export default function WeatherOverlay({ map, grid, outer, layer }) {
   const heatRef = useRef(null)
   const flowRef = useRef(null)
   const state = useRef({ particles: [], sampler: null, dirty: true })
 
   useEffect(() => {
-    state.current.sampler = makeSampler(grid)
+    state.current.sampler = makeBlend(grid, outer)
     state.current.dirty = true
-  }, [grid])
+  }, [grid, outer])
 
   useEffect(() => {
     if (!map || layer === 'off') return undefined
@@ -228,11 +249,11 @@ const ORDER = ['wind', 'rain', 'gust', 'pressure', 'off']
 const COMPASS = ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW']
 
 /** Bottom-left layer pills + colour scale + spot readout under the cursor. */
-export function WeatherSwitcher({ map, grid, layer, setLayer, status }) {
+export function WeatherSwitcher({ map, grid, outer, layer, setLayer, status }) {
   const [spot, setSpot] = useState(null)
   useEffect(() => {
     if (!map || layer === 'off') return undefined
-    const sampler = makeSampler(grid)
+    const sampler = makeBlend(grid, outer)
     const onMove = (e) => {
       if (!sampler) return
       const { lat, lng } = e.lngLat
@@ -251,7 +272,7 @@ export function WeatherSwitcher({ map, grid, layer, setLayer, status }) {
       map.off('mousemove', onMove)
       map.getCanvas().removeEventListener('mouseleave', onOut)
     }
-  }, [map, grid, layer])
+  }, [map, grid, outer, layer])
   const cfg = WEATHER_LAYERS[layer]
   const first = cfg?.stops[0][0], last = cfg?.stops[cfg.stops.length - 1][0]
   const gradient = cfg && `linear-gradient(90deg, ${cfg.stops.map(([v, c]) => `rgba(${c[0]},${c[1]},${c[2]},${(c[3] ?? 255) / 255}) ${((v - first) / (last - first)) * 100}%`).join(', ')})`

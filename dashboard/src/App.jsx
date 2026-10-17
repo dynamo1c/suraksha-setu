@@ -105,12 +105,12 @@ export default function App() {
           <MapView data={view} focus={focus} tool={tools.tool} onMapClick={tools.onMapClick} onSelect={setSelected} onMap={setMap}
                    pick={tools.picked?.coords} roadMode={tools.roadMode} editor={tools.editor}
                    selected={selected} draft={tools.draft} routes={tools.routeLines} hidden={hidden} />
-          {isLive && <WeatherOverlay map={map} grid={live?.grid} layer={weather} />}
+          {isLive && <WeatherOverlay map={map} grid={live?.grid} outer={live?.grid_outer} layer={weather} />}
           <ToolRail t={tools} emergency={em} />
           <ToolPanel t={tools} blockedCount={blockedCount} />
           {!tools.tool && <RegionChips onFly={fly} shelters={chennaiShelters} />}
           <div className="left-stack">
-            {isLive && <WeatherSwitcher map={map} grid={live?.grid} layer={weather} setLayer={setWeather}
+            {isLive && <WeatherSwitcher map={map} grid={live?.grid} outer={live?.grid_outer} layer={weather} setLayer={setWeather}
                                         status={live ? `live ${new Date(live.fetched_at?.weather || live.generated_at).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' })}` : 'loading'} />}
             <Legend hidden={hidden} setHidden={setHidden} data={view} isLive={isLive} />
           </div>

@@ -122,6 +122,9 @@ GOOGLE_TREND = {"RISE": "RISING", "FALL": "FALLING", "NO_CHANGE": "STEADY"}
 # ---------- live weather grid ----------
 
 INDIA_GRID = {"lat0": 6.0, "lat1": 36.0, "lon0": 66.0, "lon1": 99.0, "step": 3.0}
+# Coarse ring around it (Arabian Sea, Bay of Bengal, Indian Ocean, Central / South-East Asia) so the
+# wind field does not end at India's box when zoomed out. 6 degrees, refreshed every 3 h (352 points).
+OUTER_GRID = {"lat0": -30.0, "lat1": 60.0, "lon0": 20.0, "lon1": 146.0, "step": 6.0}
 
 
 def grid_points(spec: dict = INDIA_GRID) -> list[tuple[float, float]]:

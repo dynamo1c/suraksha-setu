@@ -31,6 +31,7 @@ export function useMapTools(refresh) {
   const [width, setWidth] = useState(200)               // corridor width, metres
   const [editZone, setEditZone] = useState(null)        // hazard zone being reshaped
   const [editBoundary, setEditBoundary] = useState(null) // emergency whose boundary is being reshaped
+  const [facility, setFacility] = useState(null)        // directory building clicked in "Add shelter" mode
   const action = useAction(refresh)
 
   const setTool = (t) => {
@@ -73,6 +74,7 @@ export function useMapTools(refresh) {
       }
     } else if (tool === 'shelter') {
       setPoints([p])
+      setFacility(p.facility || null)
     } else if (tool === 'emergency' || tool === 'hazard') {
       if (drawMode !== 'freehand') setPoints((v) => [...v, p])
     } else if (tool === 'route') {
@@ -126,7 +128,7 @@ export function useMapTools(refresh) {
 
   return { tool, setTool, onMapClick, draft, road, setRoad, points, setPoints, routes, setRoutes, routeLines, action,
     drawMode, setDrawMode: (d) => { setDrawMode(d); if (d === 'freehand' || drawMode === 'corridor' || d === 'corridor') setPoints([]) },
-    width, setWidth, ring, editor, editZone, editBoundary, startEdit, startBoundaryEdit,
+    width, setWidth, ring, editor, editZone, editBoundary, startEdit, startBoundaryEdit, facility, setFacility,
     roadMode, setRoadMode: (mode) => { setRoadMode(mode); setPicked(null); setPoints([]); setRoadMsg(null) },
     picked, setPicked, roadMsg, setRoadMsg }
 }
@@ -232,6 +234,29 @@ function RoadForm({ t }) {
 function ShelterForm({ t }) {
   const [f, setF] = useState({ name: '', capacity: 300, pincode: '' })
   const at = t.points[0]
+  const b = t.facility
+  if (b) {
+    const activate = () => t.action.run(async () => {
+      await api('POST', '/api/facilities/activate', { ids: [b.id], skip_hazard: false })
+      t.setPoints([])
+      t.setFacility(null)
+    })
+    return (
+      <>
+        <h4>Open this building as a shelter</h4>
+        <div className="route-line">
+          <span style={{ flex: 1 }}><b>{b.name || 'Unnamed building'}</b><br />
+            <span className="muted small">{b.kind.replace('_', ' ')} · {b.capacity ? `${b.capacity.toLocaleString('en-IN')} people (est.)` : 'capacity unknown'}{b.pincode ? ` · ${b.pincode}` : ''}</span></span>
+        </div>
+        {b.capacity_basis && <p className="muted small">Capacity: {b.capacity_basis}. Correct it later in the shelter card.</p>}
+        {b.hazard >= 0.4 && <div className="warn-line">Inside a HIGH/SEVERE hazard zone: only used when no safe shelter has room.</div>}
+        {b.shelter_id ? <p className="small">Already a shelter ({b.shelter_status}).</p> : (
+          <button className="btn primary" disabled={t.action.busy} onClick={activate}>Open as shelter</button>
+        )}
+        <button className="link" onClick={() => t.setFacility(null)}>Place a new shelter here instead</button>
+      </>
+    )
+  }
   const save = () => t.action.run(async () => {
     await api('POST', '/api/shelters', { name: f.name, lat: at.lat, lon: at.lon, capacity: Number(f.capacity), pincode: f.pincode || null, address: f.name })
     t.setPoints([])
@@ -240,7 +265,7 @@ function ShelterForm({ t }) {
   return (
     <>
       <h4>Add shelter</h4>
-      {!at ? <p>Click the shelter's location on the map.</p> : (
+      {!at ? <p>Hover the grey / green buildings to see what they are and click one to open it as a shelter, or click anywhere to place a new one.</p> : (
         <>
           <label className="field">Name<input className="input" value={f.name} onChange={(e) => setF({ ...f, name: e.target.value })} /></label>
           <div className="row">

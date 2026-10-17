@@ -40,7 +40,8 @@ GOOGLE_URL = "https://floodforecasting.googleapis.com/v1"
 GLOFAS_SOURCE = "GloFAS v4 via Open-Meteo"
 
 _mem: dict[str, dict] = {}            # key -> {"at": epoch, "data": ...}
-_locks = {k: threading.Lock() for k in ("weather", "floods", "google")}
+_locks = {k: threading.Lock() for k in ("weather", "weather_outer", "floods", "google")}
+OUTER_TTL_S = 3 * 3600          # the coarse surrounding grid changes little and costs 352 API units per refresh
 
 
 def _now() -> datetime:
@@ -72,47 +73,56 @@ def _snapshot(key: str):
         return None
 
 
+def _refresh(key: str, fetch: Callable[[], object]) -> None:
+    try:
+        data = fetch()
+        _mem[key] = {"at": time.time(), "data": data}
+        _save_file()
+        log.info("live %s refreshed", key)
+    except Exception as e:                                   # network down, slow, rate limit, bad payload
+        log.warning("live %s refresh failed: %s", key, e)
+    finally:
+        _locks[key].release()
+
+
 def _cached(key: str, ttl_s: int, fetch: Callable[[], object]) -> tuple[object, str, Optional[float]]:
-    """(data, status, fetched_at_epoch). status: live | cached | snapshot | unavailable."""
+    """(data, status, fetched_at_epoch). status: live | cached | snapshot | unavailable.
+
+    Never waits for the network: stale or missing data is refreshed in a background thread
+    (one per feed at a time) and the best data at hand is returned straight away.
+    """
     if not _mem:
         _mem.update(_load_file())
     hit = _mem.get(key)
-    if hit and time.time() - hit["at"] < ttl_s:
-        return hit["data"], "live", hit["at"]
-    with _locks[key]:
-        hit = _mem.get(key)
-        if hit and time.time() - hit["at"] < ttl_s:          # another request just refreshed it
-            return hit["data"], "live", hit["at"]
-        try:
-            data = fetch()
-            _mem[key] = {"at": time.time(), "data": data}
-            _save_file()
-            return data, "live", _mem[key]["at"]
-        except Exception as e:                               # network down, rate limit, bad payload
-            log.warning("live %s refresh failed: %s", key, e)
-            if hit:
-                return hit["data"], "cached", hit["at"]
-            snap = _snapshot(key)
-            return (snap, "snapshot", None) if snap is not None else (None, "unavailable", None)
+    fresh = hit is not None and time.time() - hit["at"] < ttl_s
+    if not fresh and _locks[key].acquire(blocking=False):
+        threading.Thread(target=_refresh, args=(key, fetch), daemon=True).start()
+    if hit is not None:
+        return hit["data"], "live" if fresh else "cached", hit["at"]
+    snap = _snapshot(key)
+    return (snap, "snapshot", None) if snap is not None else (None, "unavailable", None)
 
 
 def _get(url: str, params: dict) -> object:
-    r = httpx.get(url, params=params, timeout=25)
+    r = httpx.get(url, params=params, timeout=90)     # slow links: this runs in the background anyway
     r.raise_for_status()
     return r.json()
 
 
 # ---------- fetchers (return raw-ish, cacheable JSON) ----------
 
-def fetch_weather() -> list[dict]:
-    pts = hydro.grid_points()
-    data = _get(FORECAST_URL, {
-        "latitude": ",".join(str(p[0]) for p in pts), "longitude": ",".join(str(p[1]) for p in pts),
-        "current": "temperature_2m,wind_speed_10m,wind_direction_10m,wind_gusts_10m,pressure_msl",
-        "hourly": "precipitation", "past_days": 1, "forecast_days": 1,
-        "wind_speed_unit": "kn", "timezone": "GMT",
-    })
-    data = data if isinstance(data, list) else [data]
+def fetch_weather(spec: dict = hydro.INDIA_GRID) -> list[dict]:
+    pts = hydro.grid_points(spec)
+    data: list = []
+    for i in range(0, len(pts), 120):           # keep URLs short: 120 locations per request
+        chunk = pts[i:i + 120]
+        part = _get(FORECAST_URL, {
+            "latitude": ",".join(str(p[0]) for p in chunk), "longitude": ",".join(str(p[1]) for p in chunk),
+            "current": "temperature_2m,wind_speed_10m,wind_direction_10m,wind_gusts_10m,pressure_msl",
+            "hourly": "precipitation", "past_days": 1, "forecast_days": 1,
+            "wind_speed_unit": "kn", "timezone": "GMT",
+        })
+        data += part if isinstance(part, list) else [part]
     out = []
     for (la, lo), d in zip(pts, data):
         cur, h = d["current"], d["hourly"]
@@ -197,6 +207,7 @@ def gauge_status(gid: str, series: Optional[dict], today: str) -> dict:
 def overview() -> dict:
     weather, w_status, w_at = _cached("weather", settings.live_weather_ttl_s, fetch_weather)
     floods, f_status, f_at = _cached("floods", settings.live_flood_ttl_s, fetch_floods)
+    outer, o_status, _ = _cached("weather_outer", OUTER_TTL_S, lambda: fetch_weather(hydro.OUTER_GRID))
     today = _now().strftime("%Y-%m-%d")
     if f_status == "snapshot" or (f_at and datetime.fromtimestamp(f_at, timezone.utc).strftime("%Y-%m-%d") != today):
         # Old data: show it as of the day it was fetched, so "current" is still the first day of that forecast.
@@ -217,6 +228,7 @@ def overview() -> dict:
         "sources": {"weather": "Open-Meteo forecast API (live)", "floods": GLOFAS_SOURCE,
                     "google": "Google Flood Forecasting API" if settings.google_flood_api_key else None},
         "grid": {**hydro.INDIA_GRID, "points": weather or []},
+        "grid_outer": {**hydro.OUTER_GRID, "points": outer or [], "status": o_status},
         "gauges": gauges,
         "google_gauges": google,
         "summary": {"gauges": counts, "max_wind_kt": max((p["wind_kt"] or 0 for p in weather or []), default=None),
@@ -226,7 +238,7 @@ def overview() -> dict:
 
 def raw_for_snapshot() -> dict:
     """What scripts/snapshot_live.py writes to app/data/live_snapshot.json."""
-    return {k: v["data"] for k, v in _mem.items() if k in ("weather", "floods")}
+    return {k: v["data"] for k, v in _mem.items() if k in ("weather", "floods", "weather_outer")}
 
 
 def warm() -> None:

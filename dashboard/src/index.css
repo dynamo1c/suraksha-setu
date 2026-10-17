@@ -387,3 +387,27 @@ kbd { font-family: var(--mono); font-size: 10.5px; padding: 1px 5px; border-radi
 .kpis { min-width: 0; }
 .em-pill { flex: 0 1 auto; min-width: 150px; }
 .em-pill .em-text { min-width: 0; }
+
+/* ---------- hover cards ---------- */
+.hover-card { position: absolute; z-index: 6; width: 300px; overflow: hidden; pointer-events: none; padding: 10px 12px; border-radius: 10px;
+  background: rgba(255, 255, 255, 0.97); backdrop-filter: blur(10px); border: 1px solid var(--line); border-left-width: 4px;
+  box-shadow: var(--shadow-lg); animation: hc-in 140ms ease-out; display: grid; gap: 6px; }
+@keyframes hc-in { from { opacity: 0; transform: translateY(4px) scale(0.98); } to { opacity: 1; transform: none; } }
+.tone-edge-blue { border-left-color: var(--blue); } .tone-edge-green { border-left-color: var(--green); }
+.tone-edge-amber { border-left-color: var(--amber); } .tone-edge-red { border-left-color: var(--red); }
+.tone-edge-violet { border-left-color: var(--violet); } .tone-edge-neutral { border-left-color: var(--line-2); }
+.hc-kind { display: flex; align-items: center; gap: 6px; font-size: 9.5px; font-weight: 800; letter-spacing: 0.1em; color: var(--muted-2); }
+.hc-kind i { width: 8px; height: 8px; border-radius: 50%; }
+.hc-title { font-size: 13.5px; font-weight: 700; line-height: 1.25; }
+.hc-badges { display: flex; flex-wrap: wrap; gap: 4px; }
+.hc-bar { display: grid; gap: 3px; font-size: 11px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.hc-rows { margin: 0; display: grid; gap: 2px; }
+.hc-rows > div { display: grid; grid-template-columns: 92px 1fr; gap: 6px; font-size: 11.5px; line-height: 1.35; }
+.hc-rows dt { color: var(--muted-2); font-weight: 600; }
+.hc-rows dd { margin: 0; color: var(--ink-2); }
+.hc-hint { font-size: 10.5px; color: var(--blue); font-weight: 600; border-top: 1px solid var(--line); padding-top: 5px; }
+.hover-ring { position: absolute; z-index: 5; width: 14px; height: 14px; margin: -7px 0 0 -7px; border-radius: 50%; pointer-events: none;
+  border: 2px solid var(--blue); animation: ring 1.2s ease-out infinite; }
+.hover-ring.tone-red { border-color: var(--red); } .hover-ring.tone-green { border-color: var(--green); }
+.hover-ring.tone-amber { border-color: var(--amber); } .hover-ring.tone-neutral { border-color: var(--ink-2); }
+@keyframes ring { 0% { transform: scale(0.8); opacity: 1; } 100% { transform: scale(2.6); opacity: 0; } }
