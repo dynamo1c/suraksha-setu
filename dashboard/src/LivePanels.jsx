@@ -36,7 +36,7 @@ export function ScenarioMenu({ scenarios, officialKey, onSwitched }) {
     <div className="scen">
       <button className={`scen-btn ${live ? 'live' : 'sim'}`} onClick={() => setOpen(!open)} aria-expanded={open}>
         <span className={`pulse ${live ? 'green' : ''}`} />
-        <span className="scen-label">{live ? 'LIVE INDIA MONITOR' : <>SIMULATION<span>: {cur ? `${cur.short} (${cur.when})` : '…'}</span></>}</span>
+        <span className="scen-label">{live ? 'LIVE INDIA MONITOR' : <><span className="scen-pre">SIMULATION: </span>{cur ? `${cur.short} (${cur.when})` : '…'}</>}</span>
         <Icon name="chevronDown" size={14} />
       </button>
       {open && (
@@ -94,20 +94,20 @@ export function LiveBar({ live, layer, onChennai, onMichaung, canSimulate }) {
       <div className="replay-top">
         <span className="badge tone-green"><span className="pulse green" />LIVE</span>
         <span className="replay-time">{fmtIST(live?.generated_at)}</span>
-        <span className="small muted">weather {STATUS_TEXT[live?.status?.weather] || '…'} · rivers {STATUS_TEXT[live?.status?.floods] || '…'}
+        <span className="small muted livebar-status">weather {STATUS_TEXT[live?.status?.weather] || '…'} · rivers {STATUS_TEXT[live?.status?.floods] || '…'}
           {live?.status?.google_flood_api !== 'off' && live?.status?.google_flood_api ? ` · Google Flood Hub ${live.status.google_flood_api}` : ''}</span>
-      </div>
-      <div className="replay-top">
-        <span className="small"><b>{WEATHER_LAYERS[layer]?.label || 'Weather off'}</b></span>
         <span className="gauge-sum num">
           {['NORMAL', 'WARNING', 'DANGER', 'EXTREME_DANGER'].map((s) => (
             <span key={s} title={GAUGE_LABEL[s]}><i style={{ background: GAUGE_COLORS[s] }} />{c[s] ?? 0}</span>
           ))}
           <span className="muted">gauges</span>
         </span>
-        <button className="btn sm" onClick={onChennai}><Icon name="target" size={13} /> Zoom to Chennai tactical command</button>
-        <button className="btn sm primary" disabled={!canSimulate} onClick={onMichaung} title={canSimulate ? '' : 'Needs official access'}>
-          <Icon name="activity" size={13} /> Run Cyclone Michaung simulation
+      </div>
+      <div className="replay-top">
+        <span className="small"><b>{WEATHER_LAYERS[layer]?.label || 'Weather off'}</b> layer</span>
+        <button className="btn sm" onClick={onChennai} title="Zoom to Chennai tactical command"><Icon name="target" size={13} /> Chennai tactical command</button>
+        <button className="btn sm primary" disabled={!canSimulate} onClick={onMichaung} title={canSimulate ? 'Run the Cyclone Michaung simulation' : 'Needs official access'}>
+          <Icon name="activity" size={13} /> Run Michaung simulation
         </button>
       </div>
     </div>
@@ -157,15 +157,13 @@ export function LiveTab({ live, onSelect, onFly, selected }) {
                 <i className="gauge-dot" style={{ background: GAUGE_COLORS[g.severity] }} />
                 <div className="grow">
                   <div className="card-title">{g.river} · {g.name}</div>
-                  <div className="card-sub num">{g.state} · {fmtQ(g.current_discharge_cms)} m³/s · {fmtX(g.ratio_to_normal)}× normal</div>
+                  <div className="card-sub num">{g.state} · {fmtQ(g.current_discharge_cms)} m³/s · {fmtX(g.ratio_to_normal)}× normal
+                    {g.forecast_severity !== g.severity && <> · 7-day <b style={{ color: GAUGE_COLORS[g.forecast_severity] }}>{GAUGE_LABEL[g.forecast_severity].toLowerCase()}</b></>}</div>
                 </div>
                 <span className="trend" title={g.trend}>{TREND_ARROW[g.trend]}</span>
                 <Badge tone={SEV_TONE[g.severity]}>{GAUGE_LABEL[g.severity]}</Badge>
               </div>
               <Sparkline g={g} />
-              {g.forecast_severity !== g.severity && (
-                <div className="card-sub">7-day forecast peak {fmtQ(g.forecast_peak_cms)} m³/s → <b style={{ color: GAUGE_COLORS[g.forecast_severity] }}>{GAUGE_LABEL[g.forecast_severity]}</b></div>
-              )}
             </div>
           )
         })}

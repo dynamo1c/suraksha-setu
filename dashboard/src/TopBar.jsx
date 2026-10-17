@@ -112,10 +112,10 @@ export default function TopBar({ data, live, scenario, officialKey, onKey, onTab
         ) : scenario && !scenario.tactical && !(rec?.total) ? (
           <>
             {scenario.metrics.peak_wind_kt
-              ? <Kpi label="PEAK WIND" short="PEAK WIND" value={Math.round(scenario.metrics.peak_wind_kt)} sub="kt" title="Peak sustained wind on the IBTrACS track" />
-              : <Kpi label="PEAK GUST" short="PEAK GUST" value={scenario.metrics.max_gust_kt ?? '-'} sub="kt" title="Strongest gust on the weather grid (no cyclone track)" />}
-            <Kpi label="WETTEST DAY" short="WETTEST DAY" tone="amber" value={scenario.metrics.max_daily_rain_mm ?? '-'} sub="mm" title="Most rain in one day at one grid point" />
-            <Kpi label="PEAK RIVER" short="PEAK RIVER" tone="red" value={scenario.metrics.peak_river ? `${scenario.metrics.peak_river.times_normal}×` : '-'}
+              ? <Kpi label="PEAK WIND" short="WIND" value={Math.round(scenario.metrics.peak_wind_kt)} sub="kt" title="Peak sustained wind on the IBTrACS track" />
+              : <Kpi label="PEAK GUST" short="GUST" value={scenario.metrics.max_gust_kt ?? '-'} sub="kt" title="Strongest gust on the weather grid (no cyclone track)" />}
+            <Kpi label="WETTEST DAY" short="RAIN / DAY" tone="amber" value={scenario.metrics.max_daily_rain_mm ?? '-'} sub="mm" title="Most rain in one day at one grid point" />
+            <Kpi label="PEAK RIVER" short="RIVER" tone="red" value={scenario.metrics.peak_river ? `${scenario.metrics.peak_river.times_normal}×` : '-'}
                  title={scenario.metrics.peak_river?.name} onClick={() => onTab('intel')} />
             <Kpi label="SHELTERS" short="SHELTERS" tone="green" value={scenario.metrics.shelters ?? 0} onClick={() => onTab('shelters')} />
             <Kpi label="HAZARD ZONES" short="ZONES" value={data.hazards?.length ?? 0} onClick={() => onTab('intel')} />

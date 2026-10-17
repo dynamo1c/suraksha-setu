@@ -43,12 +43,17 @@ export default function App() {
     if (s && s.layer === 'risk') setTab('roads')
   }
 
-  // A new mode: its camera, its default tab, nothing selected.
+  // A new mode: its camera (a jump on first load, a flight after a switch), its default tab,
+  // nothing selected. Past disasters other than Michaung have no citizens on the map, so their
+  // severity grid (rain + rivers) is shown to make the event visible; it stays off elsewhere.
+  const [firstMode, setFirstMode] = useState(true)
   useEffect(() => {
     if (!scenario) return
-    setFocus({ kind: 'bounds', bounds: bounds(scenario.bbox), t: Date.now() })
+    setFocus({ kind: 'bounds', bounds: bounds(scenario.bbox), instant: firstMode, t: Date.now() })
+    setFirstMode(false)
     setTab(DEFAULT_TAB[scenario.id] || 'intel')
     setSelectedState(null)
+    setHidden((h) => ({ ...h, grid: scenario.id === 'live' || scenario.tactical }))
   }, [mode]) // eslint-disable-line react-hooks/exhaustive-deps
 
   // Shelters of the region on screen (live mode: all, they stand by).
@@ -109,9 +114,9 @@ export default function App() {
           </nav>
           <div className="tab-body">
             {tab === 'live' && <LiveTab live={live} {...common} />}
-            {tab === 'rescue' && <RescueTab tasks={data.tasks} callbacks={data.callbacks} emergency={em} locked={locked} {...common} />}
-            {tab === 'shelters' && <SheltersTab shelters={shelters} {...common} />}
-            {tab === 'roads' && <RoadsTab risk={data.risk} roads={data.roads} {...common} />}
+            {tab === 'rescue' && <RescueTab tasks={data.tasks} callbacks={data.callbacks} emergency={em} locked={locked} scenario={scenario} {...common} />}
+            {tab === 'shelters' && <SheltersTab shelters={shelters} scenario={scenario} onDeploy={() => setTab('intel')} {...common} />}
+            {tab === 'roads' && <RoadsTab risk={data.risk} roads={data.roads} scenario={scenario} {...common} />}
             {tab === 'feed' && <FeedTab sensors={data.sensors} feed={data.feed} locked={locked} {...common} />}
             {tab === 'intel' && (
               <>

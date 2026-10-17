@@ -80,7 +80,7 @@ function CallbackCard({ c, refresh }) {
   )
 }
 
-export function RescueTab({ tasks, callbacks, emergency, locked, refresh, onSelect, onFly, selected }) {
+export function RescueTab({ tasks, callbacks, emergency, locked, scenario, refresh, onSelect, onFly, selected }) {
   const [filter, setFilter] = useState('all')
   const ops = useAction(refresh)
   const [msg, setMsg] = useState(null)
@@ -124,7 +124,11 @@ export function RescueTab({ tasks, callbacks, emergency, locked, refresh, onSele
       )}
       {filter !== 'callbacks' && (
         <Section title={`Rescue tasks (${shown.length})`} right={<span className="muted small">detector re-runs every minute</span>}>
-          {shown.length === 0 && <Empty>No tasks in this view.</Empty>}
+          {shown.length === 0 && (
+            <Empty>{list.length === 0 && scenario && !scenario.tactical
+              ? 'No simulated citizens in this replay. The full stranded-person rescue simulation runs in Cyclone Michaung (Dec 2023).'
+              : 'No tasks in this view.'}</Empty>
+          )}
           {shown.map((t) => (
             <TaskCard key={t.id} t={t} refresh={refresh} selected={selected?.layer === 'tasks' && String(selected.id) === String(t.id)}
                       onPick={() => onSelect({ layer: 'tasks', id: t.id })}
@@ -147,7 +151,7 @@ const SHELTER_FILTERS = [
   ['closed', 'Closed', (s) => s.status === 'closed'],
 ]
 
-export function SheltersTab({ shelters, refresh, onSelect, onFly, selected }) {
+export function SheltersTab({ shelters, scenario, onDeploy, refresh, onSelect, onFly, selected }) {
   const [q, setQ] = useState('')
   const [filter, setFilter] = useState('all')
   const ops = useAction(refresh)
@@ -183,7 +187,11 @@ export function SheltersTab({ shelters, refresh, onSelect, onFly, selected }) {
           <button key={k} className={`chip ${filter === k ? 'on' : ''}`} onClick={() => setFilter(k)}>{label} <span className="num">{list.filter(f).length}</span></button>
         ))}
       </div>
-      {shown.length === 0 && <Empty>No shelters match.</Empty>}
+      {shown.length === 0 && (list.length === 0 && scenario?.deployable ? (
+        <div className="lock-note"><Icon name="shelter" size={16} />
+          <span>No shelters in this region yet. <button className="link" onClick={onDeploy}>Deploy the DEMO shelter plan</button> or place one with Add shelter.</span>
+        </div>
+      ) : <Empty>No shelters match.</Empty>)}
       {shown.map((s) => {
         const low = lowSupplies(s)
         const isSel = selected?.layer === 'shelters' && String(selected.id) === String(s.id)
@@ -215,7 +223,7 @@ export function SheltersTab({ shelters, refresh, onSelect, onFly, selected }) {
 
 // ---------- road risk ----------
 
-export function RoadsTab({ risk, roads, refresh, onSelect, onFly, selected }) {
+export function RoadsTab({ risk, roads, scenario, refresh, onSelect, onFly, selected }) {
   const { busy, error, run } = useAction(refresh)
   const [msg, setMsg] = useState(null)
   const list = risk?.corridors || []
@@ -239,6 +247,10 @@ export function RoadsTab({ risk, roads, refresh, onSelect, onFly, selected }) {
       {msg && <p className="muted small" style={{ margin: 0 }}>{msg}</p>}
       <ErrorLine error={error} />
       <Section title={`Key corridors (${list.length})`} right={<span className="muted small">rain · rivers · elevation · water · history</span>}>
+        {list.length === 0 && (
+          <Empty>The 14 AI-rated corridors are Chennai roads, rated in Chennai scenarios (Michaung, Fengal) and in live mode.
+            {scenario?.short ? ` In ${scenario.short}, mark roads with the Mark road tool.` : ''}</Empty>
+        )}
         {list.map((c) => {
           const isSel = selected?.layer === 'risk' && selected.id === c.id
           return (

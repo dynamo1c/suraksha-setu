@@ -129,7 +129,7 @@ function addLayers(map) {
 
   map.addLayer({
     id: 'hazards', type: 'fill', source: 'hazards',
-    paint: { 'fill-color': ['interpolate', ['linear'], ['get', 'severity'], 0.2, '#FCA5A5', 0.6, '#EF4444', 1, '#B91C1C'], 'fill-opacity': 0.22 },
+    paint: { 'fill-color': ['interpolate', ['linear'], ['get', 'severity'], 0.2, '#FCA5A5', 0.6, '#EF4444', 1, '#B91C1C'], 'fill-opacity': 0.3 },
   })
   map.addLayer({ id: 'hazards-line', type: 'line', source: 'hazards', paint: { 'line-color': '#B91C1C', 'line-width': 1.4, 'line-opacity': 0.8 } })
   map.addLayer({ id: 'zone', type: 'line', source: 'zone', paint: { 'line-color': C.red, 'line-width': 2, 'line-dasharray': [3, 2], 'line-opacity': 0.7 } })
@@ -261,7 +261,8 @@ export default function MapView({ data, focus, tool, onMapClick, onSelect, selec
   })
 
   useEffect(() => {
-    const m = new Map({ container: box.current, style: BASE_STYLE, center: CHENNAI, zoom: 10.3, attributionControl: { compact: true } })
+    // Start over India (the live monitor); the first mode camera then jumps without a fly-in.
+    const m = new Map({ container: box.current, style: BASE_STYLE, bounds: [[68, 7], [97, 35]], attributionControl: { compact: true } })
     m.addControl(new NavigationControl({ showCompass: false }), 'top-right')
     // North-up only: the weather canvas assumes an unrotated, unpitched map.
     m.dragRotate.disable()
@@ -390,7 +391,7 @@ export default function MapView({ data, focus, tool, onMapClick, onSelect, selec
     } else if (focus.kind === 'city') {
       m.flyTo({ center: CHENNAI, zoom: 10.3, duration: 1200 })
     } else if (focus.kind === 'bounds') {
-      m.fitBounds(focus.bounds, { padding: 90, duration: 1000, maxZoom: 15 })
+      m.fitBounds(focus.bounds, { padding: 90, duration: focus.instant ? 0 : 1000, maxZoom: 15 })
     } else if (focus.kind === 'point') {
       m.flyTo({ center: [focus.lon, focus.lat], zoom: focus.zoom || 14, duration: 1000 })
     }

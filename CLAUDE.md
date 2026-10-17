@@ -155,6 +155,7 @@ Known gaps / to do:
 - 17 Oct: Claude's browser pane throttles to ~2 fps when the window is in the background, so camera animations finish late; wait before reading map state.
 - Live gauges on 17 Oct were all NORMAL (post-monsoon); Krishna at Vijayawada reads ~1 m³/s (GloFAS cell below the barrage) and shows "<0.1×". Real data, not a bug.
 - Simulated citizens exist only for Michaung. Fengal/Kerala/Assam/Dana have zones, track, weather, rivers and a deployable DEMO shelter plan, but no people (simulate.py reuses phone numbers, so running it again per scenario would merge citizens across emergencies — needs its own numbering first).
+- 17 Oct polish pass (verified 1024/1366/1600/1920, live + Michaung + Kerala): map opens on India with no fly-in (first mode camera jumps), live bar 2 rows, weather pills 1 row, mode badge names the disaster on laptops, archive KPIs short labels, counters never shrink (emergency name truncates, full name in tooltip), severity grid ON by default in non-Michaung archive replays (else the map looks empty), explanatory empty states (Rescue: no citizens outside Michaung; Shelters: deploy link; Roads: corridors are Chennai-only), flood zones fill 0.3, tighter gauge cards.
 - Dashboard map canvas does not repaint while the browser pane is hidden, so screenshots of the map can be stale; verify map state with `window.__map` (dev) / queryRenderedFeatures instead.
 
 ## Schedule (deadline 24 Oct)

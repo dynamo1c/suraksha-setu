@@ -93,7 +93,7 @@ a { color: var(--blue); text-decoration: none; }
 
 @media (max-width: 1700px) { .tele small, .kpi-value small, .brand-tag { display: none; } .em-text { max-width: 210px; } }
 @media (max-width: 1700px) { .telemetry { display: none; } }
-@media (max-width: 1440px) { .em-text span { display: none; } .scen-label span { display: none; } }
+@media (max-width: 1440px) { .em-text span { display: none; } .scen-label .scen-pre { display: none; } .scen-btn { max-width: 240px; } }
 @media (max-width: 1120px) { .brand-tag, .btn-ghost .label { display: none; } .kpi { padding: 0 8px; } .em-text { max-width: 130px; } }
 
 /* ---------- buttons, inputs, badges ---------- */
@@ -374,3 +374,16 @@ kbd { font-family: var(--mono); font-size: 10.5px; padding: 1px 5px; border-radi
 .zoom-low .gauge-tag .lbl { display: none; }
 .zoom-low .gauge-tag:hover .lbl { display: inline; }
 .zoom-low .gauge-tag:hover { border-radius: 10px; padding: 1px 7px 1px 4px; z-index: 5; }
+
+/* polish pass */
+.wx-pills { display: grid; grid-template-columns: repeat(5, auto); }
+.wx-pills button { padding: 0 4px; }
+.livebar { max-width: calc(100% - 286px); }
+.livebar-status { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.tab-body .card { gap: 5px; }
+.spark { height: 24px; }
+/* Counters never shrink; the emergency name gives way first (full name in its tooltip). */
+.kpi { flex: none; }
+.kpis { min-width: 0; }
+.em-pill { flex: 0 1 auto; min-width: 150px; }
+.em-pill .em-text { min-width: 0; }
