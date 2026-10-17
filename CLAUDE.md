@@ -40,7 +40,38 @@ An integrated disaster management system for **cyclones and floods** that works 
 - Citizen app: Flutter (Android), offline tiles (OSM), local storage, SMS fallback.
 - Data (free, no key, verified): Open-Meteo archive API `https://archive-api.open-meteo.com/v1/archive` (hourly precip, wind, gusts, pressure; Dec 2023 covered), Open-Meteo Flood API `/v1/flood` (GloFAS river_discharge, daily, 1984→), IBTrACS v4 (Michaung track), SRTM elevation, OSM.
 
-## Current state of the code (15 Oct: Sprint 1 done, every backend + dashboard gap closed)
+## Current state of the code (17 Oct: Sprint 1.8 done — live All-India monitor + past-disaster archive)
+Sprint 1.8 (17 Oct), what was added:
+```
+Modes        core/scenarios.py presets: "live" (All-India, real time) + archive: michaung_2023 (full Phase-2 sim, only one with citizens),
+             fengal_2024, kerala_2024 (Wayanad), assam_2024, dana_2024. Each archive = its own Emergency row (emergencies.scenario) with
+             APPROXIMATE DEMO zones + DEMO shelter plan; weather_points / river_points have `region` = scenario id.
+             services/scenario.py: POST /api/scenarios/select {id} (official key — it pauses the active emergency) only flips active flags +
+             clock (per-scenario replay time remembered, live = real time); NOTHING is deleted. Measured ~75 ms. Michaung 202 people / 28 tasks
+             identical after michaung→live→fengal→kerala→assam→dana→michaung. engine.person_statuses skips citizens of other emergencies
+             (pinged elsewhere, or SOS/SAFE outside this emergency). GET /api/scenarios = presets + metrics computed from loaded data
+             (peak wind, wettest day, peak river ×normal, citizens, shelters in bbox). POST /api/scenarios/{id}/deploy = add DEMO shelters + allocate.
+             Data endpoints (/api/data/*) show only the current scenario's region; storm = preset storm; live mode → empty (use /api/live).
+             Road-risk corridors (Chennai) rated only when the scenario's weather is ≤25 km away (Michaung, Fengal) or there is no grid (live).
+Live feeds   services/live_feeds.py, GET /api/live/overview: Open-Meteo forecast (current wind kt/dir, gust, MSL pressure, temp, hourly rain →
+             24 h) on a 3° India grid (132 pts, core/hydro.INDIA_GRID) + GloFAS (Open-Meteo Flood API) for 20 gauges (core/hydro.GAUGES;
+             cells + thresholds in app/data/gauges.json from scripts/build_gauges.py: p50/p90/p98/p99.8 of 2023-24 daily flow = normal/
+             warning/danger/extreme — DERIVED, not CWC marks). Severity NORMAL/WARNING/DANGER/EXTREME_DANGER, trend ±10 % over 2 days,
+             forecast_7d + past_3d. Cache: memory + LIVE_CACHE_PATH (/tmp in the container), TTL 1 h (keeps far below Open-Meteo's
+             10k/day, 5k/h free limits — build_gauges hit 429 once); fallback = committed app/data/live_snapshot.json (scripts/snapshot_live.py).
+             Optional GOOGLE_FLOOD_API_KEY: floodStatus:searchLatestFloodStatusByArea (regionCode IN) + gauges:queryGaugeForecasts —
+             written from the docs, NEVER RUN (no key). GloFAS gauges are labelled "GloFAS v4 via Open-Meteo", not Google.
+Loaders      scripts/load_archive.py [--only id] [--offline]: IBTrACS (Fengal 87 pts peak 45 kt CS; Dana 39 pts 60 kt SCS), Open-Meteo archive
+             (ECMWF IFS) grid per preset, GloFAS rivers (normal = median of 30 days before). Weather point names prefixed "<id>:".
+Dashboard    ScenarioMenu (top right: LIVE INDIA MONITOR / SIMULATION badge, dropdown with live + 5 disasters and data-derived metric lines),
+             RegionChips (All India, Chennai tactical, Kerala, Karnataka, Odisha coast, Assam), WeatherOverlay.jsx (2 canvases over MapLibre:
+             bilinear heat field wind/rain 24 h/gust/pressure, fades at grid edge; ~2,000 wind particles; WeatherSwitcher pills + colour scale +
+             hover spot readout; map is north-up only), gauge HTML markers (dots below zoom 6.5), Live India tab (gauge list + sparklines),
+             gauge inspector with SVG 7-day chart + dashed thresholds, LiveBar (live bottom dock) vs ReplayDock (scenario chapters),
+             ScenarioCard (archive metrics + Deploy shelters). Live-mode KPIs = gauge counts + max wind/rain; flood scenarios = peak gust etc.
+Tests        test_live.py (gauge rules, presets geometry/times/unique names) → 57 unit tests; smoke 41/41 (+live overview, scenario round trip).
+```
+Sprint 1 / 1.5 state (still true):
 ```
 backend/app/core/         pure-Python logic, 45 unit tests passing (python -m unittest discover -s tests, from backend/)
   allocator.py            groups never split, capacity respected, highest hazard first, rebalance keeps valid assignments (pass 1) before placing newcomers;
@@ -97,7 +128,7 @@ dashboard/                React 19 + MapLibre 6 (plain JS, Vite 8). `npm --prefi
 docker-compose.yml        db (postgis 16-3.4) + api + graphhopper (volume ghcache; map from ./data/osm); all three `restart: unless-stopped` (db was missing it: after a Windows reboot api crash-looped on "failed to resolve host 'db'")
 data/ (git-ignored)       osm/southern-zone.osm.pbf (Geofabrik, 6 Oct 2026) → osm/chennai.osm.pbf (bbox 79.90,12.65,80.40,13.40; 23 MB; osmium in a debian container); raw/ = IBTrACS + Open-Meteo + GloFAS caches
 ```
-**Fresh demo setup:** `docker compose down -v && docker compose up -d --build`, then `python scripts/load_michaung.py --offline`, then `python scripts/seed_demo.py` (then `python scripts/simulate.py --people 200`). Smoke test pollutes the DB, so reset before seeding; to keep the GraphHopper graph, reset only the DB: `docker compose rm -sf api db && docker volume rm suraksha-setu_dbdata && docker compose up -d`.
+**Fresh demo setup:** `docker compose down -v && docker compose up -d --build`, then `python scripts/load_michaung.py --offline`, then `python scripts/seed_demo.py` (then `python scripts/simulate.py --people 200`, then `python scripts/load_archive.py --offline`). seed/simulate leave the center in Michaung mode; pick "Live India" in the dashboard (or POST /api/scenarios/select {"id":"live"}) before a demo that should open live. Smoke test pollutes the DB, so reset before seeding; to keep the GraphHopper graph, reset only the DB: `docker compose rm -sf api db && docker volume rm suraksha-setu_dbdata && docker compose up -d`.
 
 Data facts (verified): Michaung has 49 track points; peak 55 kt, SCS, 986 hPa (IMD); closest ~74 km from Chennai on 4 Dec 06Z. ECMWF IFS archive (pinned `models=ecmwf_ifs`) gives 190–235 mm on 4 Dec IST. GloFAS cells: Adyar 13.025,80.225 (normal 30.8 → peak 694 on 5 Dec), Cooum 13.075,80.225 (20.8 → 589), Kosasthalaiyar 13.225,80.275 (47.9 → 2079 on 6 Dec). Pallikaranai has no GloFAS channel, so it uses the nearest channel cell 12.925,80.175 (inflow catchment, 11.8 → 160). River obs are stamped at day start (GloFAS is a forecast product, known in advance). City severity peaks ~4 Dec 12Z (17:30 IST).
 
@@ -121,6 +152,9 @@ Known gaps / to do:
 - Dwell rule changed (user told): WATCH after 2 h in a hazard zone, RESCUE after ~4.5 h in a 90% zone (DWELL_THRESHOLD 2 h, CAP 6 h, 10 + up to 15 pts). Was RESCUE after ~1 h.
 - ~~Still to build on the dashboard~~ all 5 done + verified in the browser pane 15 Oct: login, shelter supply edits + special-needs counts, hazard polygon drawing + apply suggested severity, road-risk layer/popup/panel, SMS & sensor feed. Fixed on the way: supply buttons used a stale state closure (now functional setState).
 - Sprint 1.5 dashboard redesign verified 15 Oct at 1024/1366/1600/1920 px (no clipped top-bar text, no page scroll, legend and replay dock never overlap): tabs, shelter select, 2-point route (+ detour after block), chapter jump, Esc, demo SMS, sensor spike/reset. Map popups now only for citizens, grid cells and track points; everything else opens in the inspector.
+- 17 Oct: Claude's browser pane throttles to ~2 fps when the window is in the background, so camera animations finish late; wait before reading map state.
+- Live gauges on 17 Oct were all NORMAL (post-monsoon); Krishna at Vijayawada reads ~1 m³/s (GloFAS cell below the barrage) and shows "<0.1×". Real data, not a bug.
+- Simulated citizens exist only for Michaung. Fengal/Kerala/Assam/Dana have zones, track, weather, rivers and a deployable DEMO shelter plan, but no people (simulate.py reuses phone numbers, so running it again per scenario would merge citizens across emergencies — needs its own numbering first).
 - Dashboard map canvas does not repaint while the browser pane is hidden, so screenshots of the map can be stale; verify map state with `window.__map` (dev) / queryRenderedFeatures instead.
 
 ## Schedule (deadline 24 Oct)
@@ -130,7 +164,7 @@ Known gaps / to do:
 | 8 Oct | ✅ rescue-task ids stable; ✅ Flutter + Android toolchain; ✅ dashboard v1 (all layers, map tools, shelter/road/hazard actions, rescue queue, reconciliation, SMS call-backs); ✅ early simulator; ✅ SOS-reason bug fixed |
 | 9–11 Oct | Dashboard: visual check + polish, login, remaining features (see known gaps); start Flutter app early if dashboard is done |
 | 12–15 Oct | (planned: Flutter app) — actually: 15 Oct Sprint 1 ✅ all backend + dashboard gaps closed (db restart, unsafe shelters, parallel routing, road-risk model + layer, apply severity, auth, supplies/needs, hazard drawing, SMS/sensor feed). **Flutter starts 16 Oct, ~4 days behind plan** |
-| 16–17 Oct | Wire allocator rebalancing + detector into UI end-to-end |
+| 16–17 Oct | (planned: wire allocator + detector into UI) — actually: 17 Oct Sprint 1.8 ✅ live All-India monitor + 5-disaster archive. **Flutter app still not started (17 Oct, 7 days to deadline)** |
 | 18 Oct | SMS gateway app/phone + feature-phone commands |
 | 19–20 Oct | ESP32 + LoRa sensor node → dashboard; road risk model |
 | 21 Oct | Simulator (~2,000 citizens) + full end-to-end run |

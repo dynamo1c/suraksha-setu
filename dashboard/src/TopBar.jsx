@@ -1,6 +1,7 @@
 // Zone 1: brand + emergency state, live reconciliation KPIs, storm telemetry, camera and access.
 import { useState } from 'react'
 import { DEFAULT_KEY, api, checkKey } from './api'
+import { ScenarioMenu } from './LivePanels'
 import { ErrorLine, Icon, useAction } from './ui'
 
 function EmergencyPill({ emergency, loading, onDeclare, refresh }) {
@@ -79,7 +80,7 @@ function AccessPill({ officialKey, onKey }) {
   )
 }
 
-export default function TopBar({ data, officialKey, onKey, onTab, onFit, onDeclare, refresh }) {
+export default function TopBar({ data, live, scenario, officialKey, onKey, onTab, onFit, onDeclare, refresh, onSwitched }) {
   const rec = data.recon
   const n = rec?.counts || {}
   const total = rec?.total || 0
@@ -99,7 +100,27 @@ export default function TopBar({ data, officialKey, onKey, onTab, onFit, onDecla
       <EmergencyPill emergency={data.emergency} loading={data.clock === undefined} onDeclare={onDeclare} refresh={refresh} />
 
       <nav className="kpis" aria-label="Live reconciliation">
-        {rec ? (
+        {scenario?.id === 'live' ? (
+          <>
+            <Kpi label="GAUGES NORMAL" short="NORMAL" tone="green" value={live?.summary.gauges.NORMAL ?? '-'} onClick={() => onTab('live')} title="River gauges at normal flow" />
+            <Kpi label="GAUGES WARNING" short="WARNING" tone="amber" value={live?.summary.gauges.WARNING ?? '-'} onClick={() => onTab('live')} />
+            <Kpi label="DANGER / EXTREME" short="DANGER+" tone="red"
+                 value={live ? `${live.summary.gauges.DANGER} / ${live.summary.gauges.EXTREME_DANGER}` : '-'} onClick={() => onTab('live')} />
+            <Kpi label="MAX WIND" short="MAX WIND" value={live?.summary.max_wind_kt != null ? Math.round(live.summary.max_wind_kt) : '-'} sub="kt" title="Strongest wind on the India grid now" />
+            <Kpi label="MAX RAIN 24 H" short="RAIN 24 H" value={live?.summary.max_rain_24h_mm != null ? Math.round(live.summary.max_rain_24h_mm) : '-'} sub="mm" title="Most rain in the last 24 h on the India grid" />
+          </>
+        ) : scenario && !scenario.tactical && !(rec?.total) ? (
+          <>
+            {scenario.metrics.peak_wind_kt
+              ? <Kpi label="PEAK WIND" short="PEAK WIND" value={Math.round(scenario.metrics.peak_wind_kt)} sub="kt" title="Peak sustained wind on the IBTrACS track" />
+              : <Kpi label="PEAK GUST" short="PEAK GUST" value={scenario.metrics.max_gust_kt ?? '-'} sub="kt" title="Strongest gust on the weather grid (no cyclone track)" />}
+            <Kpi label="WETTEST DAY" short="WETTEST DAY" tone="amber" value={scenario.metrics.max_daily_rain_mm ?? '-'} sub="mm" title="Most rain in one day at one grid point" />
+            <Kpi label="PEAK RIVER" short="PEAK RIVER" tone="red" value={scenario.metrics.peak_river ? `${scenario.metrics.peak_river.times_normal}×` : '-'}
+                 title={scenario.metrics.peak_river?.name} onClick={() => onTab('intel')} />
+            <Kpi label="SHELTERS" short="SHELTERS" tone="green" value={scenario.metrics.shelters ?? 0} onClick={() => onTab('shelters')} />
+            <Kpi label="HAZARD ZONES" short="ZONES" value={data.hazards?.length ?? 0} onClick={() => onTab('intel')} />
+          </>
+        ) : rec ? (
           <>
             <Kpi label="REGISTERED" short="TOTAL" value={total.toLocaleString('en-IN')}
                  sub={`${rec.households ?? '-'} hh`}
@@ -125,7 +146,9 @@ export default function TopBar({ data, officialKey, onKey, onTab, onFit, onDecla
       </div>
 
       <div className="top-actions">
-        <button className="btn-ghost" onClick={onFit} title="Fit Chennai"><Icon name="fit" size={14} /><span className="label">Fit Chennai</span></button>
+        <ScenarioMenu scenarios={data.scenarios} officialKey={officialKey} onSwitched={onSwitched} />
+        <button className="btn-ghost" onClick={onFit} title="Fit the current region"><Icon name="fit" size={14} />
+          <span className="label">{scenario?.id === 'live' ? 'Fit India' : 'Fit region'}</span></button>
         <AccessPill officialKey={officialKey} onKey={onKey} />
       </div>
     </header>

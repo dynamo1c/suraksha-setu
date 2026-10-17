@@ -83,12 +83,31 @@ def _active_flag(at, other, em: m.Emergency, now) -> bool:
     return at is not None and em.declared_at <= at <= now and not (other is not None and at < other <= now)
 
 
+def _other_emergency_people(db: Session, em: m.Emergency) -> set[int]:
+    """Citizens tracked in another emergency but never in this one (e.g. Michaung's simulated
+    citizens while another archive scenario is active). They are not part of this emergency."""
+    elsewhere = set(db.scalars(select(m.Ping.citizen_id).where(m.Ping.emergency_id != em.id).distinct()).all())
+    if not elsewhere:
+        return set()
+    here = set(db.scalars(select(m.Ping.citizen_id).where(m.Ping.emergency_id == em.id).distinct()).all())
+    return elsewhere - here
+
+
 def person_statuses(db: Session, em: m.Emergency, zones: list[st.HazardZone]) -> list[st.PersonStatus]:
     now = clock.now()
     pings = _pings_by_citizen(db, em)
     inside = checked_in(db, em)
+    skip = _other_emergency_people(db, em)
     people = []
     for c in db.scalars(select(m.Citizen)).all():
+        if c.id in skip:
+            continue
+        # Never pinged here, but sent HELP / SAFE that belongs to another emergency (e.g. an SMS-only
+        # feature phone in Michaung while another scenario is active): not part of this one either.
+        flagged = c.sos_at is not None or c.marked_safe_at is not None
+        if c.id not in pings and flagged and not (_active_flag(c.sos_at, c.marked_safe_at, em, now)
+                                                   or _active_flag(c.marked_safe_at, c.sos_at, em, now)):
+            continue
         hist = pings.get(c.id, [])
         last = hist[-1] if hist else None
         people.append(st.PersonStatus(
@@ -125,8 +144,8 @@ def run_allocation(db: Session, em: m.Emergency) -> dict:
 
     members: dict[str, list[st.PersonStatus]] = defaultdict(list)
     for c in db.scalars(select(m.Citizen)).all():
-        p = people[str(c.id)]
-        if c.id in inside or p.marked_safe or p.last_location is None:
+        p = people.get(str(c.id))
+        if p is None or c.id in inside or p.marked_safe or p.last_location is None:
             continue
         members[unit_key(c)].append(p)
 
@@ -249,9 +268,13 @@ def assessments_now(db: Session, em: m.Emergency) -> tuple[list[st.PersonStatus]
 def reconciliation(db: Session, em: m.Emergency):
     _, assessments = assessments_now(db, em)
     citizens = db.scalars(select(m.Citizen)).all()
-    return reconcile(
+    inside = {str(cid) for cid in checked_in(db, em)}
+    rec = reconcile(
         assessments,
-        {str(cid) for cid in checked_in(db, em)},
+        inside,
         {str(c.id): c.home_pincode or "unknown" for c in citizens},
         {str(c.id): str(c.group_id) for c in citizens if c.group_id},
     )
+    tracked = set(assessments) | inside
+    rec.households = len({f"g:{c.group_id}" if c.group_id else f"c:{c.id}" for c in citizens if str(c.id) in tracked})
+    return rec

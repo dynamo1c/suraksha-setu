@@ -1,0 +1,202 @@
+{
+ "adyar-chennai": {
+  "cell_lat": 13.025,
+  "cell_lon": 80.225,
+  "years": "2023-2024",
+  "normal": 4.66,
+  "warning": 31.58,
+  "danger": 105.58,
+  "extreme": 607.86,
+  "record_max": 694.0
+ },
+ "cooum-chennai": {
+  "cell_lat": 13.075,
+  "cell_lon": 80.225,
+  "years": "2023-2024",
+  "normal": 4.14,
+  "warning": 23.89,
+  "danger": 80.93,
+  "extreme": 462.18,
+  "record_max": 589.2
+ },
+ "kosa-ennore": {
+  "cell_lat": 13.225,
+  "cell_lon": 80.275,
+  "years": "2023-2024",
+  "normal": 6.28,
+  "warning": 69.79,
+  "danger": 353.24,
+  "extreme": 1450.12,
+  "record_max": 2078.7
+ },
+ "pallikaranai": {
+  "cell_lat": 12.925,
+  "cell_lon": 80.175,
+  "years": "2023-2024",
+  "normal": 1.94,
+  "warning": 11.88,
+  "danger": 23.19,
+  "extreme": 118.0,
+  "record_max": 160.1
+ },
+ "cauvery-trichy": {
+  "cell_lat": 10.825,
+  "cell_lon": 78.675,
+  "years": "2023-2024",
+  "normal": 321.11,
+  "warning": 1060.7,
+  "danger": 1889.62,
+  "extreme": 2425.99,
+  "record_max": 2534.1
+ },
+ "cauvery-krs": {
+  "cell_lat": 12.425,
+  "cell_lon": 76.675,
+  "years": "2023-2024",
+  "normal": 58.7,
+  "warning": 305.9,
+  "danger": 974.89,
+  "extreme": 1169.87,
+  "record_max": 1041.3
+ },
+ "krishna-vijayawada": {
+  "cell_lat": 16.475,
+  "cell_lon": 80.625,
+  "years": "2023-2024",
+  "normal": 308.74,
+  "warning": 5583.7,
+  "danger": 16449.28,
+  "extreme": 25680.62,
+  "record_max": 26362.3
+ },
+ "godavari-rajahmundry": {
+  "cell_lat": 16.925,
+  "cell_lon": 81.725,
+  "years": "2023-2024",
+  "normal": 661.22,
+  "warning": 13962.68,
+  "danger": 34993.53,
+  "extreme": 55342.73,
+  "record_max": 57410.6
+ },
+ "periyar-aluva": {
+  "cell_lat": 10.125,
+  "cell_lon": 76.325,
+  "years": "2023-2024",
+  "normal": 187.36,
+  "warning": 594.66,
+  "danger": 885.77,
+  "extreme": 1087.97,
+  "record_max": 1165.8
+ },
+ "chaliyar-mavoor": {
+  "cell_lat": 11.275,
+  "cell_lon": 75.925,
+  "years": "2023-2024",
+  "normal": 104.2,
+  "warning": 370.54,
+  "danger": 670.14,
+  "extreme": 914.15,
+  "record_max": 1012.9
+ },
+ "tungabhadra-kurnool": {
+  "cell_lat": 15.825,
+  "cell_lon": 78.025,
+  "years": "2023-2024",
+  "normal": 87.31,
+  "warning": 668.88,
+  "danger": 3040.08,
+  "extreme": 7683.63,
+  "record_max": 8952.6
+ },
+ "brahmaputra-guwahati": {
+  "cell_lat": 26.175,
+  "cell_lon": 91.675,
+  "years": "2023-2024",
+  "normal": 9353.06,
+  "warning": 30901.94,
+  "danger": 41341.85,
+  "extreme": 56667.06,
+  "record_max": 61658.5
+ },
+ "brahmaputra-dibrugarh": {
+  "cell_lat": 27.525,
+  "cell_lon": 94.875,
+  "years": "2023-2024",
+  "normal": 4612.18,
+  "warning": 15558.65,
+  "danger": 21368.83,
+  "extreme": 28016.21,
+  "record_max": 31044.6
+ },
+ "mahanadi-cuttack": {
+  "cell_lat": 20.475,
+  "cell_lon": 85.875,
+  "years": "2023-2024",
+  "normal": 869.96,
+  "warning": 8183.65,
+  "danger": 13896.01,
+  "extreme": 19985.98,
+  "record_max": 22232.1
+ },
+ "ganga-patna": {
+  "cell_lat": 25.625,
+  "cell_lon": 85.125,
+  "years": "2023-2024",
+  "normal": 2459.37,
+  "warning": 27288.77,
+  "danger": 39663.35,
+  "extreme": 47596.02,
+  "record_max": 41685.9
+ },
+ "kosi-baltara": {
+  "cell_lat": 25.525,
+  "cell_lon": 86.725,
+  "years": "2023-2024",
+  "normal": 858.01,
+  "warning": 6122.5,
+  "danger": 8486.91,
+  "extreme": 12297.42,
+  "record_max": 13771.1
+ },
+ "yamuna-delhi": {
+  "cell_lat": 28.675,
+  "cell_lon": 77.175,
+  "years": "2023-2024",
+  "normal": 162.68,
+  "warning": 858.01,
+  "danger": 1271.34,
+  "extreme": 1525.61,
+  "record_max": 1464.5
+ },
+ "ganga-varanasi": {
+  "cell_lat": 25.325,
+  "cell_lon": 83.025,
+  "years": "2023-2024",
+  "normal": 953.99,
+  "warning": 9570.94,
+  "danger": 18706.12,
+  "extreme": 24766.55,
+  "record_max": 25233.8
+ },
+ "narmada-bharuch": {
+  "cell_lat": 21.725,
+  "cell_lon": 72.975,
+  "years": "2023-2024",
+  "normal": 208.89,
+  "warning": 5034.01,
+  "danger": 7300.3,
+  "extreme": 9707.78,
+  "record_max": 10114.8
+ },
+ "sabarmati-ahmedabad": {
+  "cell_lat": 22.975,
+  "cell_lon": 72.525,
+  "years": "2023-2024",
+  "normal": 8.44,
+  "warning": 68.02,
+  "danger": 317.5,
+  "extreme": 1444.55,
+  "record_max": 1785.5
+ }
+}

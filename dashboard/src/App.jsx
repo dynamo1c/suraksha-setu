@@ -1,26 +1,38 @@
-// Suraksha Setu command center: top bar, map with floating tools / layers / replay dock,
+// Suraksha Setu command center: top bar, map with floating tools / layers / weather / timeline,
 // and the operations dock on the right (selected-item inspector + 5 tabs).
-import { useState } from 'react'
+// Two modes: the live All-India monitor, or a past disaster replayed from the archive.
+import { useEffect, useMemo, useState } from 'react'
 import Inspector from './Inspector'
 import Legend from './Legend'
+import { LiveBar, LiveTab, RegionChips, ScenarioCard } from './LivePanels'
 import { ToolPanel, ToolRail, useMapTools } from './MapTools'
 import MapView from './MapView'
 import ReplayDock from './ReplayDock'
 import TopBar from './TopBar'
-import { getKey, setKey, useLiveData } from './api'
+import WeatherOverlay, { WeatherSwitcher } from './WeatherOverlay'
+import { api, getKey, inBbox, setKey, useLiveData, useLiveOverview } from './api'
 import { FeedTab, RescueTab, RoadsTab, SheltersTab } from './ops'
 import { IntelTab } from './panels'
+
+const bounds = ([w, s, e, n]) => [[w, s], [e, n]]
+const DEFAULT_TAB = { live: 'live', michaung_2023: 'rescue' }
 
 export default function App() {
   const [officialKey, setOfficialKey] = useState(getKey())
   const { data, error, refresh } = useLiveData(5000, officialKey)
   const [focus, setFocus] = useState(null)
   const [selected, setSelectedState] = useState(null)
-  const [tab, setTab] = useState('rescue')
+  const [tab, setTab] = useState('live')
   const [hidden, setHidden] = useState({ grid: true })
+  const [weather, setWeather] = useState('wind')
+  const [map, setMap] = useState(null)
   const tools = useMapTools(refresh)
   const em = data.emergency
   const locked = !officialKey
+  const mode = data.scenarios?.current
+  const scenario = data.scenarios?.scenarios?.find((s) => s.id === mode)
+  const isLive = mode === 'live'
+  const live = useLiveOverview(isLive)
   const fly = (f) => setFocus({ ...f, t: Date.now() })
   const onKey = (k) => {
     setKey(k)
@@ -31,33 +43,63 @@ export default function App() {
     if (s && s.layer === 'risk') setTab('roads')
   }
 
+  // A new mode: its camera, its default tab, nothing selected.
+  useEffect(() => {
+    if (!scenario) return
+    setFocus({ kind: 'bounds', bounds: bounds(scenario.bbox), t: Date.now() })
+    setTab(DEFAULT_TAB[scenario.id] || 'intel')
+    setSelectedState(null)
+  }, [mode]) // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Shelters of the region on screen (live mode: all, they stand by).
+  const shelters = useMemo(() => (data.shelters || []).filter((s) => isLive || !scenario || inBbox(s.lat, s.lon, scenario.bbox)),
+    [data.shelters, isLive, scenario])
+  const view = useMemo(() => ({ ...data, shelters, live: isLive ? live : null }), [data, shelters, isLive, live])
+  const chennaiShelters = (data.shelters || []).filter((s) => inBbox(s.lat, s.lon, [79.95, 12.75, 80.4, 13.3])).length
+
   const highRisk = (data.risk?.corridors || []).filter((c) => (c.level === 'HIGH' || c.level === 'SEVERE') && !c.block_id).length
+  const warnGauges = live ? live.gauges.filter((g) => g.severity !== 'NORMAL' || g.forecast_severity !== 'NORMAL').length : 0
   const tabs = [
+    ...(isLive ? [['live', 'Live India', warnGauges, 'amber']] : []),
     ['rescue', 'Rescue', data.tasks?.length || 0, 'red'],
-    ['shelters', 'Shelters', data.shelters?.length || 0, ''],
+    ['shelters', 'Shelters', shelters.length, ''],
     ['roads', 'Roads', highRisk, highRisk ? 'amber' : ''],
     ['feed', 'SMS & IoT', (data.feed?.length || 0), ''],
-    ['intel', 'Hazards & Intel', null, ''],
+    ...(isLive ? [] : [['intel', 'Hazards & Intel', null, '']]),
   ]
   const blockedCount = (data.roads || []).filter((r) => r.status === 'blocked' || r.status === 'flooded').length
   const common = { refresh, onSelect: setSelected, onFly: fly, selected }
+  const michaung = () => api('POST', '/api/scenarios/select', { id: 'michaung_2023' }).then(refresh).catch((e) => window.alert(e.message))
 
   return (
     <div className="cc">
-      <TopBar data={data} officialKey={officialKey} onKey={onKey} onTab={setTab} refresh={refresh}
-              onFit={() => fly({ kind: 'city' })} onDeclare={() => tools.setTool('emergency')} />
+      <TopBar data={data} live={live} scenario={scenario} officialKey={officialKey} onKey={onKey} onTab={setTab} refresh={refresh}
+              onFit={() => scenario && fly({ kind: 'bounds', bounds: bounds(scenario.bbox) })} onDeclare={() => tools.setTool('emergency')}
+              onSwitched={refresh} />
       <div className="cc-body">
         <main className="cc-map">
-          <MapView data={data} focus={focus} tool={tools.tool} onMapClick={tools.onMapClick} onSelect={setSelected}
+          <MapView data={view} focus={focus} tool={tools.tool} onMapClick={tools.onMapClick} onSelect={setSelected} onMap={setMap}
                    selected={selected} draft={tools.draft} routes={tools.routeLines} hidden={hidden} />
+          {isLive && <WeatherOverlay map={map} grid={live?.grid} layer={weather} />}
           <ToolRail t={tools} emergency={em} />
           <ToolPanel t={tools} blockedCount={blockedCount} />
-          <Legend hidden={hidden} setHidden={setHidden} data={data} />
-          <ReplayDock clock={data.clock} onChange={refresh} />
+          {!tools.tool && <RegionChips onFly={fly} shelters={chennaiShelters} />}
+          <div className="left-stack">
+            {isLive && <WeatherSwitcher map={map} grid={live?.grid} layer={weather} setLayer={setWeather}
+                                        status={live ? `live ${new Date(live.fetched_at?.weather || live.generated_at).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' })}` : 'loading'} />}
+            <Legend hidden={hidden} setHidden={setHidden} data={view} isLive={isLive} />
+          </div>
+          {isLive ? (
+            <LiveBar live={live} layer={weather} canSimulate={!locked}
+                     onChennai={() => fly({ kind: 'bounds', bounds: [[79.95, 12.75], [80.4, 13.3]] })} onMichaung={michaung} />
+          ) : (
+            <ReplayDock clock={data.clock} onChange={refresh} chapters={scenario?.chapters || []}
+                        title={scenario ? `${scenario.short} · ${scenario.when}` : ''} />
+          )}
           {error && <div className="map-banner" style={{ background: 'var(--red)' }}>{error}</div>}
         </main>
         <aside className="dock" aria-label="Operations">
-          <Inspector selected={selected} data={data} refresh={refresh} onClose={() => setSelectedState(null)} onFly={fly} />
+          <Inspector selected={selected} data={view} refresh={refresh} onClose={() => setSelectedState(null)} onFly={fly} />
           <nav className="tabs" role="tablist">
             {tabs.map(([k, label, n, tone]) => (
               <button key={k} role="tab" aria-selected={tab === k} className={`tab ${tab === k ? 'on' : ''}`} onClick={() => setTab(k)}>
@@ -66,13 +108,17 @@ export default function App() {
             ))}
           </nav>
           <div className="tab-body">
+            {tab === 'live' && <LiveTab live={live} {...common} />}
             {tab === 'rescue' && <RescueTab tasks={data.tasks} callbacks={data.callbacks} emergency={em} locked={locked} {...common} />}
-            {tab === 'shelters' && <SheltersTab shelters={data.shelters} {...common} />}
+            {tab === 'shelters' && <SheltersTab shelters={shelters} {...common} />}
             {tab === 'roads' && <RoadsTab risk={data.risk} roads={data.roads} {...common} />}
             {tab === 'feed' && <FeedTab sensors={data.sensors} feed={data.feed} locked={locked} {...common} />}
             {tab === 'intel' && (
-              <IntelTab hazards={data.hazards} severity={data.severity} storm={data.storm} rivers={data.rivers} emergency={em}
-                        onDrawHazard={() => tools.setTool('hazard')} onShowTrack={() => fly({ kind: 'storm' })} {...common} />
+              <>
+                {scenario && !scenario.tactical && <ScenarioCard s={scenario} refresh={refresh} onFly={fly} />}
+                <IntelTab hazards={data.hazards} severity={data.severity} storm={data.storm} rivers={data.rivers} emergency={em}
+                          onDrawHazard={() => tools.setTool('hazard')} onShowTrack={() => fly({ kind: 'storm' })} {...common} />
+              </>
             )}
           </div>
         </aside>

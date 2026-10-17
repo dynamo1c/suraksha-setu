@@ -14,9 +14,9 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from .config import settings
 from .db import SessionLocal, init_db
-from .routers import citizens, data, gateway, official
+from .routers import citizens, data, gateway, modes, official
 from .routers.common import official_key_ok
-from .services import clock, engine, live
+from .services import clock, engine, live, live_feeds, scenario
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 log = logging.getLogger("suraksha")
@@ -46,7 +46,9 @@ async def lifespan(app: FastAPI):
     init_db()
     with SessionLocal() as db:
         engine.load_clock(db)          # resume a replay that was running before a restart
-    log.info("clock: %s", clock.status())
+        scenario.load(db)              # live monitor or which past disaster
+    live_feeds.warm()
+    log.info("mode: %s, clock: %s", scenario.current(), clock.status())
     live.bind_loop(asyncio.get_running_loop())
     task = asyncio.create_task(_detector_loop())
     log.info("Suraksha Setu API ready")
@@ -63,6 +65,7 @@ app.include_router(citizens.router)
 app.include_router(official.router)
 app.include_router(gateway.router)
 app.include_router(data.router)
+app.include_router(modes.router)
 
 
 @app.get("/api/health")

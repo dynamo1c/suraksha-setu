@@ -15,6 +15,11 @@ class Settings(BaseSettings):
     # Passcode for the official dashboard (X-Official-Key header). Demo default; change it in
     # .env for any real deployment. An empty value turns the check off (local development only).
     official_key: str = "suraksha2026"
+    # Live All-India feeds (services/live_feeds.py). Google's Flood Forecasting API is optional.
+    google_flood_api_key: str = ""
+    live_cache_path: str = "/tmp/suraksha_live_cache.json"
+    live_weather_ttl_s: int = 3600       # Open-Meteo models update hourly; also keeps us far below its free daily limit
+    live_flood_ttl_s: int = 3600         # GloFAS is daily
 
 
 settings = Settings()

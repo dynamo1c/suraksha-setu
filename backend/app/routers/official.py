@@ -13,7 +13,7 @@ from .. import models as m
 from ..core import road_risk as rr
 from ..core import stranded as st
 from ..db import get_db
-from ..services import clock, engine, live, routing
+from ..services import clock, engine, live, routing, scenario
 from ..services.geom import circle_wkt, point_wkt, polygon_wkt, to_geojson_polygon, to_latlon
 from .common import OFFICIAL, detect_in_background, rebalance_in_background
 from .data import road_risks, zone_severities
@@ -29,6 +29,7 @@ class EmergencyIn(BaseModel):
     name: str
     kind: str = "cyclone"
     zone: LatLonList = Field(min_length=3)
+    scenario: Optional[str] = None          # core/scenarios.py id; default = the current mode
 
 
 class HazardIn(BaseModel):
@@ -41,9 +42,12 @@ class HazardIn(BaseModel):
 
 @router.post("/emergencies", dependencies=OFFICIAL)
 def declare(body: EmergencyIn, db: Session = Depends(get_db)):
+    if body.scenario:
+        scenario.enter_for_declare(db, body.scenario)
     for old in db.scalars(select(m.Emergency).where(m.Emergency.active.is_(True))).all():
         old.active, old.ended_at = False, clock.now()
-    em = m.Emergency(name=body.name, kind=body.kind, zone=polygon_wkt(body.zone), declared_at=clock.now())
+    em = m.Emergency(name=body.name, kind=body.kind, zone=polygon_wkt(body.zone), declared_at=clock.now(),
+                     scenario=scenario.current())
     db.add(em)
     db.commit()
     live.publish("emergency_declared", {"id": em.id, "name": em.name, "kind": em.kind})
@@ -66,7 +70,7 @@ def get_active(db: Session = Depends(get_db)):
     em = engine.active_emergency(db)
     if not em:
         return None
-    return {"id": em.id, "name": em.name, "kind": em.kind, "declared_at": em.declared_at,
+    return {"id": em.id, "name": em.name, "kind": em.kind, "declared_at": em.declared_at, "scenario": em.scenario,
             "zone": to_geojson_polygon(em.zone)}
 
 
@@ -349,7 +353,10 @@ def block_risk_corridor(cid: str, bg: BackgroundTasks, db: Session = Depends(get
     existing = _active_risk_blocks(db).get(cid)
     if existing:
         return {"id": existing.id, "already": True}
-    c, r, _ = next(x for x in road_risks(db, clock.now()) if x[0].id == cid)
+    hit = next((x for x in road_risks(db, clock.now()) if x[0].id == cid), None)
+    if hit is None:
+        raise HTTPException(409, "this road is not rated in the current scenario")
+    c, r, _ = hit
     row = _block_corridor(db, c, r)
     db.commit()
     live.publish("road", {"id": row.id, "status": row.status, "source": "ai"})
@@ -523,9 +530,7 @@ def live_feed(limit: int = Query(40, ge=1, le=200), db: Session = Depends(get_db
 @router.get("/ops/reconciliation")
 def reconciliation(db: Session = Depends(get_db)):
     r = engine.reconciliation(db, _need_emergency(db))
-    gids = db.execute(select(m.Citizen.group_id)).scalars().all()
-    households = len({g for g in gids if g}) + sum(1 for g in gids if not g)
-    return {"total": r.total, "households": households, "counts": r.counts, "split_groups": r.split_groups,
+    return {"total": r.total, "households": r.households, "counts": r.counts, "split_groups": r.split_groups,
             "by_area": [a.__dict__ for a in r.by_area]}
 
 

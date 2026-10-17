@@ -1,6 +1,7 @@
 // Zone 5: the selected-item card pinned at the top of the right dock.
 import { useState } from 'react'
 import { SUPPLY_LEVELS, api, fmtIST, shelterFill, shelterTone } from './api'
+import { GaugeBody } from './LivePanels'
 import { Badge, Bar, ErrorLine, Icon, Level, useAction } from './ui'
 
 const levelOf = (s) => (s >= 0.6 ? 'SEVERE' : s >= 0.4 ? 'HIGH' : s >= 0.2 ? 'MODERATE' : 'LOW')
@@ -185,7 +186,7 @@ function SensorBody({ n, busy, run }) {
   )
 }
 
-const KIND = { shelters: 'SHELTER', tasks: 'RESCUE TASK', roads: 'ROAD BLOCK', risk: 'AI ROAD RISK', hazards: 'HAZARD ZONE', sensors: 'FLOOD SENSOR' }
+const KIND = { gauges: 'RIVER GAUGE · FLOOD HUB STYLE', shelters: 'SHELTER', tasks: 'RESCUE TASK', roads: 'ROAD BLOCK', risk: 'AI ROAD RISK', hazards: 'HAZARD ZONE', sensors: 'FLOOD SENSOR' }
 
 export default function Inspector({ selected, data, refresh, onClose, onFly }) {
   const { busy, error, run } = useAction(refresh)
@@ -193,7 +194,13 @@ export default function Inspector({ selected, data, refresh, onClose, onFly }) {
   const { layer, id } = selected
   const find = (list) => (list || []).find((x) => String(x.id) === String(id))
   let title, body, at
-  if (layer === 'shelters') {
+  if (layer === 'gauges') {
+    const g = find(data.live?.gauges)
+    if (!g) return null
+    title = `${g.river} · ${g.name}, ${g.state}`
+    at = { kind: 'point', lat: g.lat, lon: g.lon, zoom: 10 }
+    body = <GaugeBody g={g} />
+  } else if (layer === 'shelters') {
     const s = find(data.shelters)
     if (!s) return null
     title = s.name

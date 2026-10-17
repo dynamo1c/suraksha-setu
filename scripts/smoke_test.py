@@ -204,6 +204,30 @@ check("apply suggested severity refuses without weather data", True)
 rec = call("GET", "/api/ops/reconciliation")
 check("reconciliation counts people", rec["total"] >= 7 and rec["counts"].get("in_shelter") == 1, rec["counts"])
 
+# Live All-India monitor: always answers (live, cached or the committed snapshot).
+ov = call("GET", "/api/live/overview", official=False)
+check("live overview: 20 river gauges with 7-day forecasts + India weather grid",
+      len(ov["gauges"]) == 20 and all(len(g["forecast_7d"]) >= 5 for g in ov["gauges"]) and len(ov["grid"]["points"]) >= 100
+      and ov["status"]["floods"] in ("live", "cached", "snapshot"), ov["status"])
+
+# Past-disaster archive: switching away and back must not touch this emergency's people or tasks.
+scen = call("GET", "/api/scenarios", official=False)
+check("scenario list: live + 5 past disasters", [s["id"] for s in scen["scenarios"]][:2] == ["live", "michaung_2023"]
+      and len(scen["scenarios"]) == 6)
+call("POST", "/api/scenarios/select", {"id": "fengal_2024"}, official=False, expect=401)
+before = (call("GET", "/api/ops/reconciliation")["total"], sorted(t["id"] for t in call("GET", "/api/ops/rescue-tasks")))
+sel = call("POST", "/api/scenarios/select", {"id": "fengal_2024"})
+fengal = call("GET", "/api/ops/reconciliation")
+check("switch to Cyclone Fengal: own emergency + zones, none of this test's people",
+      sel["current"] == "fengal_2024" and call("GET", "/api/emergencies/active")["scenario"] == "fengal_2024"
+      and len(call("GET", "/api/hazards")) == 4 and fengal["total"] < before[0], (sel, fengal["total"]))
+call("POST", "/api/scenarios/select", {"id": "michaung_2023"}, expect=409)     # not seeded in this test DB
+call("POST", "/api/scenarios/select", {"id": "live"})
+after = (call("GET", "/api/ops/reconciliation")["total"], sorted(t["id"] for t in call("GET", "/api/ops/rescue-tasks")))
+# (Live mode runs on real time, so the detector may add tasks; it must not lose any.)
+check("back to live: same people, every rescue task still there", after[0] == before[0] and set(before[1]) <= set(after[1]),
+      (before, after))
+
 call("DELETE", "/api/ops/clock")
 passed = sum(ok for _, ok in results)
 print(f"\n{passed}/{len(results)} checks passed")

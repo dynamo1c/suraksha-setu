@@ -30,7 +30,7 @@ function FloodZones({ hazards, severity, emergency, refresh, onSelect, onFly, on
             <Icon name="refresh" size={14} /> Apply suggested severity{differs ? ` (${differs} differ)` : ''}
           </button>
           <p className="muted small" style={{ margin: 0 }}>
-            Officials stay in control: zones only change when you press this. Best applied at the 4 Dec 17:30 peak; earlier it lowers the zones.
+            Officials stay in control: zones only change when you press this. Best applied at the event's peak (Michaung: 4 Dec 17:30); earlier it lowers the zones.
           </p>
         </>
       )}

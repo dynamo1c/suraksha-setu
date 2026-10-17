@@ -16,10 +16,11 @@ from sqlalchemy.orm import Session
 
 from .. import models as m
 from ..core import road_risk as rr
+from ..core import scenarios as scn
 from ..core import severity as sv
 from ..core.geo import LatLon, centroid, haversine_m
 from ..db import get_db
-from ..services import clock, engine
+from ..services import clock, engine, scenario
 from ..services.geom import point_wkt, to_latlon, to_ring
 from .common import OFFICIAL
 
@@ -58,6 +59,7 @@ class WeatherObsIn(BaseModel):
 
 class WeatherPointIn(BaseModel):
     name: str
+    region: str = "michaung_2023"           # scenario id (core/scenarios.py)
     lat: float
     lon: float
     obs: list[WeatherObsIn]
@@ -70,6 +72,7 @@ class RiverObsIn(BaseModel):
 
 class RiverIn(BaseModel):
     name: str
+    region: str = "michaung_2023"
     lat: float
     lon: float
     normal_m3s: float = Field(gt=0)
@@ -96,7 +99,7 @@ def import_data(body: ImportIn, db: Session = Depends(get_db)):
     for w in body.weather:
         pt = db.scalars(select(m.WeatherPoint).where(m.WeatherPoint.name == w.name)).first() \
             or m.WeatherPoint(name=w.name)
-        pt.location = point_wkt(w.lat, w.lon)
+        pt.location, pt.region = point_wkt(w.lat, w.lon), w.region
         db.add(pt)
         db.flush()
         db.execute(delete(m.WeatherObs).where(m.WeatherObs.point_id == pt.id))
@@ -104,7 +107,7 @@ def import_data(body: ImportIn, db: Session = Depends(get_db)):
             db.execute(insert(m.WeatherObs), [{"point_id": pt.id, **o.model_dump()} for o in w.obs])
     for r in body.rivers:
         rp = db.scalars(select(m.RiverPoint).where(m.RiverPoint.name == r.name)).first() or m.RiverPoint(name=r.name)
-        rp.location, rp.normal_m3s, rp.note = point_wkt(r.lat, r.lon), r.normal_m3s, r.note
+        rp.location, rp.normal_m3s, rp.note, rp.region = point_wkt(r.lat, r.lon), r.normal_m3s, r.note, r.region
         db.add(rp)
         db.flush()
         db.execute(delete(m.RiverObs).where(m.RiverObs.river_id == rp.id))
@@ -135,11 +138,10 @@ def list_storms(db: Session = Depends(get_db)):
 
 @router.get("/storm")
 def storm_track(storm: Optional[str] = None, db: Session = Depends(get_db)):
-    """Track up to now. `storm` defaults to the most recent storm that has started."""
+    """Track up to now. `storm` defaults to the current scenario's storm (none in live mode)."""
     now = clock.now()
     if storm is None:
-        storm = db.scalars(select(m.StormPoint.storm).where(m.StormPoint.at <= now)
-                           .order_by(m.StormPoint.at.desc())).first()
+        storm = scn.BY_ID[scenario.current()].storm
         if storm is None:
             return {"storm": None, "now": now, "points": [], "latest": None}
     pts = db.scalars(select(m.StormPoint).where(m.StormPoint.storm == storm, m.StormPoint.at <= now)
@@ -151,8 +153,11 @@ def storm_track(storm: Optional[str] = None, db: Session = Depends(get_db)):
 # ---------- weather ----------
 
 def _weather_summary(db: Session, now: datetime) -> dict[int, dict]:
-    """Per weather point: last-24 h rain, heaviest hour and strongest gust in the last 3 h, latest values."""
+    """Per weather point of the current scenario: last-24 h rain, heaviest hour and strongest gust in
+    the last 3 h, latest values. Empty in live mode (live weather is /api/live/overview)."""
     o = m.WeatherObs
+    if scenario.region() is None:
+        return {}
     rain24 = dict(db.execute(select(o.point_id, func.coalesce(func.sum(o.precip_mm), 0))
                              .where(o.at > now - timedelta(hours=24), o.at <= now).group_by(o.point_id)).all())
     recent = {pid: (r1, g) for pid, r1, g in db.execute(
@@ -161,7 +166,8 @@ def _weather_summary(db: Session, now: datetime) -> dict[int, dict]:
     latest = {row.point_id: row for row in db.scalars(
         select(o).distinct(o.point_id).where(o.at <= now).order_by(o.point_id, o.at.desc())).all()}
     out = {}
-    for pt in db.scalars(select(m.WeatherPoint).order_by(m.WeatherPoint.id)).all():
+    for pt in db.scalars(select(m.WeatherPoint).where(m.WeatherPoint.region == scenario.region())
+                         .order_by(m.WeatherPoint.id)).all():
         last = latest.get(pt.id)
         r1, g = recent.get(pt.id, (0.0, 0.0))
         lat, lon = to_latlon(pt.location)
@@ -203,9 +209,12 @@ def weather_series(point_id: int, hours: int = Query(72, ge=1, le=24 * 31), db: 
 
 def _river_latest(db: Session, now: datetime) -> list[tuple[m.RiverPoint, Optional[m.RiverObs]]]:
     o = m.RiverObs
+    if scenario.region() is None:
+        return []
     latest = {row.river_id: row for row in db.scalars(
         select(o).distinct(o.river_id).where(o.at <= now).order_by(o.river_id, o.at.desc())).all()}
-    return [(r, latest.get(r.id)) for r in db.scalars(select(m.RiverPoint).order_by(m.RiverPoint.id)).all()]
+    return [(r, latest.get(r.id)) for r in db.scalars(select(m.RiverPoint).where(m.RiverPoint.region == scenario.region())
+                                                      .order_by(m.RiverPoint.id)).all()]
 
 
 @router.get("/rivers")
@@ -267,10 +276,15 @@ def severity(db: Session = Depends(get_db)):
                  **_rate((c["lat"], c["lon"]), c, readings)} for c in cells]
     zone_out = zone_severities(db, engine.active_emergency(db), now, cells, readings)
     worst = max(cell_out, key=lambda c: c["score"], default=None)
-    return {"now": now, "weights": sv.WEIGHTS, "worst": worst, "cells": cell_out, "zones": zone_out}
+    grid = scn.BY_ID[scenario.current()].grid
+    return {"now": now, "weights": sv.WEIGHTS, "worst": worst, "cells": cell_out, "zones": zone_out,
+            "cell_deg": grid["step"] if grid else 0.1}
 
 
 # ---------- road flood risk ----------
+
+RISK_MAX_CELL_M = 25_000
+
 
 def road_risks(db: Session, now: datetime) -> list[tuple[rr.Corridor, rr.RoadRisk, Optional[dict]]]:
     """(corridor, risk, nearest weather cell) for every key road, at replay-clock `now`."""
@@ -279,6 +293,11 @@ def road_risks(db: Session, now: datetime) -> list[tuple[rr.Corridor, rr.RoadRis
     out = []
     for c in rr.CORRIDORS:
         cell = _nearest(c.middle, cells)
-        rain24, rain1 = (cell["rain_24h_mm"], cell["rain_1h_max_3h_mm"]) if cell else (0.0, 0.0)
-        out.append((c, rr.assess(c, rain24, rain1, readings), cell))
+        if cell is None:                       # no weather grid (live mode): susceptibility only, rated LOW
+            out.append((c, rr.assess(c, 0.0, 0.0, readings), None))
+            continue
+        # A scenario elsewhere in India (Kerala, Assam, Odisha) has no weather near these Chennai roads.
+        if haversine_m(c.middle, (cell["lat"], cell["lon"])) > RISK_MAX_CELL_M:
+            continue
+        out.append((c, rr.assess(c, cell["rain_24h_mm"], cell["rain_1h_max_3h_mm"], readings), cell))
     return out

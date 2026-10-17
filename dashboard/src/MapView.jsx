@@ -2,10 +2,9 @@
 import { useEffect, useRef } from 'react'
 import { LngLatBounds, Map, Marker, NavigationControl, Popup, ScaleControl } from 'maplibre-gl'
 import 'maplibre-gl/dist/maplibre-gl.css'
-import { C, IMD_GRADES, LEVEL_COLORS, PERSON_COLORS, fmtIST, shelterFill } from './api'
+import { C, GAUGE_COLORS, IMD_GRADES, LEVEL_COLORS, PERSON_COLORS, TREND_ARROW, fmtIST, shelterFill } from './api'
 
 export const CHENNAI = [80.2, 13.0] // [lon, lat]
-const CELL_HALF = 0.05 // weather grid is 0.1 degree
 
 // A light, neutral raster canvas so the operational layers stand out. CARTO Positron was the
 // first choice, but its tiles now return an "API KEY REQUIRED" watermark, so the default is Esri's
@@ -41,6 +40,7 @@ const ringCentre = (ring) => {
 }
 
 function toGeoJSON(data) {
+  const CELL_HALF = (data.severity?.cell_deg || 0.1) / 2 // weather grid spacing differs per scenario
   const cells = (data.severity?.cells || []).map((c) => ({
     type: 'Feature',
     geometry: {
@@ -106,6 +106,9 @@ function selectedPoint(sel, data) {
   } else if (sel.layer === 'hazards') {
     const h = find(data.hazards)
     if (h) at = ringCentre(h.area.coordinates[0])
+  } else if (sel.layer === 'gauges') {
+    const g = find(data.live?.gauges)
+    if (g) at = [g.lon, g.lat]
   } else if (sel.layer === 'risk') {
     const c = find(data.risk?.corridors)
     if (c) at = c.line.coordinates[Math.floor(c.line.coordinates.length / 2)]
@@ -246,7 +249,7 @@ export const LAYER_GROUPS = {
   storm: ['track', 'track-points'],
 }
 
-export default function MapView({ data, focus, tool, onMapClick, onSelect, selected, draft, routes, hidden = {} }) {
+export default function MapView({ data, focus, tool, onMapClick, onSelect, selected, draft, routes, hidden = {}, onMap }) {
   const box = useRef(null)
   const map = useRef(null)
   const ready = useRef(false)
@@ -260,7 +263,15 @@ export default function MapView({ data, focus, tool, onMapClick, onSelect, selec
   useEffect(() => {
     const m = new Map({ container: box.current, style: BASE_STYLE, center: CHENNAI, zoom: 10.3, attributionControl: { compact: true } })
     m.addControl(new NavigationControl({ showCompass: false }), 'top-right')
+    // North-up only: the weather canvas assumes an unrotated, unpitched map.
+    m.dragRotate.disable()
+    m.touchZoomRotate.disableRotation()
+    m.keyboard.disableRotation()
     m.addControl(new ScaleControl({ unit: 'metric' }), 'bottom-right')
+    // At country zoom, gauge markers shrink to dots (Chennai has 4 gauges within 30 km).
+    const zoomClass = () => m.getContainer().classList.toggle('zoom-low', m.getZoom() < 6.5)
+    m.on('zoomend', zoomClass)
+    zoomClass()
     m.on('load', () => {
       addLayers(m)
       ready.current = true
@@ -289,6 +300,7 @@ export default function MapView({ data, focus, tool, onMapClick, onSelect, selec
     })
     map.current = m
     if (import.meta.env.DEV) window.__map = m // handy for debugging in the browser console
+    onMap?.(m)
     return () => m.remove()
   }, [])
 
@@ -308,6 +320,20 @@ export default function MapView({ data, focus, tool, onMapClick, onSelect, selec
         el.innerHTML = `<div class="storm-eye"></div><div class="storm-label">${esc(s.grade || 'LOW')} · ${s.wind_kt ?? '-'} kt</div>`
         markers.current.push(new Marker({ element: el }).setLngLat([s.lon, s.lat]).addTo(m))
       }
+      // Live mode: All-India river gauges (Flood Hub style severity + trend), clickable.
+      if (!hidden.gauges) {
+        for (const g of data.live?.gauges || []) {
+          const el = document.createElement('button')
+          el.className = `gauge-tag sev-${g.severity}`
+          el.title = `${g.river} at ${g.name}: ${g.severity.replace('_', ' ').toLowerCase()}, ${g.trend.toLowerCase()}`
+          el.innerHTML = `<i style="background:${GAUGE_COLORS[g.severity]}"></i><span class="lbl">${esc(g.river.split(' ')[0])} ${TREND_ARROW[g.trend]} ${g.ratio_to_normal ?? '-'}×</span>`
+          el.addEventListener('click', (ev) => {
+            ev.stopPropagation()
+            latest.current.onSelect?.({ layer: 'gauges', id: g.id })
+          })
+          markers.current.push(new Marker({ element: el, anchor: 'left', offset: [-5, 0] }).setLngLat([g.lon, g.lat]).addTo(m))
+        }
+      }
       if (!hidden.rivers) {
         for (const r of data.rivers?.rivers || []) {
           const el = document.createElement('div')
@@ -322,7 +348,7 @@ export default function MapView({ data, focus, tool, onMapClick, onSelect, selec
     apply()
     m.on('suraksha:data', apply)
     return () => m.off('suraksha:data', apply)
-  }, [data, selected, hidden.rivers, hidden.storm])
+  }, [data, selected, hidden.rivers, hidden.storm, hidden.gauges])
 
   // Layer switches from the legend.
   useEffect(() => {

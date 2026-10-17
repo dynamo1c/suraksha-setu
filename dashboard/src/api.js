@@ -57,6 +57,7 @@ export const get = (path) => api('GET', path)
 // Everything the map and side panels show, fetched together.
 const SOURCES = {
   clock: '/api/ops/clock',
+  scenarios: '/api/scenarios',
   emergency: '/api/emergencies/active',
   hazards: '/api/hazards',
   shelters: '/api/shelters',
@@ -130,6 +131,23 @@ export function useLiveData(everyMs = 5000, key = '') {
   return { data, error, connected, refresh: () => refresh.current() }
 }
 
+/** Live All-India feeds; the API caches them for an hour, so a slow poll is plenty. */
+export function useLiveOverview(enabled, everyMs = 60000) {
+  const [live, setLive] = useState(null)
+  useEffect(() => {
+    if (!enabled) return undefined
+    let stop = false
+    const load = () => get('/api/live/overview').then((d) => !stop && setLive(d)).catch(() => {})
+    load()
+    const t = setInterval(load, everyMs)
+    return () => {
+      stop = true
+      clearInterval(t)
+    }
+  }, [enabled, everyMs])
+  return live
+}
+
 // ---------- formatting ----------
 
 const IST_OFFSET_MS = 5.5 * 3600 * 1000
@@ -175,6 +193,23 @@ export const PERSON_COLORS = {
 
 export const SUPPLY_LEVELS = ['ok', 'low', 'out', 'unknown']
 export const SUPPLY_COLORS = { ok: C.green, low: C.amber, out: C.red, unknown: '#94A3B8' }
+
+// Google Flood Hub style gauge severities.
+export const GAUGE_COLORS = { NORMAL: C.green, WARNING: C.amber, DANGER: '#EA580C', EXTREME_DANGER: C.red }
+export const GAUGE_LABEL = { NORMAL: 'Normal', WARNING: 'Warning', DANGER: 'Danger', EXTREME_DANGER: 'Extreme danger' }
+export const TREND_ARROW = { RISING: '↑', STEADY: '→', FALLING: '↓' }
+export const GAUGE_RANK = { NORMAL: 0, WARNING: 1, DANGER: 2, EXTREME_DANGER: 3 }
+
+// Camera presets for the region chips: [west, south, east, north].
+export const REGIONS = [
+  ['india', 'All India', [68, 7, 97, 35]],
+  ['chennai', 'Chennai tactical', [79.95, 12.75, 80.4, 13.3]],
+  ['kerala', 'Kerala', [74.8, 8.2, 77.5, 12.9]],
+  ['karnataka', 'Karnataka', [74.0, 11.5, 78.6, 18.5]],
+  ['odisha', 'Odisha coast', [84.5, 19.0, 87.6, 22.6]],
+  ['assam', 'Assam', [89.6, 24.1, 96.1, 28.0]],
+]
+export const inBbox = (lat, lon, [w, s, e, n]) => lon >= w && lon <= e && lat >= s && lat <= n
 
 export const LEVEL_COLORS = {
   LOW: C.green,

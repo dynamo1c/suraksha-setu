@@ -27,6 +27,7 @@ import urllib.request
 
 # Official dashboard passcode (X-Official-Key); same default as the API.
 OFFICIAL_KEY = os.environ.get("SURAKSHA_OFFICIAL_KEY", "suraksha2026")
+SCENARIO = "michaung_2023"       # backend/app/core/scenarios.py
 EMERGENCY_NAME = "Cyclone Michaung - Chennai (DEMO replay)"
 DECLARE_AT = "2023-12-03T12:00:00Z"
 
@@ -112,6 +113,13 @@ class Api:
     def __init__(self, base: str):
         self.base = base.rstrip("/")
 
+    def raw(self, method: str, path: str, body=None):
+        """Like a call, but raises urllib.error.HTTPError instead of exiting."""
+        req = urllib.request.Request(self.base + path, method=method, data=json.dumps(body).encode(),
+                                     headers={"Content-Type": "application/json", "X-Official-Key": OFFICIAL_KEY})
+        with urllib.request.urlopen(req, timeout=60) as r:
+            return json.loads(r.read() or b"null")
+
     def __call__(self, method: str, path: str, body=None):
         req = urllib.request.Request(self.base + path, method=method,
                                      headers={"Content-Type": "application/json", "X-Official-Key": OFFICIAL_KEY},
@@ -143,11 +151,18 @@ def main():
                 sys.exit(f"shelter inside a flood zone: {name} in {hz}")
 
     api("POST", "/api/ops/clock", {"at": args.declare_at, "speed": 1})
+    # Switch the command center to the Michaung scenario first, so an existing Michaung emergency
+    # (and its simulated citizens) is reused instead of declaring a new one.
+    try:
+        api.raw("POST", "/api/scenarios/select", {"id": SCENARIO})
+    except urllib.error.HTTPError as e:
+        if e.code != 409:                     # 409 = not seeded yet, declared below
+            raise
     active = api("GET", "/api/emergencies/active")
     if active and active["name"] == EMERGENCY_NAME:
         em_id, em_note = active["id"], "already active, kept"
     else:
-        em_id = api("POST", "/api/emergencies", {"name": EMERGENCY_NAME, "kind": "cyclone",
+        em_id = api("POST", "/api/emergencies", {"name": EMERGENCY_NAME, "kind": "cyclone", "scenario": SCENARIO,
                                                  "zone": [list(p) for p in EMERGENCY_ZONE]})["id"]
         em_note = f"declared at {args.declare_at}"
     print(f"Emergency #{em_id}: {EMERGENCY_NAME} ({em_note})")

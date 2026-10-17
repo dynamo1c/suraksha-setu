@@ -73,6 +73,7 @@ class Emergency(Base):
     id: Mapped[int] = mapped_column(primary_key=True)
     name: Mapped[str] = mapped_column(String(120))
     kind: Mapped[str] = mapped_column(String(20), default="cyclone")      # cyclone | flood
+    scenario: Mapped[Optional[str]] = mapped_column(String(20), index=True)  # core/scenarios.py id; "live" = declared live
     zone = mapped_column(Geometry("POLYGON", srid=4326))                   # emergency mode applies inside
     active: Mapped[bool] = mapped_column(Boolean, default=True)
     declared_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
@@ -217,6 +218,7 @@ class WeatherPoint(Base):
     __tablename__ = "weather_points"
     id: Mapped[int] = mapped_column(primary_key=True)
     name: Mapped[str] = mapped_column(String(40), unique=True)             # e.g. "12.95N 80.25E"
+    region: Mapped[str] = mapped_column(String(20), default="michaung_2023", index=True)  # scenario id
     location = mapped_column(Geometry("POINT", srid=4326))
 
 
@@ -240,6 +242,7 @@ class RiverPoint(Base):
     __tablename__ = "river_points"
     id: Mapped[int] = mapped_column(primary_key=True)
     name: Mapped[str] = mapped_column(String(60), unique=True)
+    region: Mapped[str] = mapped_column(String(20), default="michaung_2023", index=True)  # scenario id
     location = mapped_column(Geometry("POINT", srid=4326))                 # the GloFAS cell actually used
     normal_m3s: Mapped[float] = mapped_column(Float)                       # pre-event median (baseline)
     note: Mapped[str] = mapped_column(String(200), default="")
