@@ -43,6 +43,11 @@ class RescueViewModel(app: Application) : AndroidViewModel(app) {
 
     private var poller: Job? = null
 
+    init {
+        // The server refused an action / message ("wait for a reply: 6 min left"): always tell the team.
+        viewModelScope.launch { repo.notices.collect { _events.tryEmit(Event(it, error = true)) } }
+    }
+
     /** While the app is in the foreground: one long-poll always open (backoff 2 -> 60 s when offline). */
     fun startLive() {
         if (poller?.isActive == true) return

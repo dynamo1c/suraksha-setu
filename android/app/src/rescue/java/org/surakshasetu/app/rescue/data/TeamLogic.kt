@@ -93,8 +93,32 @@ object TeamLogic {
         )
     }
 
-    /** A message from an "S2M" text. Stamped with the phone's arrival time ([atMs], server time). */
-    fun smsMsg(m: MsgSms, atMs: Long) = m.taskId to Msg(m.msgId, m.sender, m.name, m.text, atMs, via = "sms")
+    /**
+     * A message from an "S2M" text, stamped with the phone's arrival time ([atMs], server time). The server's
+     * own notices come as sender "cc" named "System", often with msg id 0 (not stored as a message): they
+     * become "system" messages with a local negative id, so two of them never collide.
+     */
+    fun smsMsg(m: MsgSms, atMs: Long): Pair<Long, Msg> {
+        val system = m.name == "System"
+        val id = if (m.msgId > 0) m.msgId else -(atMs.coerceAtLeast(1) + (m.text.hashCode().toLong() and 0xFFFF))
+        return m.taskId to Msg(id, if (system) "system" else m.sender, m.name, m.text, atMs, via = "sms")
+    }
+
+    /** An SMS refusal of our last action / message ("Not done: ..."). */
+    fun isRefusal(m: MsgSms) = m.name == "System" && m.msgId == 0L && m.text.startsWith("Not done:")
+
+    /**
+     * May the team dismiss now? The server keeps dismiss_allowed out of the state version (it flips at the
+     * deadline with nothing else changing), so the app decides from the question itself, the same rule as
+     * core/rescue.dismiss_allowed: searching, "can you see the team?" asked, the deadline passed, and no
+     * reply since the question. The server checks again when the action arrives.
+     */
+    fun dismissAllowed(t: TeamTask, nowMs: Long): Boolean {
+        if (t.dismissAllowed) return true
+        val q = t.question ?: return false
+        return t.status == "searching" && q.kind == "see_team" && q.deadlineMs > 0 && nowMs >= q.deadlineMs &&
+            (t.reply == null || t.reply.atMs < q.askedAtMs)
+    }
 
     // ---------- notifications ----------
 
@@ -116,10 +140,10 @@ object TeamLogic {
                 out += Event("reply:${t.id}:${r.atMs}:${r.kind}", if (r.negative) "reply_bad" else "reply",
                     if (r.negative) "${t.label}: STILL NEEDS HELP" else "${t.label}: reply", replyText(r), t.id)
             }
-            for (m in t.messages) if (m.from != "team") out += Event("msg:${t.id}:${m.id}", "msg",
+            for (m in t.messages) if (m.from != "team" && m.from != "system") out += Event("msg:${t.id}:${m.id}", "msg",
                 "${m.name.ifBlank { fromLabel(m.from) }} · ${t.label}", m.text, t.id)
         }
-        for (m in new.channel) if (m.from != "team") out += Event("msg:0:${m.id}", "alert", "Command center", m.text, 0)
+        for (m in new.channel) if (m.from != "team" && m.from != "system") out += Event("msg:0:${m.id}", "alert", "Command center", m.text, 0)
         return out
     }
 

@@ -5,7 +5,10 @@ import android.os.BatteryManager
 import android.os.SystemClock
 import android.util.Log
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.sync.Mutex
@@ -71,6 +74,10 @@ class TeamRepo(private val ctx: Context) {
     /** Signed out by the server (code revoked, DB reset): the sign-in screen says so. */
     private val _signOutReason = MutableStateFlow<String?>(null)
     val signOutReason: StateFlow<String?> = _signOutReason.asStateFlow()
+
+    private val _notices = MutableSharedFlow<String>(extraBufferCapacity = 8)
+    /** "Not done: wait for a reply: 6 min left": the server took an action but its rules refused it. */
+    val notices: SharedFlow<String> = _notices.asSharedFlow()
 
     /** Called after every state change (the app starts / stops the location service). */
     var onStateChanged: ((TeamState) -> Unit)? = null
@@ -280,6 +287,9 @@ class TeamRepo(private val ctx: Context) {
                         return@repeat
                     }
                     outbox.delivered(p.seq, "data")
+                    // Arrived, but the rules said no ("wait for a reply: 6 min left"): show why, do not resend.
+                    val refusals = r.optJSONArray("e")?.let { a -> (0 until a.length()).map { a.optString(it) } }?.filter { it.isNotBlank() }
+                    if (!refusals.isNullOrEmpty() && p.itemId != null) refuse(p.itemId, refusals.joinToString("; "))
                     prefs.lastUpAt = System.currentTimeMillis(); prefs.lastUpVia = "data"
                     via = "data"
                     handleReply(r)
@@ -338,6 +348,14 @@ class TeamRepo(private val ctx: Context) {
         }
     }
 
+    private fun refuse(itemId: Long, text: String) {
+        val item = outbox.items().firstOrNull { it.id == itemId }
+        outbox.refused(itemId, text)
+        val what = item?.let { if (it.kind == TeamOutbox.KIND_MSG) "Message" else TeamLogic.actionLabel(it.action) } ?: "Last action"
+        _notices.tryEmit("$what not done: $text")
+        refreshItems()
+    }
+
     // ---------- SMS from the gateway ----------
 
     /** A text from a gateway number. True if it was ours to handle. */
@@ -359,7 +377,17 @@ class TeamRepo(private val ctx: Context) {
             }
             t.startsWith(Wire.SMS_MSG_PREFIX) -> {
                 val m = runCatching { Wire.parseMsgSms(t) }.getOrNull() ?: return true
+                if (TeamLogic.isRefusal(m)) {
+                    val why = m.text.removePrefix("Not done:").trim()
+                    outbox.latestBySms()?.let { refuse(it.id, why) } ?: _notices.tryEmit("Not done: $why")
+                    Notify.text(ctx, "Not done", why, m.taskId)
+                    refreshAll()
+                    return true
+                }
                 val (task, msg) = TeamLogic.smsMsg(m, serverNowMs())
+                // The server's notices by SMS ("Task 17: the person cannot see the team") are how a team with no
+                // data learns of a reply: always announce them.
+                if (msg.from == "system") Notify.text(ctx, if (task > 0) "Task $task" else "Command center", msg.text, task)
                 if (inbox.msgs.none { it.first == task && it.second.id == msg.id }) {
                     inbox = inbox.copy(msgs = (inbox.msgs + (task to msg)).takeLast(100))
                     writeFile(INBOX_FILE, inbox.toJson())

@@ -116,7 +116,15 @@ fun TaskScreen(vm: RescueViewModel, taskId: Long, onBack: () -> Unit, onThread: 
         }
         LinkStrip(link)
         if (task == null) {
-            Centered("This task is no longer with your team (reassigned or removed by the command center).")
+            // Finished tasks leave the team's state: say how this one ended if it was our doing.
+            val last = items.lastOrNull { it.task == taskId && it.kind == org.surakshasetu.app.rescue.data.TeamOutbox.KIND_ACTION &&
+                it.state == org.surakshasetu.app.rescue.data.TeamOutbox.DELIVERED }
+            Centered(when (last?.action) {
+                TeamLogic.A_DISMISS -> "You dismissed this SOS. The task is closed and logged for the officials."
+                TeamLogic.A_RESCUED -> "Rescue reported. The task is finished and no longer in your list."
+                TeamLogic.A_CANT_REACH -> "Handed back to the command center: another team is being found."
+                else -> "This task is no longer with your team (finished, reassigned or removed by the command center)."
+            })
             return@Column
         }
         val (status, pending) = TeamLogic.effectiveStatus(task, items)
@@ -180,7 +188,13 @@ fun TaskScreen(vm: RescueViewModel, taskId: Long, onBack: () -> Unit, onThread: 
                 Gap(12)
             }
 
-            if (status == "searching") { SearchCard(task, pending != null, now); Gap(12) }
+            val canDismiss = TeamLogic.dismissAllowed(task, now)
+            if (status == "searching") { SearchCard(task, pending != null, now, canDismiss); Gap(12) }
+            // The last action came back "not done": say why, right where the buttons are.
+            items.lastOrNull { it.task == task.id && it.kind == org.surakshasetu.app.rescue.data.TeamOutbox.KIND_ACTION }
+                ?.takeIf { it.state == org.surakshasetu.app.rescue.data.TeamOutbox.REFUSED }?.let { r ->
+                    Banner("${TeamLogic.actionLabel(r.action)}: not done", r.error ?: "", P.red, P.redSoft, Icons.Outlined.Warning); Gap(12)
+                }
             if (task.fromSms) { Banner("Assigned by SMS", "People, route and messages arrive with the next data sync.", P.amber, P.amberSoft, Icons.Outlined.Sms); Gap(12) }
 
             // ---------- the next step ----------
@@ -203,8 +217,8 @@ fun TaskScreen(vm: RescueViewModel, taskId: Long, onBack: () -> Unit, onThread: 
                     }
                     "searching" -> {
                         BigButton("FOUND THEM: RESCUED", P.green, icon = Icons.Outlined.CheckCircle) { dialog = "rescued" }
-                        BigButton("DISMISS SOS", P.red, icon = Icons.Outlined.DoNotDisturbOn, filled = false, enabled = task.dismissAllowed && pending == null,
-                            sub = if (task.dismissAllowed) "No reply in 10 minutes: give the reason" else "Allowed only after 10 minutes with no reply") { dialog = "dismiss" }
+                        BigButton("DISMISS SOS", P.red, icon = Icons.Outlined.DoNotDisturbOn, filled = false, enabled = canDismiss && pending == null,
+                            sub = if (canDismiss) "No reply in 10 minutes: give the reason" else "Allowed only after 10 minutes with no reply") { dialog = "dismiss" }
                     }
                     "awaiting_confirm" -> Banner("Waiting for the person", "They are asked \"Have you been rescued?\". A NO brings the task back " +
                         "at top priority with the reason. A check-in at the drop-off shelter also closes it.", P.teal, P.surface2, Icons.Outlined.HourglassTop)
@@ -270,7 +284,7 @@ private fun ProfileChip(icon: androidx.compose.ui.graphics.vector.ImageVector, o
 
 /** "Can you see the team?" asked: the countdown to the server's deadline, then what the team may do. */
 @Composable
-private fun SearchCard(task: TeamTask, pending: Boolean, now: Long) {
+private fun SearchCard(task: TeamTask, pending: Boolean, now: Long, canDismiss: Boolean) {
     val q = task.question
     when {
         // Answered after the question: the reply banner above says what to do; no countdown any more.
@@ -285,7 +299,7 @@ private fun SearchCard(task: TeamTask, pending: Boolean, now: Long) {
             Text("The phone was asked \"Can you see the team?\" at ${clockTime(q.askedAtMs)}. Keep searching and calling out. " +
                 "SMS can take a few minutes each way.", color = P.ink2, fontSize = 15.sp)
         }
-        task.dismissAllowed -> Banner("No reply in 10 minutes", "You may dismiss the SOS with a reason. It is logged and shown to officials.",
+        canDismiss -> Banner("No reply in 10 minutes", "You may dismiss the SOS with a reason. It is logged and shown to officials.",
             P.red, P.redSoft, Icons.Outlined.HourglassTop)
         else -> Banner("Wait is over", if (task.reply != null) "The person replied: follow the reply above." else
             "Waiting for the server to confirm there was no reply.", P.amber, P.amberSoft, Icons.Outlined.HourglassTop)

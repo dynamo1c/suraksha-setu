@@ -103,6 +103,35 @@ class TeamLogicTest {
         assertTrue(e.text.contains("NOT rescued")); assertTrue(e.text.contains("others here still need help")); assertTrue(e.text.contains("2 people"))
     }
 
+    @Test fun dismissIsAllowedOnlyAfterAnUnansweredWait() {
+        val asked = 1_000_000L; val deadline = asked + 600_000L
+        val t = task(17, "searching").copy(question = Question("see_team", asked, deadline))
+        assertTrue(!TeamLogic.dismissAllowed(t, deadline - 1))                      // still waiting
+        assertTrue(TeamLogic.dismissAllowed(t, deadline))                            // no reply, wait over
+        // A reply after the question blocks it; an older reply (before the question) does not.
+        assertTrue(!TeamLogic.dismissAllowed(t.copy(reply = Reply("see_team_no", "stuck_roof", 2, asked + 5)), deadline + 1))
+        assertTrue(TeamLogic.dismissAllowed(t.copy(reply = Reply("rescued_no", "", 0, asked - 5)), deadline + 1))
+        // Only while searching with the "can you see the team?" question.
+        assertTrue(!TeamLogic.dismissAllowed(t.copy(status = "on_scene"), deadline + 1))
+        assertTrue(!TeamLogic.dismissAllowed(t.copy(question = Question("confirm", asked, deadline)), deadline + 1))
+        assertTrue(!TeamLogic.dismissAllowed(task(17, "searching"), deadline + 1))   // no question known yet
+        assertTrue(TeamLogic.dismissAllowed(task(17, "searching").copy(dismissAllowed = true), 0))   // the server said so
+    }
+
+    @Test fun serverNoticesBySmsBecomeSystemMessagesAndRefusalsAreRecognised() {
+        val notice = Wire.parseMsgSms(Wire.msgSms(17, 0, "cc", "System", "Task 17: the person cannot see the team"))
+        val (task, m) = TeamLogic.smsMsg(notice, 5_000L)
+        assertEquals(17L, task); assertEquals("system", m.from); assertTrue(m.id < 0)
+        val other = TeamLogic.smsMsg(Wire.parseMsgSms(Wire.msgSms(17, 0, "cc", "System", "Task 17: the person was rescued")), 5_000L).second
+        assertTrue(m.id != other.id)                                                 // two id-0 notices never collide
+        assertTrue(!TeamLogic.isRefusal(notice))
+        assertTrue(TeamLogic.isRefusal(Wire.parseMsgSms(Wire.msgSms(17, 0, "cc", "System", "Not done: wait for a reply: 6 min left"))))
+        assertTrue(!TeamLogic.isRefusal(Wire.parseMsgSms(Wire.msgSms(17, 44, "cc", "Command center", "Not done: really"))))
+        // System messages are not announced as messages (replies have their own event).
+        val s = TeamState(1, null, null, listOf(task(17, "searching", msgs = listOf(m))), listOf(Msg(3, "system", "System", "Boat 3 is available", 1)))
+        assertTrue(TeamLogic.events(s).none { it.kind == "msg" || it.kind == "alert" })
+    }
+
     @Test fun smsInboxRoundTrip() {
         val a = Wire.parseAssignSms(Wire.assignSms(21, "zone", 80.0, 12.95, 80.21, 40, "Sweep: marsh"))
         val inbox = SmsInbox(listOf(TeamLogic.stubTask(a, 7L) to 7L), listOf(0L to Msg(70, "cc", "CC", "Fuel", 8L, "sms")))

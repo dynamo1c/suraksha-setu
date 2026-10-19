@@ -133,6 +133,7 @@ fun itemState(i: TeamOutbox.Item): String = when (i.state) {
     TeamOutbox.DELIVERED -> if (i.via == "sms") "Delivered by SMS" else "Delivered"
     TeamOutbox.UNCONFIRMED -> "No receipt: may not have arrived"
     TeamOutbox.FAILED -> "Refused: ${i.error ?: "error"}"
+    TeamOutbox.REFUSED -> "Not done: ${i.error ?: "refused"}"
     TeamOutbox.RESENT -> "Sent again"
     else -> i.state
 }
@@ -140,7 +141,7 @@ fun itemState(i: TeamOutbox.Item): String = when (i.state) {
 @Composable
 fun itemColor(i: TeamOutbox.Item): Color = when (i.state) {
     TeamOutbox.DELIVERED -> P.green
-    TeamOutbox.UNCONFIRMED, TeamOutbox.FAILED -> P.red
+    TeamOutbox.UNCONFIRMED, TeamOutbox.FAILED, TeamOutbox.REFUSED -> P.red
     TeamOutbox.SMS -> P.amber
     else -> P.muted
 }

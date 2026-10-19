@@ -223,6 +223,32 @@ class TeamOutboxTest {
         assertEquals(0, b.size())
     }
 
+    @Test fun refusedItemIsNotPendingAndNotResent() {
+        val b = box()
+        val id = b.action(TeamLogic.A_DISMISS, task = 17, reason = 1)
+        val p = b.next()!!
+        b.delivered(p.seq)
+        b.refused(id, "wait for a reply: 6 min left")
+        val i = b.items().single()
+        assertEquals(TeamOutbox.REFUSED, i.state); assertEquals("wait for a reply: 6 min left", i.error)
+        assertEquals(0, b.size())
+        assertNull(b.resend(id))
+        assertNull(b.next())
+    }
+
+    @Test fun smsRefusalFindsTheLatestSmsItem() {
+        val b = box()
+        b.action(TeamLogic.A_ON_SCENE, task = 17)
+        b.delivered(b.next()!!.seq)                                   // by data
+        val id = b.action(TeamLogic.A_NOT_FOUND, task = 17)
+        b.next(); b.sentBySms()
+        assertEquals(id, b.latestBySms()!!.id)
+        b.receipt(b.items().last().seq)
+        assertEquals(id, b.latestBySms()!!.id)                        // still found after the receipt
+        b.refused(id, "the task is not on scene")
+        assertEquals(TeamOutbox.REFUSED, b.items().last().state)
+    }
+
     @Test fun keepsOnlyTheNewestFinishedItems() {
         val b = box()
         repeat(TeamOutbox.KEEP_DONE + 10) { b.message(0, "m$it"); val p = b.next()!!; b.delivered(p.seq) }

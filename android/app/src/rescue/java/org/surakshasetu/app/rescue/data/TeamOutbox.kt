@@ -200,6 +200,20 @@ class TeamOutbox(private val file: File, private val clock: () -> Long = System:
         return true
     }
 
+    /**
+     * The server took the packet but refused its action / message (reply `e`, or an SMS "Not done: ..."):
+     * e.g. "wait for a reply: 6 min left". Not sent again (it would be refused again); the team sees why.
+     */
+    @Synchronized fun refused(itemId: Long, text: String) {
+        val i = items.firstOrNull { it.id == itemId } ?: return
+        replace(i.copy(state = REFUSED, error = text, doneAt = clock()))
+        if (inflight?.itemId == itemId) inflight = null
+        save()
+    }
+
+    /** The newest action / message that went by SMS (an SMS refusal names no seq: it is about that one). */
+    @Synchronized fun latestBySms(): Item? = items.lastOrNull { it.via == "sms" && (it.state == SMS || it.state == DELIVERED || it.state == UNCONFIRMED) }
+
     /** An "S2A" receipt for [seq]: the packet (or an earlier one released as unconfirmed) arrived. */
     @Synchronized fun receipt(seq: Long): Boolean {
         var hit = false
@@ -308,6 +322,7 @@ class TeamOutbox(private val file: File, private val clock: () -> Long = System:
         const val DELIVERED = "delivered"
         const val UNCONFIRMED = "unconfirmed"       // went by SMS, never receipted
         const val FAILED = "failed"                 // the server refused it (4xx)
+        const val REFUSED = "refused"               // arrived, but the rules said no (reply `e`)
         const val RESENT = "resent"   // replaced by a new copy ("Send again")
         const val ACK_WAIT_MS = 4 * 60_000L         // no S2A receipt this long after an SMS: send again
         const val MAX_SMS_TRIES = 3
