@@ -109,6 +109,20 @@ export function hoverInfo(layer, props, data, mode) {
       hint: 'Click to adjust, reshape or switch route blocking',
     }
   }
+  if (layer === 'teams') {
+    const t = find(data.teams)
+    if (!t) return null
+    const st = { available: 'AVAILABLE', busy: 'ON A TASK', off_duty: 'OFF DUTY', backup: 'NEEDS BACKUP', sos: 'TEAM SOS' }[t.status] || t.status
+    const seen = t.last_seen_at ? Math.round((Date.now() - new Date(t.last_seen_at).getTime()) / 60000) : null
+    return {
+      kind: 'RESCUE TEAM', title: t.name, tone: t.status === 'sos' ? 'red' : t.status === 'backup' ? 'amber' : t.status === 'available' ? 'green' : 'blue',
+      badges: [[st, t.status === 'sos' ? 'red' : t.status === 'backup' ? 'amber' : 'neutral'], [t.kind.toUpperCase(), 'neutral']],
+      rows: [['Tasks', t.tasks.length ? t.tasks.map((x) => `#${x}`).join(', ') : 'none'], ['Members', t.members.map((m) => m.name).join(', ') || '—'],
+        ['Last seen', seen === null ? '—' : seen < 1 ? 'just now' : `${seen} min ago`],
+        ['Battery', t.members.map((m) => m.battery).filter((b) => b !== null && b !== undefined).map((b) => `${b} %`).join(', ') || '—']],
+      hint: 'Rescue tab → Rescue teams: channel, code',
+    }
+  }
   if (layer === 'reports') {
     const r = find(data.reports)
     if (!r) return null

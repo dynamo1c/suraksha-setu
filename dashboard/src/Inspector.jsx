@@ -1,5 +1,6 @@
 // Zone 5: the selected-item card pinned at the top of the right dock.
 import { useState } from 'react'
+import { TaskLifecycle, Thread, Timeline } from './Rescue'
 import { REPORT_LABEL, SUPPLY_LEVELS, api, fmtIST, shelterFill, shelterTone } from './api'
 import { FacilityBody, KIND_LABEL } from './Facilities'
 import { GaugeBody } from './LivePanels'
@@ -7,7 +8,6 @@ import { Badge, Bar, ConfirmButton, ErrorLine, Icon, Level, useAction } from './
 
 const levelOf = (s) => (s >= 0.6 ? 'SEVERE' : s >= 0.4 ? 'HIGH' : s >= 0.2 ? 'MODERATE' : 'LOW')
 const SUPPLY_ITEMS = [['food', 'Food'], ['water', 'Water'], ['medical', 'Medical'], ['power', 'Power']]
-const STATUS_LABEL = { open: 'Open', assigned: 'Dispatched', en_route: 'En route', done: 'Rescued', false_alarm: 'False alarm' }
 
 export function NeedsBadges({ needs, which = 'assigned' }) {
   const n = needs?.[which] || {}
@@ -86,15 +86,14 @@ function ShelterBody({ s, busy, run }) {
   )
 }
 
-function TaskBody({ t, busy, run }) {
-  const [team, setTeam] = useState(t.team || '')
-  const patch = (body) => run(() => api('PATCH', `/api/ops/rescue-tasks/${t.id}`, body))
+function TaskBody({ t, data, refresh }) {
+  const [tab, setTab] = useState('thread')
   return (
     <>
       <div className="row">
         <span className={`score ${scoreClass(t)}`}>{Math.round(t.priority)}<small>{scoreClass(t).toUpperCase()}</small></span>
-        <span className={`status-dot ${t.status}`}>{STATUS_LABEL[t.status]}{t.team ? ` · ${t.team}` : ''}</span>
         {t.outage_area && <Badge tone="amber">Outage cluster</Badge>}
+        {t.kind === 'zone' && <Badge tone="red">Zone sweep</Badge>}
       </div>
       <div className="tags">{t.reasons.map((r) => <span key={r} className={`tag ${r.startsWith('SOS') ? 'red' : ''}`}>{r}</span>)}</div>
       <div className="stack" style={{ gap: 3 }}>
@@ -105,17 +104,13 @@ function TaskBody({ t, busy, run }) {
           </div>
         ))}
       </div>
-      <div className="row">
-        {t.status === 'open' && (
-          <>
-            <input className="input" value={team} placeholder="Team, e.g. NDRF Boat 3" onChange={(e) => setTeam(e.target.value)} />
-            <button className="btn primary sm" disabled={busy || !team} onClick={() => patch({ status: 'assigned', team })}>Dispatch team</button>
-          </>
-        )}
-        {t.status === 'assigned' && <button className="btn sm" disabled={busy} onClick={() => patch({ status: 'en_route' })}>Mark en route</button>}
-        {t.status !== 'done' && <button className="btn sm green-soft" disabled={busy} onClick={() => patch({ status: 'done' })}><Icon name="check" size={13} /> Mark rescued</button>}
-        {t.status === 'open' && <button className="btn sm" disabled={busy} onClick={() => patch({ status: 'false_alarm' })}>False alarm</button>}
+      <TaskLifecycle t={t} teams={data.teams} shelters={data.shelters} refresh={refresh} />
+      <div className="seg">
+        {[['thread', `Messages${t.messages ? ` (${t.messages})` : ''}`], ['timeline', 'Timeline']].map(([k, l]) => (
+          <button key={k} className={tab === k ? 'on' : ''} onClick={() => setTab(k)}>{l}</button>
+        ))}
       </div>
+      {tab === 'thread' ? <Thread taskId={t.id} tick={`${t.messages}-${t.status}`} /> : <Timeline taskId={t.id} tick={`${t.status}-${t.reply?.at}`} />}
     </>
   )
 }
@@ -253,7 +248,7 @@ export default function Inspector({ selected, data, refresh, onClose, onFly, onR
     if (!t) return null
     title = `Task #${t.id} · ${t.people.length} ${t.people.length === 1 ? 'person' : 'people'} (${t.households} household${t.households === 1 ? '' : 's'})`
     at = { kind: 'point', lat: t.lat, lon: t.lon, zoom: 15 }
-    body = <TaskBody t={t} busy={busy} run={run} />
+    body = <TaskBody t={t} data={data} refresh={refresh} />
   } else if (layer === 'roads') {
     const r = find(data.roads)
     if (!r) return null

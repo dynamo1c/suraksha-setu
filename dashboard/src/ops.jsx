@@ -2,6 +2,7 @@
 import { useEffect, useState } from 'react'
 import { LEVEL_COLORS, REPORT_LABEL, api, lowSupplies, shelterFill, shelterTone, timeIST } from './api'
 import { NeedsBadges, scoreClass } from './Inspector'
+import { ACTIVE, TaskLifecycle, TeamsPanel } from './Rescue'
 import { Badge, Bar, ConfirmButton, Empty, ErrorLine, Icon, Level, Section, useAction } from './ui'
 
 function LockNote({ what }) {
@@ -13,9 +14,10 @@ const bboxOf = (coords) => [[Math.min(...coords.map((p) => p[0])), Math.min(...c
 
 // ---------- rescue ----------
 
-const STATUS_LABEL = { open: 'Open', assigned: 'Dispatched', en_route: 'En route' }
 const FILTERS = [
   ['all', 'All'],
+  ['waiting', 'Waiting for a team'],
+  ['confirm', 'Waiting for the person'],
   ['zones', 'Zone sweeps'],
   ['sos', 'SOS priority'],
   ['outage', 'Outage clusters'],
@@ -23,42 +25,43 @@ const FILTERS = [
   ['callbacks', 'SMS call-backs'],
 ]
 
-function TaskCard({ t, refresh, onPick, onFly, selected }) {
-  const [assigning, setAssigning] = useState(false)
-  const [team, setTeam] = useState('')
+function TaskCard({ t, teams, refresh, onPick, onFly, selected }) {
+  const [teamId, setTeamId] = useState('')
   const { busy, error, run } = useAction(refresh)
-  const patch = (body) => run(() => api('PATCH', `/api/ops/rescue-tasks/${t.id}`, body))
   const cls = scoreClass(t)
+  const free = (teams || []).filter((x) => x.status !== 'off_duty' && x.status !== 'sos')
   return (
-    <div className={`card ${selected ? 'selected' : ''}`}>
+    <div className={`card ${selected ? 'selected' : ''} ${ACTIVE.has(t.status) ? '' : 'finished'}`}>
       <div className="card-head">
         <span className={`score ${cls}`}>{Math.round(t.priority)}<small>{cls.toUpperCase()}</small></span>
         <div className="grow" onClick={onPick} style={{ cursor: 'pointer' }}>
-          <div className="card-title">{t.kind === 'zone' ? `Zone sweep #${t.id}` : `Task #${t.id}`}</div>
+          <div className="card-title">{t.kind === 'zone' ? `Zone sweep #${t.id}` : `Task #${t.id}`}
+            <span className="muted small"> · {t.people.map((p) => p.name).filter(Boolean).slice(0, 2).join(', ')}{t.people.length > 2 ? ` +${t.people.length - 2}` : ''}</span></div>
           <div className="card-sub num">{t.people.length} {t.people.length === 1 ? 'person' : 'people'} · {t.households} household{t.households === 1 ? '' : 's'}
             {t.kind === 'zone' ? ` · ${t.teams} team${t.teams > 1 ? 's' : ''} suggested` : ''}</div>
         </div>
-        <span className={`status-dot ${t.status}`}>{STATUS_LABEL[t.status]}{t.team ? ` · ${t.team}` : ''}</span>
       </div>
       <div className="tags">
         {t.kind === 'zone' && <span className="tag red">Inside a hazard zone</span>}
         {t.outage_area && <span className="tag amber">Outage cluster</span>}
-        {t.reasons.slice(0, 4).map((r) => <span key={r} className={`tag ${r.startsWith('SOS') ? 'red' : ''}`}>{r}</span>)}
+        {t.reasons.slice(0, 3).map((r) => <span key={r} className={`tag ${r.startsWith('SOS') ? 'red' : ''}`}>{r}</span>)}
       </div>
-      {assigning ? (
-        <form className="row" onSubmit={(e) => { e.preventDefault(); patch({ status: 'assigned', team }).then(() => setAssigning(false)) }}>
-          <input className="input" autoFocus value={team} placeholder="Team, e.g. NDRF Boat 3" onChange={(e) => setTeam(e.target.value)} />
-          <button className="btn primary sm" disabled={busy || !team}>Dispatch</button>
-          <button type="button" className="btn sm" onClick={() => setAssigning(false)}>Cancel</button>
-        </form>
-      ) : (
-        <div className="card-actions">
-          <button className="btn sm" onClick={onFly}><Icon name="locate" size={13} /> Locate</button>
-          {t.status === 'open' && <button className="btn sm primary" onClick={() => setAssigning(true)}><Icon name="users" size={13} /> Assign team</button>}
-          {t.status === 'assigned' && <button className="btn sm" disabled={busy} onClick={() => patch({ status: 'en_route' })}>Mark en route</button>}
-          <button className="btn sm green-soft" disabled={busy} onClick={() => patch({ status: 'done' })}><Icon name="check" size={13} /> Mark rescued</button>
-        </div>
-      )}
+      <TaskLifecycle t={t} teams={teams} refresh={refresh} compact />
+      <div className="card-actions">
+        <button className="btn sm" onClick={onFly}><Icon name="locate" size={13} /> Locate</button>
+        {t.status === 'open' && (
+          <>
+            <select className="input" style={{ maxWidth: 150 }} value={teamId} onChange={(e) => setTeamId(e.target.value)}>
+              <option value="">Team…</option>
+              {free.map((x) => <option key={x.id} value={x.id}>{x.name}</option>)}
+            </select>
+            <button className="btn sm primary" disabled={busy || !teamId}
+                    onClick={() => run(() => api('POST', `/api/ops/rescue-tasks/${t.id}/act`, { team_id: Number(teamId) }))}>
+              <Icon name="users" size={13} /> Assign</button>
+          </>
+        )}
+        <button className="btn sm" onClick={onPick}>{ACTIVE.has(t.status) ? 'Open: thread, actions' : 'Details'}</button>
+      </div>
       <ErrorLine error={error} />
     </div>
   )
@@ -83,7 +86,7 @@ function CallbackCard({ c, refresh }) {
   )
 }
 
-export function RescueTab({ tasks, callbacks, emergency, locked, scenario, refresh, onSelect, onFly, selected }) {
+export function RescueTab({ tasks, teams, callbacks, emergency, locked, scenario, refresh, onSelect, onFly, selected }) {
   const [filter, setFilter] = useState('all')
   const ops = useAction(refresh)
   const [msg, setMsg] = useState(null)
@@ -93,14 +96,17 @@ export function RescueTab({ tasks, callbacks, emergency, locked, scenario, refre
   const cbs = callbacks || []
   const count = {
     all: list.length,
+    waiting: list.filter((t) => t.status === 'open').length,
+    confirm: list.filter((t) => t.status === 'awaiting_confirm' || t.status === 'searching').length,
     zones: list.filter((t) => t.kind === 'zone').length,
     sos: list.filter((t) => scoreClass(t) === 'sos').length,
     outage: list.filter((t) => t.outage_area).length,
-    dispatched: list.filter((t) => t.status !== 'open').length,
+    dispatched: list.filter((t) => t.status !== 'open' && ACTIVE.has(t.status)).length,
     callbacks: cbs.length,
   }
   const shown = list.filter((t) => filter === 'all' || (filter === 'zones' && t.kind === 'zone') || (filter === 'sos' && scoreClass(t) === 'sos') ||
-    (filter === 'outage' && t.outage_area) || (filter === 'dispatched' && t.status !== 'open'))
+    (filter === 'outage' && t.outage_area) || (filter === 'dispatched' && t.status !== 'open' && ACTIVE.has(t.status)) ||
+    (filter === 'waiting' && t.status === 'open') || (filter === 'confirm' && (t.status === 'awaiting_confirm' || t.status === 'searching')))
   const runOp = (path, label) => ops.run(async () => setMsg(label(await api('POST', path))))
   return (
     <>
@@ -134,13 +140,14 @@ export function RescueTab({ tasks, callbacks, emergency, locked, scenario, refre
               : 'No tasks in this view.'}</Empty>
           )}
           {shown.map((t) => (
-            <TaskCard key={t.id} t={t} refresh={refresh} selected={selected?.layer === 'tasks' && String(selected.id) === String(t.id)}
+            <TaskCard key={t.id} t={t} teams={teams} refresh={refresh} selected={selected?.layer === 'tasks' && String(selected.id) === String(t.id)}
                       onPick={() => onSelect({ layer: 'tasks', id: t.id })}
                       onFly={() => { onSelect({ layer: 'tasks', id: t.id }); onFly({ kind: 'point', lat: t.lat, lon: t.lon, zoom: 15 }) }} />
           ))}
         </Section>
       )}
       {filter === 'callbacks' && cbs.length === 0 && <Empty>No feature-phone HELP messages waiting for a call-back.</Empty>}
+      <TeamsPanel teams={teams} refresh={refresh} onFly={onFly} />
     </>
   )
 }

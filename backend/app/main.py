@@ -16,7 +16,7 @@ from fastapi.middleware.gzip import GZipMiddleware
 from .config import settings
 from .db import SessionLocal, init_db
 from .http_cache import ETagMiddleware
-from .routers import citizens, data, facilities, gateway, modes, official
+from .routers import citizens, data, facilities, gateway, modes, official, rescue
 from .routers.common import official_key_ok
 from .services import clock, engine, live, live_feeds, scenario
 
@@ -72,6 +72,7 @@ app.include_router(gateway.router)
 app.include_router(data.router)
 app.include_router(modes.router)
 app.include_router(facilities.router)
+app.include_router(rescue.router)
 
 
 @app.get("/api/health")

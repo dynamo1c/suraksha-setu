@@ -51,6 +51,7 @@ class Citizen(Base):
     sos_note: Mapped[Optional[str]] = mapped_column(Text)
     sos_handled_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))   # control room called back
     uplink_seq: Mapped[int] = mapped_column(Integer, default=0)   # last Wire v1 packet stored (drops resends over SMS)
+    last_via: Mapped[Optional[str]] = mapped_column(String(5))      # how we last heard from the phone: data | sms
     # Registration details from the app (docs/APP_PLAN.md). Medical notes / blood group help rescue
     # and shelter staff; home is optional, entered by the person, "used only to warn you".
     age: Mapped[Optional[int]] = mapped_column(Integer)
@@ -301,14 +302,87 @@ class RescueTask(Base):
     max_score: Mapped[float] = mapped_column(Float)
     outage_area: Mapped[bool] = mapped_column(Boolean, default=False)
     reasons: Mapped[list] = mapped_column(JSON, default=list)
-    status: Mapped[str] = mapped_column(String(12), default="open")        # open | assigned | en_route | done | false_alarm
-    team: Mapped[Optional[str]] = mapped_column(String(40))
+    # core/rescue.py: open | assigned | en_route | on_scene | searching | awaiting_confirm | closed | dismissed | cancelled
+    status: Mapped[str] = mapped_column(String(20), default="open")
+    team: Mapped[Optional[str]] = mapped_column(String(40))                # free-text team name (before teams existed)
     notes: Mapped[str] = mapped_column(Text, default="")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     kind: Mapped[str] = mapped_column(String(8), default="cluster")        # cluster (people near each other) | zone (sweep a hazard zone)
     hazard_zone_id: Mapped[Optional[int]] = mapped_column(Integer, index=True)   # kind zone: which zone
     teams: Mapped[int] = mapped_column(Integer, default=1)                 # suggested number of teams
+    # rescue lifecycle (docs/RESCUE_CONTRACT.md)
+    team_id: Mapped[Optional[int]] = mapped_column(ForeignKey("teams.id"), index=True)
+    question: Mapped[Optional[str]] = mapped_column(String(10))            # confirm | see_team (asked to the citizens)
+    question_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
+    question_deadline: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
+    reply: Mapped[Optional[str]] = mapped_column(String(14))               # wire.REPLY_KINDS
+    reply_reason: Mapped[Optional[str]] = mapped_column(String(20))        # wire.REPLY_REASONS
+    reply_people: Mapped[int] = mapped_column(Integer, default=0)
+    reply_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
+    reply_by: Mapped[Optional[int]] = mapped_column(Integer)               # citizen id
+    rescued_count: Mapped[int] = mapped_column(Integer, default=0)
+    dropoff_shelter_id: Mapped[Optional[int]] = mapped_column(Integer)
+    dismiss_reason: Mapped[Optional[str]] = mapped_column(String(160))
+    closed_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
+    priority_boost: Mapped[float] = mapped_column(Float, default=0)        # added to the detector's priority (reopened tasks)
+    reopened: Mapped[int] = mapped_column(Integer, default=0)
+
+
+class Team(Base):
+    """A rescue team (boat, vehicle or on foot). Members sign in to the rescue app with `code`."""
+    __tablename__ = "teams"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    name: Mapped[str] = mapped_column(String(40))
+    kind: Mapped[str] = mapped_column(String(8), default="boat")           # boat | vehicle | foot
+    capacity: Mapped[int] = mapped_column(Integer, default=8)
+    code: Mapped[str] = mapped_column(String(8), unique=True, index=True)
+    status: Mapped[str] = mapped_column(String(10), default="available")   # available | busy | off_duty | backup | sos
+    status_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class TeamMember(Base):
+    __tablename__ = "team_members"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    team_id: Mapped[int] = mapped_column(ForeignKey("teams.id", ondelete="CASCADE"), index=True)
+    name: Mapped[str] = mapped_column(String(60))
+    phone: Mapped[Optional[str]] = mapped_column(String(15), index=True)
+    token: Mapped[str] = mapped_column(String(64), unique=True, index=True)
+    uplink_seq: Mapped[int] = mapped_column(Integer, default=0)
+    last_lat: Mapped[Optional[float]] = mapped_column(Float)
+    last_lon: Mapped[Optional[float]] = mapped_column(Float)
+    last_fix_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
+    last_seen_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
+    last_via: Mapped[Optional[str]] = mapped_column(String(5))             # data | sms
+    battery: Mapped[Optional[int]] = mapped_column(Integer)
+    revoked: Mapped[bool] = mapped_column(Boolean, default=False)
+
+
+class TaskEvent(Base):
+    """Every change to a rescue task: who, what, when (the dashboard's timeline and the audit)."""
+    __tablename__ = "task_events"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    task_id: Mapped[int] = mapped_column(ForeignKey("rescue_tasks.id", ondelete="CASCADE"), index=True)
+    at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    actor: Mapped[str] = mapped_column(String(8))                          # citizen | team | official | system
+    actor_id: Mapped[Optional[int]] = mapped_column(Integer)
+    kind: Mapped[str] = mapped_column(String(20))
+    data: Mapped[dict] = mapped_column(JSON, default=dict)
+
+
+class Message(Base):
+    """A message in a task thread (task_id) or a team's channel with the command center (team_id only)."""
+    __tablename__ = "messages"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    task_id: Mapped[Optional[int]] = mapped_column(ForeignKey("rescue_tasks.id", ondelete="CASCADE"), index=True)
+    team_id: Mapped[Optional[int]] = mapped_column(ForeignKey("teams.id", ondelete="CASCADE"), index=True)
+    sender: Mapped[str] = mapped_column(String(8))                         # citizen | team | cc | system
+    sender_id: Mapped[Optional[int]] = mapped_column(Integer)
+    sender_name: Mapped[str] = mapped_column(String(60), default="")
+    text: Mapped[str] = mapped_column(String(400))
+    at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    via: Mapped[str] = mapped_column(String(5), default="data")            # data | sms
 
 
 class HazardPresence(Base):

@@ -446,3 +446,19 @@ kbd { font-family: var(--mono); font-size: 10.5px; padding: 1px 5px; border-radi
 .review dt { color: var(--muted); }
 .review dd { margin: 0; }
 .row .grow { flex: 1; }
+
+/* Rescue workflow (Rescue.jsx) */
+.lifecycle { display: grid; gap: 6px; }
+.card.finished { opacity: 0.7; }
+.thread { display: grid; gap: 6px; }
+.thread-list { max-height: 260px; overflow: auto; display: grid; gap: 6px; padding: 2px; }
+.msg { border: 1px solid var(--line); border-radius: 8px; padding: 6px 8px; font-size: 12.5px; background: #fff; max-width: 92%; }
+.msg-head { display: flex; justify-content: space-between; gap: 8px; font-size: 11px; color: var(--muted); }
+.msg.from-cc { justify-self: end; background: var(--blue-soft, #EFF6FF); border-color: #BFDBFE; }
+.msg.from-team { background: #F5F3FF; border-color: #DDD6FE; }
+.msg.from-citizen { background: #FEF2F2; border-color: #FECACA; }
+.msg.from-system { justify-self: center; background: #F8FAFC; font-style: italic; max-width: 100%; }
+.timeline { margin: 0; padding: 0 0 0 14px; display: grid; gap: 4px; font-size: 12px; }
+.timeline li { display: grid; grid-template-columns: 64px 1fr; gap: 6px; }
+.timeline li.refused { color: var(--muted); }
+.status-dot.on_scene, .status-dot.searching, .status-dot.awaiting_confirm { color: var(--amber); }

@@ -156,7 +156,7 @@ export default function App() {
           </nav>
           <div className="tab-body">
             {tab === 'live' && <LiveTab live={live} {...common} />}
-            {tab === 'rescue' && <RescueTab tasks={data.tasks} callbacks={data.callbacks} emergency={em} locked={locked} scenario={scenario} {...common} />}
+            {tab === 'rescue' && <RescueTab tasks={data.tasks} teams={data.teams} callbacks={data.callbacks} emergency={em} locked={locked} scenario={scenario} {...common} />}
             {tab === 'shelters' && (
               <>
                 <div className="seg">
