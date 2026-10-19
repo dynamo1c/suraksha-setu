@@ -106,7 +106,8 @@ fun TaskCard(t: TeamTask, items: List<TeamOutbox.Item>, here: Fix?, now: Long, o
                 Text(TeamLogic.replyText(r), color = if (r.negative) P.red else P.green, fontWeight = FontWeight.Bold, fontSize = 15.sp)
             }
         }
-        if (status == "searching" && t.question != null && t.question.deadlineMs > 0) {
+        val answered = t.reply != null && t.question != null && t.reply.atMs >= t.question.askedAtMs
+        if (status == "searching" && t.question != null && t.question.deadlineMs > 0 && !answered) {
             Gap(6)
             val left = t.question.deadlineMs - now
             Text(if (left > 0) "Waiting for a reply: ${mmss(left)} left" else if (t.dismissAllowed) "No reply: you may dismiss" else "Wait over",

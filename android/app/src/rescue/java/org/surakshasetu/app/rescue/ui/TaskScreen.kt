@@ -209,7 +209,9 @@ fun TaskScreen(vm: RescueViewModel, taskId: Long, onBack: () -> Unit, onThread: 
                     "awaiting_confirm" -> Banner("Waiting for the person", "They are asked \"Have you been rescued?\". A NO brings the task back " +
                         "at top priority with the reason. A check-in at the drop-off shelter also closes it.", P.teal, P.surface2, Icons.Outlined.HourglassTop)
                     "open" -> Banner("Back with the command center", "The task is open again; a team is being found.", P.muted, P.surface2, Icons.Outlined.SupportAgent)
-                    else -> Banner(TeamLogic.statusLabel(status), "This task is finished.", P.green, P.greenSoft, Icons.Outlined.CheckCircle)
+                    "closed" -> Banner("Closed", "This task is finished.", P.green, P.greenSoft, Icons.Outlined.CheckCircle)
+                    else -> Banner(TeamLogic.statusLabel(status), "This task is finished. A new help request from these people opens a new task.",
+                        P.muted, P.surface2, Icons.Outlined.DoNotDisturbOn)
                 }
                 if (task.active) BigButton("NEED BACKUP", P.amber, icon = Icons.Outlined.SupportAgent, filled = false) { dialog = "backup" }
             }
@@ -271,6 +273,10 @@ private fun ProfileChip(icon: androidx.compose.ui.graphics.vector.ImageVector, o
 private fun SearchCard(task: TeamTask, pending: Boolean, now: Long) {
     val q = task.question
     when {
+        // Answered after the question: the reply banner above says what to do; no countdown any more.
+        q != null && task.reply != null && task.reply.atMs >= q.askedAtMs -> Banner("The person replied",
+            if (task.reply.negative) "Keep searching: they cannot see you. Follow the reply above and the newest location."
+            else "Follow the reply above.", P.amber, P.amberSoft, Icons.Outlined.HourglassTop)
         q == null || q.deadlineMs <= 0 -> Banner("Asking the person", if (pending) "\"Nobody found\" is on its way to the server. The 10-minute wait " +
             "starts when it arrives." else "The question is being sent to the person's phone.", P.amber, P.amberSoft, Icons.Outlined.HourglassTop)
         q.deadlineMs > now -> AppCard(tint = P.amberSoft) {

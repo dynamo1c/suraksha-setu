@@ -112,7 +112,7 @@ fun LinkStrip(link: TeamRepo.LinkStatus, modifier: Modifier = Modifier) {
         Spacer(Modifier.width(10.dp))
         val parts = buildList {
             if (link.queuedItems > 0) add("${link.queuedItems} waiting")
-            else if (link.queued > 0) add("${link.queued} fixes queued")
+            else if (link.queued > 0) add(if (link.queued == 1) "1 fix queued" else "${link.queued} fixes queued")
             if (link.awaitingReceipt) add("SMS receipt pending")
             if (link.lastUpAt > 0) add("sent ${phoneAgo(link.lastUpAt)}${if (link.lastUpVia == "sms") " by SMS" else ""}")
             link.battery?.let { add("$it %") }
