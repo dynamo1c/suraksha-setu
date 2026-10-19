@@ -1,5 +1,4 @@
-* text=auto eol=lf
-*.docx binary
-*.png binary
-*.jpg binary
-*.pbf binary
+# Windows scripts need CRLF, shell scripts LF, whatever the checkout settings
+*.bat text eol=crlf
+gradlew text eol=lf
+*.sh text eol=lf
