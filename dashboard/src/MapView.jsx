@@ -85,8 +85,9 @@ const SOURCES = {
     return fc(track.length > 1 ? [{ type: 'Feature', geometry: { type: 'LineString', coordinates: track.map((p) => [p.lon, p.lat]) }, properties: {} }] : [])
   }],
   trackPoints: [(d) => [d.storm], (d) => fc((d.storm?.points || []).map((p) => pt(p.lon, p.lat, { grade: p.grade, wind_kmh: p.wind_kmh ?? '', at: p.at })))],
-  shelters: [(d) => [d.shelters], (d) => fc((d.shelters || []).map((s) => pt(s.lon, s.lat, {
-    id: s.id, capacity: s.capacity,
+  shelters: [(d) => [d.shelters, Boolean(d.emergency)], (d) => fc((d.shelters || [])
+    .filter((s) => s.status !== 'closed' && (d.emergency || s.kind === 'official')).map((s) => pt(s.lon, s.lat, {
+    id: s.id, capacity: s.capacity, status: s.status, kind: s.kind || 'official',
     tone: s.status === 'closed' || shelterFill(s) >= 1 ? 'red' : shelterFill(s) > 0.8 ? 'amber' : 'blue',
   })))],
   sensors: [(d) => [d.sensors], (d) => fc((d.sensors || []).map((n) => pt(n.lon, n.lat, {
@@ -97,6 +98,7 @@ const SOURCES = {
     reasons: p.reasons.map(esc).join('<br>'),
   })))],
   tasks: [(d) => [d.tasks], (d) => fc((d.tasks || []).map((t) => pt(t.lon, t.lat, { id: t.id, people: t.people.length, status: t.status })))],
+  reports: [(d) => [d.reports], (d) => fc((d.reports || []).map((r) => pt(r.lon, r.lat, { id: r.id, kind: r.kind, status: r.status })))],
 }
 const sameInputs = (a, b) => a && b && a.length === b.length && a.every((x, i) => x === b[i])
 
@@ -105,8 +107,8 @@ function selectedPoint(sel, data) {
   if (!sel) return []
   const find = (list) => (list || []).find((x) => String(x.id) === String(sel.id))
   let at = null
-  if (sel.layer === 'shelters' || sel.layer === 'tasks' || sel.layer === 'sensors') {
-    const x = find({ shelters: data.shelters, tasks: data.tasks, sensors: data.sensors }[sel.layer])
+  if (sel.layer === 'shelters' || sel.layer === 'tasks' || sel.layer === 'sensors' || sel.layer === 'reports') {
+    const x = find({ shelters: data.shelters, tasks: data.tasks, sensors: data.sensors, reports: data.reports }[sel.layer])
     if (x) at = [x.lon, x.lat]
   } else if (sel.layer === 'roads') {
     const r = find(data.roads)
@@ -133,7 +135,7 @@ const roadColor = ['match', ['get', 'status'], 'flooded', C.blue, 'risky', C.amb
 
 function addLayers(map) {
   ;['cells', 'zone', 'hazards', 'roads', 'risk', 'route', 'track', 'trackPoints', 'shelters', 'sensors', 'people',
-    'tasks', 'draft', 'roadDots', 'selected', 'blockLines', 'routenet', 'highlight', 'pick', 'facilities'].forEach((id) => map.addSource(id, { type: 'geojson', data: fc([]) }))
+    'tasks', 'draft', 'roadDots', 'selected', 'blockLines', 'routenet', 'highlight', 'pick', 'facilities', 'reports'].forEach((id) => map.addSource(id, { type: 'geojson', data: fc([]) }))
   // The routing graph's own roads (GraphHopper vector tiles via the API): what officials click to block.
   map.addSource('ghroads', {
     type: 'vector', tiles: [`${location.origin}/api/roads/tiles/{z}/{x}/{y}.mvt`], minzoom: 12, maxzoom: 16,
@@ -233,8 +235,10 @@ function addLayers(map) {
     id: 'facilities', type: 'circle', source: 'facilities', minzoom: 11,
     paint: {
       'circle-radius': ['interpolate', ['linear'], ['zoom'], 11, ['match', ['get', 'group'], 'candidate', 2, 3], 16, ['match', ['get', 'group'], 'candidate', 5, 7]],
-      'circle-color': ['match', ['get', 'group'], 'health', C.red, 'official', C.green, 'shelter', C.teal, '#94A3B8'],
-      'circle-stroke-color': '#fff', 'circle-stroke-width': ['interpolate', ['linear'], ['zoom'], 11, 0.5, 16, 1.5],
+      // Hospitals are never shelters: small white dots with a blue ring (red is for danger only).
+      'circle-color': ['match', ['get', 'group'], 'health', '#FFFFFF', 'official', C.green, 'shelter', C.teal, '#94A3B8'],
+      'circle-stroke-color': ['match', ['get', 'group'], 'health', C.blue, '#fff'],
+      'circle-stroke-width': ['interpolate', ['linear'], ['zoom'], 11, ['match', ['get', 'group'], 'health', 1.2, 0.5], 16, ['match', ['get', 'group'], 'health', 1.8, 1.5]],
       'circle-opacity': ['match', ['get', 'group'], 'candidate', 0.75, 0.95],
     },
   })
@@ -250,7 +254,11 @@ function addLayers(map) {
     id: 'shelters', type: 'circle', source: 'shelters',
     paint: {
       'circle-radius': ['interpolate', ['linear'], ['zoom'], 10, ['interpolate', ['linear'], ['get', 'capacity'], 250, 4.5, 800, 7.5], 15, 11],
-      'circle-color': toneColor, 'circle-stroke-color': '#fff', 'circle-stroke-width': 2,
+      // open = filled; standby official = white with a green ring (waiting for an emergency);
+      // relief camp = filled with a dark ring
+      'circle-color': ['case', ['==', ['get', 'status'], 'standby'], '#FFFFFF', toneColor],
+      'circle-stroke-color': ['case', ['==', ['get', 'status'], 'standby'], C.green, ['==', ['get', 'kind'], 'camp'], C.ink, '#fff'],
+      'circle-stroke-width': ['case', ['==', ['get', 'status'], 'standby'], 2.5, ['==', ['get', 'kind'], 'camp'], 3, 2],
     },
   })
   map.addLayer({
@@ -271,6 +279,15 @@ function addLayers(map) {
     },
   })
 
+  // Citizen reports: orange = new, violet = verified (shown to citizens), grey = turned into a road block
+  map.addLayer({
+    id: 'reports', type: 'circle', source: 'reports',
+    paint: {
+      'circle-radius': 7.5, 'circle-stroke-color': '#fff', 'circle-stroke-width': 2.5,
+      'circle-color': ['match', ['get', 'status'], 'verified', C.violet, 'blocked', '#64748B', '#F97316'],
+    },
+  })
+
   map.addLayer({
     id: 'draft-fill', type: 'fill', source: 'draft', filter: ['==', ['geometry-type'], 'Polygon'],
     paint: { 'fill-color': C.blue, 'fill-opacity': 0.1 },
@@ -283,8 +300,25 @@ function addLayers(map) {
     id: 'edit-mids', type: 'circle', source: 'draft', filter: ['all', ['==', ['geometry-type'], 'Point'], ['==', ['get', 'kind'], 'mid']],
     paint: { 'circle-radius': 4, 'circle-color': '#fff', 'circle-stroke-color': C.blue, 'circle-stroke-width': 2, 'circle-opacity': 0.9 },
   })
+  // Declaring, shelter step: official shelters (green = will open, white ring = left on standby),
+  // directory buildings (grey; suggested ones bigger; green once added) and relief camps (dark ring).
   map.addLayer({
-    id: 'draft-point', type: 'circle', source: 'draft', filter: ['all', ['==', ['geometry-type'], 'Point'], ['!=', ['get', 'kind'], 'mid']],
+    // Unsuggested buildings (hundreds of them) only from zoom 13, so empty spots for camps stay clickable.
+    id: 'plan-pts', type: 'circle', source: 'draft',
+    filter: ['all', ['==', ['get', 'kind'], 'plan'], ['any', ['!=', ['get', 'type'], 'candidate'], ['get', 'on'], ['>=', ['zoom'], 13]]],
+    paint: {
+      'circle-radius': ['interpolate', ['linear'], ['zoom'], 10,
+        ['match', ['get', 'type'], 'candidate', ['case', ['get', 'on'], 5, 2.5], 'suggested', ['case', ['get', 'on'], 6, 4], 6.5],
+        15, ['match', ['get', 'type'], 'candidate', ['case', ['get', 'on'], 10, 5], 'suggested', ['case', ['get', 'on'], 11, 8], 12]],
+      'circle-color': ['case', ['get', 'on'], C.green, ['==', ['get', 'type'], 'official'], '#FFFFFF',
+        ['==', ['get', 'type'], 'suggested'], '#64748B', '#94A3B8'],
+      'circle-stroke-color': ['match', ['get', 'type'], 'official', ['case', ['get', 'on'], '#fff', C.green], 'camp', C.ink, '#fff'],
+      'circle-stroke-width': ['match', ['get', 'type'], 'official', ['case', ['get', 'on'], 2, 2.5], 'camp', 3, ['case', ['get', 'on'], 2, 1]],
+      'circle-opacity': ['match', ['get', 'type'], 'candidate', ['case', ['get', 'on'], 1, 0.7], 1],
+    },
+  })
+  map.addLayer({
+    id: 'draft-point', type: 'circle', source: 'draft', filter: ['all', ['==', ['geometry-type'], 'Point'], ['!', ['in', ['get', 'kind'], ['literal', ['mid', 'plan']]]]],
     paint: { 'circle-radius': 6, 'circle-color': '#fff', 'circle-stroke-color': C.ink, 'circle-stroke-width': 3 },
   })
   map.addLayer({
@@ -299,13 +333,13 @@ const POPUPS = {
   people: (p) => `<b>Citizen #${p.id}</b> · <b>${p.status}</b> (score ${p.score})<br>Battery ${p.battery === '' ? '-' : p.battery + '%'} · last ping ${fmtIST(p.last)}<br><small>${p.reasons}</small>`,
   'track-points': (p) => `<b>${esc(IMD_GRADES[p.grade] || p.grade || 'Low pressure area')}</b><br>${p.wind_kmh} km/h<br>${fmtIST(p.at)}`,
 }
-const SELECTABLE = { facilities: 'facilities', tasks: 'tasks', sensors: 'sensors', shelters: 'shelters', 'road-dots': 'roads', roads: 'roads', 'block-lines': 'roads', risk: 'risk', 'risk-blocked': 'risk', hazards: 'hazards' }
+const SELECTABLE = { reports: 'reports', facilities: 'facilities', tasks: 'tasks', sensors: 'sensors', shelters: 'shelters', 'road-dots': 'roads', roads: 'roads', 'block-lines': 'roads', risk: 'risk', 'risk-blocked': 'risk', hazards: 'hazards' }
 // What a hover card is shown for (most specific first). In "Add shelter" mode only buildings.
 // Hazard zones answer on their border only: their fill covers whole districts and would never go quiet.
-const HOVER_ORDER = ['tasks', 'sensors', 'shelters', 'facilities', 'road-dots', 'block-lines', 'people', 'track-points', 'roads',
+const HOVER_ORDER = ['tasks', 'reports', 'sensors', 'shelters', 'facilities', 'road-dots', 'block-lines', 'people', 'track-points', 'roads',
   'risk', 'risk-blocked', 'routenet', 'hazards-line']
 const HOVER_IN_SHELTER_TOOL = ['shelters', 'facilities']
-const CLICK_ORDER = ['tasks', 'sensors', 'shelters', 'road-dots', 'block-lines', 'people', 'track-points', 'roads', 'risk', 'risk-blocked', 'facilities', 'hazards', 'cells']
+const CLICK_ORDER = ['tasks', 'reports', 'sensors', 'shelters', 'road-dots', 'block-lines', 'people', 'track-points', 'roads', 'risk', 'risk-blocked', 'facilities', 'hazards', 'cells']
 
 // ---------- picking a real road (routing-graph edge) under the cursor ----------
 
@@ -378,7 +412,19 @@ export const LAYER_GROUPS = {
   storm: ['track', 'track-points'],
 }
 
-export default function MapView({ data, focus, tool, onMapClick, onSelect, selected, draft, routes, hidden = {}, onMap, pick, roadMode, editor }) {
+const PLAN_KIND = { official: 'OFFICIAL SHELTER', suggested: 'BUILDING (SUGGESTED)', candidate: 'BUILDING', camp: 'RELIEF CAMP (TEMPORARY)' }
+/** Hover card for a point of the declare wizard's shelter step. */
+function planHover(p) {
+  const on = p.on === true || p.on === 'true'
+  const hint = p.type === 'camp' ? 'Click to remove this camp' : p.type === 'official'
+    ? (on ? 'Opens at declaration. Click to leave it on standby' : 'Stays on standby. Click to open it at declaration')
+    : (on ? 'Opens at declaration. Click to remove' : 'Click to open it as a shelter at declaration')
+  return { kind: PLAN_KIND[p.type] || 'SHELTER', title: p.name || 'Shelter', tone: on ? 'green' : 'neutral',
+    badges: [[on ? 'CHOSEN' : p.type === 'official' ? 'STANDBY' : 'NOT CHOSEN', on ? 'green' : 'neutral']],
+    rows: [['Places', Number(p.cap).toLocaleString('en-IN')]], hint }
+}
+
+export default function MapView({ data, focus, tool, onMapClick, onSelect, selected, draft, routes, hidden = {}, onMap, pick, roadMode, editor, planning }) {
   const box = useRef(null)
   const map = useRef(null)
   const ready = useRef(false)
@@ -388,7 +434,7 @@ export default function MapView({ data, focus, tool, onMapClick, onSelect, selec
   const latest = useRef({})
   const [hover, setHover] = useState(null)
   useEffect(() => {
-    latest.current = { ...latest.current, tool, onMapClick, onSelect, roadMode, editor, data }
+    latest.current = { ...latest.current, tool, onMapClick, onSelect, roadMode, editor, data, planning }
   })
 
   useEffect(() => {
@@ -416,6 +462,12 @@ export default function MapView({ data, focus, tool, onMapClick, onSelect, selec
         latest.current.suppressClick = false
         return
       }
+      if (t && latest.current.planning) {
+        const near = [[e.point.x - 6, e.point.y - 6], [e.point.x + 6, e.point.y + 6]]
+        const hit = m.getLayer('plan-pts') && m.queryRenderedFeatures(near, { layers: ['plan-pts'] })[0]
+        click?.(hit ? { plan: hit.properties.pid } : { lat: e.lngLat.lat, lon: e.lngLat.lng })
+        return
+      }
       if (t) {
         const road = t === 'road' && latest.current.roadMode === 'road' ? roadAt(m, e.point) : null
         let facility = null
@@ -423,7 +475,12 @@ export default function MapView({ data, focus, tool, onMapClick, onSelect, selec
           // An existing shelter under the cursor opens its card instead of placing a second one on top.
           const near = [[e.point.x - 5, e.point.y - 5], [e.point.x + 5, e.point.y + 5]]
           const own = m.getLayer('shelters') && m.queryRenderedFeatures(near, { layers: ['shelters'] })[0]
-          if (own) return select?.({ layer: 'shelters', id: own.properties.id })
+          if (own && own.properties.status !== 'standby') return select?.({ layer: 'shelters', id: own.properties.id })
+          // a standby official shelter: one click opens it for this emergency
+          if (own) {
+            const shelter = (latest.current.data.shelters || []).find((x) => String(x.id) === String(own.properties.id))
+            return click?.({ lat: e.lngLat.lat, lon: e.lngLat.lng, shelter })
+          }
           const hit = m.getLayer('facilities') && m.queryRenderedFeatures(near, { layers: ['facilities'] })[0]
           if (hit) facility = (latest.current.data.facilities || []).find((f) => String(f.id) === String(hit.properties.id)) || null
         }
@@ -449,7 +506,17 @@ export default function MapView({ data, focus, tool, onMapClick, onSelect, selec
       hoverCursor = false
     }
     const hoverAt = (point) => {
-      const { tool: t, data: d } = latest.current
+      const { tool: t, data: d, planning: pl } = latest.current
+      if (pl) {
+        const hit = m.getLayer('plan-pts') && m.queryRenderedFeatures([[point.x - 6, point.y - 6], [point.x + 6, point.y + 6]], { layers: ['plan-pts'] })[0]
+        if (!hit) return unhover()
+        const c = m.getCanvas().getBoundingClientRect()
+        setHover({ x: point.x, y: point.y, w: c.width, h: c.height, info: planHover(hit.properties),
+          ring: Object.values(m.project(hit.geometry.coordinates)), key: `plan:${hit.properties.pid}` })
+        m.getCanvas().style.cursor = 'pointer'
+        hoverCursor = true
+        return
+      }
       if (t && t !== 'shelter') return setHover(null)
       const layers = (t === 'shelter' ? HOVER_IN_SHELTER_TOOL : HOVER_ORDER).filter((l) => m.getLayer(l) && m.getLayoutProperty(l, 'visibility') !== 'none')
       const hits = m.queryRenderedFeatures([[point.x - 5, point.y - 5], [point.x + 5, point.y + 5]], { layers })
@@ -559,13 +626,32 @@ export default function MapView({ data, focus, tool, onMapClick, onSelect, selec
     const apply = () => {
       if (!ready.current) return
       for (const [group, layers] of Object.entries(LAYER_GROUPS)) {
-        layers.forEach((l) => m.getLayer(l) && m.setLayoutProperty(l, 'visibility', hidden[group] ? 'none' : 'visible'))
+        const off = hidden[group] || (planning && (group === 'shelters' || group === 'facilities'))
+        layers.forEach((l) => m.getLayer(l) && m.setLayoutProperty(l, 'visibility', off ? 'none' : 'visible'))
       }
     }
     apply()
     m.on('suraksha:data', apply)
     return () => m.off('suraksha:data', apply)
-  }, [hidden])
+  }, [hidden, planning])
+
+  // Add-shelter tool: hospitals hidden (never shelters), possible shelters drawn bigger.
+  useEffect(() => {
+    const m = map.current
+    if (!m) return undefined
+    const apply = () => {
+      if (!ready.current || !m.getLayer('facilities')) return
+      const on = tool === 'shelter'
+      m.setFilter('facilities', on ? ['!=', ['get', 'group'], 'health'] : null)
+      m.setPaintProperty('facilities', 'circle-radius', on
+        ? ['interpolate', ['linear'], ['zoom'], 11, 4, 16, 9]
+        : ['interpolate', ['linear'], ['zoom'], 11, ['match', ['get', 'group'], 'candidate', 2, 3], 16, ['match', ['get', 'group'], 'candidate', 5, 7]])
+      m.setPaintProperty('facilities', 'circle-stroke-color', on ? '#334155' : ['match', ['get', 'group'], 'health', C.blue, '#fff'])
+    }
+    apply()
+    m.on('suraksha:data', apply)
+    return () => m.off('suraksha:data', apply)
+  }, [tool])
 
   // Mark-road tool: show the routing graph's roads and highlight the one under the cursor.
   useEffect(() => {
@@ -680,7 +766,7 @@ export default function MapView({ data, focus, tool, onMapClick, onSelect, selec
     } else if (focus.kind === 'city') {
       m.flyTo({ center: CHENNAI, zoom: 10.3, duration: 1200 })
     } else if (focus.kind === 'bounds') {
-      m.fitBounds(focus.bounds, { padding: 90, duration: focus.instant ? 0 : 1000, maxZoom: 15 })
+      m.fitBounds(focus.bounds, { padding: focus.padding ?? 90, duration: focus.instant ? 0 : 1000, maxZoom: 15 })
     } else if (focus.kind === 'point') {
       m.flyTo({ center: [focus.lon, focus.lat], zoom: focus.zoom || 14, duration: 1000 })
     }

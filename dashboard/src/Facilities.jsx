@@ -2,7 +2,7 @@
 // official-list CSV import and the facility inspector card.
 import { useEffect, useState } from 'react'
 import { api } from './api'
-import { Badge, Empty, ErrorLine, Icon, Section, useAction } from './ui'
+import { Badge, ConfirmButton, Empty, ErrorLine, Icon, Section, useAction } from './ui'
 
 export const KIND_LABEL = {
   hospital: 'Hospital', clinic: 'Clinic', school: 'School', college: 'College', community_hall: 'Community hall',
@@ -38,8 +38,65 @@ function FacilityRow({ f, onFly, onSelect, run, busy }) {
   )
 }
 
+/**
+ * Step 2 after declaring: the area's FIXED official shelters (switch each, or open all), relief
+ * camps, and how well people are covered. Buildings from the directory are below it.
+ */
+function OfficialShelters({ emergency, refresh, onFly, onTool, tick }) {
+  const [plan, setPlan] = useState(null)
+  const load = () => api('GET', '/api/ops/shelter-plan').then(setPlan).catch(() => setPlan(null))
+  const { busy, error, run } = useAction(async () => { refresh(); load() })
+  const [msg, setMsg] = useState(null)
+  useEffect(() => { load() }, [emergency?.id, tick]) // eslint-disable-line react-hooks/exhaustive-deps
+  if (!plan) return null
+  const standby = plan.official.filter((s) => s.status === 'standby')
+  const p = plan.people
+  const toggle = (s) => run(() => api('PATCH', `/api/shelters/${s.id}`, { status: s.status === 'open' ? 'standby' : 'open' }))
+  return (
+    <Section title="1 · Official shelters in this area" right={<button className="link" onClick={load}>refresh</button>}>
+      <div className="summary">
+        <div style={{ borderTopColor: 'var(--green)' }}><b>{plan.open.shelters}</b><span>open now</span></div>
+        <div><b>{fmt(plan.open.places)}</b><span>places</span></div>
+        <div style={{ borderTopColor: 'var(--blue)' }}><b>{fmt(p.households_placed)}</b><span>households placed</span></div>
+        <div style={{ borderTopColor: p.households_unplaced ? 'var(--red)' : 'var(--green)' }}><b>{fmt(p.households_unplaced)}</b><span>not placed</span></div>
+      </div>
+      <p className="muted small" style={{ margin: 0 }}>
+        {fmt(p.tracked)} people reporting inside the area · {fmt(p.households_far_2km)} households have a shelter more than 2 km away
+        {' '}· open: {plan.open.by_kind.official} official, {plan.open.by_kind.building} buildings, {plan.open.by_kind.camp} relief camps.
+      </p>
+      {plan.official.length === 0 ? (
+        <p className="muted small" style={{ margin: 0 }}>No fixed official shelters here yet. Open buildings below, or mark relief camps.</p>
+      ) : (
+        <ConfirmButton className="btn primary wide" disabled={busy || standby.length === 0}
+                       confirmLabel={`Confirm: open ${standby.length} official shelters`}
+                       onConfirm={() => run(async () => { const r = await api('POST', '/api/shelters/open-official'); setMsg(`${r.opened} opened (${fmt(r.places)} places). Allocation re-runs now.`) })}>
+          <Icon name="shelter" size={14} /> {standby.length ? `Open all official shelters (${standby.length} on standby)` : 'All official shelters are open'}
+        </ConfirmButton>
+      )}
+      <div className="row">
+        <button className="btn sm" onClick={() => onTool?.('shelter')}><Icon name="plus" size={13} /> Pick buildings or mark a relief camp on the map</button>
+      </div>
+      {msg && <p className="small" style={{ margin: 0 }}>{msg}</p>}
+      <ErrorLine error={error} />
+      {plan.official.map((s) => (
+        <div key={s.id} className="list-row" style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+          <label className="switch" title={s.status === 'open' ? 'Open: click to put back on standby' : 'Standby: click to open'}>
+            <input type="checkbox" checked={s.status === 'open'} disabled={busy} onChange={() => toggle(s)} />
+            <span />
+          </label>
+          <div className="grow" style={{ minWidth: 0 }}>
+            <div className="small" style={{ fontWeight: 600, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{s.name}</div>
+            <div className="muted small">{fmt(s.capacity)} places{s.pincode ? ` · ${s.pincode}` : ''} · {s.status}</div>
+          </div>
+          <button className="btn sm" onClick={() => onFly({ kind: 'point', lat: s.lat, lon: s.lon, zoom: 15 })}><Icon name="locate" size={13} /></button>
+        </div>
+      ))}
+    </Section>
+  )
+}
+
 /** Boundary-first planning: what the emergency boundary contains, and one-click activation. */
-export function ShelterPlan({ emergency, refresh, onFly, onSelect, tick }) {
+export function ShelterPlan({ emergency, refresh, onFly, onSelect, tick, onTool }) {
   const [plan, setPlan] = useState(null)
   const [kinds, setKinds] = useState(['cyclone_shelter', 'school', 'college', 'community_hall'])
   const [count, setCount] = useState(25)
@@ -56,7 +113,9 @@ export function ShelterPlan({ emergency, refresh, onFly, onSelect, tick }) {
   const candidates = (plan?.facilities || []).filter((f) => f.kind !== 'hospital' && f.kind !== 'clinic')
   const hospitals = (plan?.facilities || []).filter((f) => f.kind === 'hospital' || f.kind === 'clinic')
   return (
-    <Section title="Plan shelters inside the emergency boundary" right={<button className="link" onClick={load}>refresh</button>}>
+    <>
+    <OfficialShelters emergency={emergency} refresh={refresh} onFly={onFly} onTool={onTool} tick={tick} />
+    <Section title="2 · Buildings inside the boundary (from the directory)" right={<button className="link" onClick={load}>refresh</button>}>
       {!plan ? <Empty>Loading facilities in the boundary…</Empty> : (
         <>
           <div className="summary">
@@ -100,6 +159,7 @@ export function ShelterPlan({ emergency, refresh, onFly, onSelect, tick }) {
         </>
       )}
     </Section>
+    </>
   )
 }
 

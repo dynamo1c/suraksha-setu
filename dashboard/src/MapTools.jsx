@@ -2,7 +2,7 @@
 import { useEffect, useState } from 'react'
 import { C, api } from './api'
 import { areaKm2, bufferLine, ringOf } from './geo'
-import { ErrorLine, Icon, Level, useAction } from './ui'
+import { ConfirmButton, ErrorLine, Icon, Level, useAction } from './ui'
 
 const pointF = (p, props = {}) => ({ type: 'Feature', geometry: { type: 'Point', coordinates: [p.lon, p.lat] }, properties: props })
 const levelOf = (s) => (s >= 0.6 ? 'SEVERE' : s >= 0.4 ? 'HIGH' : s >= 0.2 ? 'MODERATE' : 'LOW')
@@ -16,7 +16,9 @@ const mins = (s) => (s >= 3600 ? `${Math.floor(s / 3600)} h ${Math.round((s % 36
  *   'shelter'   click places a new shelter, then fill in the form
  *   'hazard'    each click adds a corner of a hazard-zone polygon
  *   'route'     click A then B: live foot + car safe routes between them
- *   'emergency' two clicks = opposite corners of the emergency zone
+ *   'emergency' declaring is a task in three steps: 1 draw the area, 2 choose its shelters
+ *               (nothing is saved yet), 3 review and declare: shelters open and allocation runs
+ *               BEFORE phones hear about it, so their first update carries the shelter.
  */
 export function useMapTools(refresh) {
   const [tool, setToolState] = useState(null)
@@ -32,6 +34,11 @@ export function useMapTools(refresh) {
   const [editZone, setEditZone] = useState(null)        // hazard zone being reshaped
   const [editBoundary, setEditBoundary] = useState(null) // emergency whose boundary is being reshaped
   const [facility, setFacility] = useState(null)        // directory building clicked in "Add shelter" mode
+  const [done, setDone] = useState(null)                // last one-click result in "Add shelter" mode: {text, undo}
+  const [declStep, setDeclStep] = useState('area')      // declaring: area | shelters | review
+  // The shelter step's choices, kept here until "Declare": preview from the API, official ids
+  // switched OFF (all start ON), directory buildings picked, relief camps placed.
+  const [plan, setPlan] = useState(null)
   const action = useAction(refresh)
 
   const setTool = (t) => {
@@ -41,6 +48,8 @@ export function useMapTools(refresh) {
     setRoadMsg(null)
     setEditZone(null)
     setEditBoundary(null)
+    setDeclStep('area')
+    setPlan(null)
     if (t !== 'route') setRoutes(null)
   }
 
@@ -75,6 +84,31 @@ export function useMapTools(refresh) {
     } else if (tool === 'shelter') {
       setPoints([p])
       setFacility(p.facility || null)
+      // One click: a building or a standby official shelter opens at once (with Undo); an empty spot
+      // gets the relief-camp form, already filled in.
+      const hospital = p.facility && (p.facility.kind === 'hospital' || p.facility.kind === 'clinic')
+      if (p.facility && !hospital) {
+        const f = p.facility
+        setPoints([])
+        setFacility(null)
+        action.run(async () => {
+          const r = await api('POST', '/api/facilities/activate', { ids: [f.id], skip_hazard: false })
+          const ids = r.shelter_ids || []
+          setDone({ text: `Opened ${f.name || 'the building'} as a shelter`,
+            undo: ids.length ? () => Promise.all(ids.map((id) => api('DELETE', `/api/shelters/${id}`))) : null })
+        })
+      } else if (p.shelter) {
+        const sh = p.shelter
+        setPoints([])
+        action.run(async () => {
+          await api('PATCH', `/api/shelters/${sh.id}`, { status: 'open' })
+          setDone({ text: `Opened ${sh.name} (official shelter)`, undo: () => api('PATCH', `/api/shelters/${sh.id}`, { status: 'standby' }) })
+        })
+      } else {
+        setDone(null)
+      }
+    } else if (tool === 'emergency' && declStep !== 'area') {
+      planClick(p)
     } else if (tool === 'emergency' || tool === 'hazard') {
       if (drawMode !== 'freehand') setPoints((v) => [...v, p])
     } else if (tool === 'route') {
@@ -88,10 +122,33 @@ export function useMapTools(refresh) {
     }
   }
 
-  const shaping = tool === 'hazard' || tool === 'emergency'
+  // Shelter step: a click on a plan point switches it; an empty spot becomes a relief camp.
+  const planClick = (p) => {
+    if (!plan?.preview) return
+    const [type, id] = (p.plan || '').split(':')
+    const flip = (set, x) => { const n = new Set(set); if (n.has(x)) n.delete(x); else n.add(x); return n }
+    if (type === 'o') setPlan((v) => ({ ...v, off: flip(v.off, Number(id)) }))
+    else if (type === 'f') setPlan((v) => ({ ...v, picked: flip(v.picked, Number(id)) }))
+    else if (type === 'c') setPlan((v) => ({ ...v, camps: v.camps.filter((_, i) => i !== Number(id)) }))
+    else if (p.lat !== undefined) setPlan((v) => ({ ...v, camps: [...v.camps, { name: `Relief camp ${v.camps.length + 1}`, lat: p.lat, lon: p.lon, capacity: 200 }] }))
+  }
+
+  const drawing = tool === 'hazard' || tool === 'emergency'
+  const shaping = tool === 'hazard' || (tool === 'emergency' && declStep === 'area')
   // The polygon being drawn: the corners themselves, or a buffer around a corridor's centre line.
-  const ring = !shaping ? [] : drawMode === 'corridor' ? (points.length >= 2 ? bufferLine(points, width / 2) : []) : points
-  const draft = points.map((p, i) => pointF(p, { i, kind: 'v' }))
+  const ring = !drawing ? [] : drawMode === 'corridor' ? (points.length >= 2 ? bufferLine(points, width / 2) : []) : points
+  const draft = shaping ? points.map((p, i) => pointF(p, { i, kind: 'v' })) : []
+  if (drawing && !shaping && ring.length >= 3) {
+    draft.push({ type: 'Feature', geometry: { type: 'Polygon', coordinates: [[...ring, ring[0]].map((v) => [v.lon, v.lat])] }, properties: {} })
+  }
+  if (tool === 'emergency' && declStep !== 'area' && plan?.preview) {
+    for (const o of plan.preview.official) draft.push(pointF(o, { kind: 'plan', pid: `o:${o.id}`, type: 'official', on: !plan.off.has(o.id), name: o.name, cap: o.capacity }))
+    for (const f of plan.preview.candidates) {
+      const on = plan.picked.has(f.id)
+      draft.push(pointF(f, { kind: 'plan', pid: `f:${f.id}`, type: f.suggested ? 'suggested' : 'candidate', on, name: f.name || f.kind, cap: f.capacity }))
+    }
+    plan.camps.forEach((c, i) => draft.push(pointF(c, { kind: 'plan', pid: `c:${i}`, type: 'camp', on: true, name: c.name, cap: c.capacity })))
+  }
   if (shaping) {
     const closed = drawMode !== 'corridor'
     const n = points.length
@@ -126,9 +183,26 @@ export function useMapTools(refresh) {
     return r?.ok ? [{ type: 'Feature', properties: { profile }, geometry: { type: 'LineString', coordinates: r.points.map(([lat, lon]) => [lon, lat]) } }] : []
   })
 
+  const goStep = async (step) => {
+    setDeclStep(step)
+    if (step === 'shelters' && !plan?.preview) {
+      setPlan({ loading: true, off: new Set(), picked: new Set(), camps: [] })
+      try {
+        const preview = await api('POST', '/api/ops/shelter-plan/preview', { zone: ring.map((v) => [v.lat, v.lon]) })
+        setPlan((v) => ({ ...v, loading: false, preview }))
+      } catch (e) {
+        setPlan((v) => ({ ...v, loading: false, error: e.message }))
+      }
+    }
+  }
+  // Going back to redraw the area forgets the shelter step's preview (a new area has other shelters).
+  useEffect(() => { if (declStep === 'area') setPlan(null) }, [declStep])
+  const planning = tool === 'emergency' && declStep !== 'area'
+
   return { tool, setTool, onMapClick, draft, road, setRoad, points, setPoints, routes, setRoutes, routeLines, action,
+    declStep, goStep, plan, setPlan, planning,
     drawMode, setDrawMode: (d) => { setDrawMode(d); if (d === 'freehand' || drawMode === 'corridor' || d === 'corridor') setPoints([]) },
-    width, setWidth, ring, editor, editZone, editBoundary, startEdit, startBoundaryEdit, facility, setFacility,
+    width, setWidth, ring, editor, editZone, editBoundary, startEdit, startBoundaryEdit, facility, setFacility, done, setDone,
     roadMode, setRoadMode: (mode) => { setRoadMode(mode); setPicked(null); setPoints([]); setRoadMsg(null) },
     picked, setPicked, roadMsg, setRoadMsg }
 }
@@ -232,50 +306,45 @@ function RoadForm({ t }) {
 }
 
 function ShelterForm({ t }) {
-  const [f, setF] = useState({ name: '', capacity: 300, pincode: '' })
   const at = t.points[0]
   const b = t.facility
-  if (b) {
-    const hospital = b.kind === 'hospital' || b.kind === 'clinic'
-    const activate = () => t.action.run(async () => {
-      const r = await api('POST', '/api/facilities/activate', { ids: [b.id], skip_hazard: false })
-      if (!r.activated && !r.reopened) throw new Error('Not opened: this building is already an open shelter.')
-      t.setPoints([])
-      t.setFacility(null)
-    })
-    return (
-      <>
-        <h4>Open this building as a shelter</h4>
-        <div className="route-line">
-          <span style={{ flex: 1 }}><b>{b.name || 'Unnamed building'}</b><br />
-            <span className="muted small">{b.kind.replace('_', ' ')} · {b.capacity ? `${b.capacity.toLocaleString('en-IN')} people (est.)` : 'capacity unknown'}{b.pincode ? ` · ${b.pincode}` : ''}</span></span>
-        </div>
-        {b.capacity_basis && <p className="muted small">Capacity: {b.capacity_basis}. Correct it later in the shelter card.</p>}
-        {b.hazard >= 0.4 && <div className="warn-line">Inside a HIGH/SEVERE hazard zone: only used when no safe shelter has room.</div>}
-        {hospital ? <p className="small">Hospitals are kept for patients and are never used as shelters. Pick a school, hall or college.</p>
-          : b.shelter_id ? <p className="small">Already a shelter ({b.shelter_status}).</p> : (
-          <button className="btn primary" disabled={t.action.busy} onClick={activate}>Open as shelter</button>
-        )}
-        <button className="link" onClick={() => t.setFacility(null)}>Place a new shelter here instead</button>
-      </>
-    )
-  }
+  const hospital = b && (b.kind === 'hospital' || b.kind === 'clinic')
+  const stamp = new Date().toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' })
+  const [f, setF] = useState({ name: '', capacity: 200, pincode: '' })
+  const undo = () => t.action.run(async () => { await t.done.undo(); t.setDone(null) })
   const save = () => t.action.run(async () => {
-    await api('POST', '/api/shelters', { name: f.name, lat: at.lat, lon: at.lon, capacity: Number(f.capacity), pincode: f.pincode || null, address: f.name })
+    const name = f.name.trim() || `Relief camp (${stamp})`
+    const r = await api('POST', '/api/shelters', { name, lat: at.lat, lon: at.lon, capacity: Number(f.capacity) || 200,
+      pincode: f.pincode || null, address: name, kind: 'camp' })
+    t.setDone({ text: `Relief camp "${name}" added`, undo: () => api('DELETE', `/api/shelters/${r.id}`) })
     t.setPoints([])
-    setF({ name: '', capacity: 300, pincode: '' })
+    setF({ name: '', capacity: 200, pincode: '' })
   })
   return (
     <>
-      <h4>Add shelter</h4>
-      {!at ? <p>Hover the grey / green buildings to see what they are and click one to open it as a shelter, or click anywhere to place a new one.</p> : (
+      <h4>Add shelters</h4>
+      {t.done && (
+        <div className="route-line">
+          <Icon name="check" size={14} /><span style={{ flex: 1 }}>{t.done.text}. Allocation re-runs now.</span>
+          {t.done.undo && <button className="btn sm" disabled={t.action.busy} onClick={undo}>Undo</button>}
+        </div>
+      )}
+      {hospital ? (
+        <p className="small">{b.name || 'This hospital'} is a hospital: kept for patients, never a shelter. Pick a grey building, a green-ringed official shelter, or click an empty spot for a relief camp.</p>
+      ) : !at ? (
+        <p className="muted small">
+          One click does it: a <b>grey building</b> (school, college, hall) opens as a shelter, a <b>green-ringed official shelter</b> opens
+          for this emergency, and an <b>empty spot</b> becomes a relief camp. Hospitals are hidden in this mode.
+        </p>
+      ) : (
         <>
-          <label className="field">Name<input className="input" value={f.name} onChange={(e) => setF({ ...f, name: e.target.value })} /></label>
+          <p className="small" style={{ margin: 0 }}><b>New relief camp</b> (temporary) here. The name and size can be changed later.</p>
+          <label className="field">Name<input className="input" value={f.name} placeholder={`Relief camp (${stamp})`} onChange={(e) => setF({ ...f, name: e.target.value })} /></label>
           <div className="row">
-            <label className="field" style={{ flex: 1 }}>Capacity<input className="input" type="number" min="1" value={f.capacity} onChange={(e) => setF({ ...f, capacity: e.target.value })} /></label>
-            <label className="field" style={{ flex: 1 }}>Pincode<input className="input" value={f.pincode} maxLength={6} onChange={(e) => setF({ ...f, pincode: e.target.value.replace(/\D/g, '') })} /></label>
+            <label className="field">People<input className="input" type="number" min="10" value={f.capacity} onChange={(e) => setF({ ...f, capacity: e.target.value })} /></label>
+            <label className="field">Pincode<input className="input" value={f.pincode} maxLength={6} onChange={(e) => setF({ ...f, pincode: e.target.value })} /></label>
           </div>
-          <button className="btn primary" disabled={t.action.busy || !f.name || !(f.capacity > 0)} onClick={save}>Save shelter</button>
+          <button className="btn primary" disabled={t.action.busy} onClick={save}>Add relief camp</button>
         </>
       )}
     </>
@@ -395,34 +464,156 @@ function RouteForm({ t, blockedCount }) {
   )
 }
 
+const STEPS = [['area', 'Area'], ['shelters', 'Shelters'], ['review', 'Declare']]
+
+function Steps({ t }) {
+  const at = STEPS.findIndex(([k]) => k === t.declStep)
+  return (
+    <div className="steps">
+      {STEPS.map(([k, label], i) => <span key={k} className={i === at ? 'on' : i < at ? 'done' : ''}>{i + 1} · {label}</span>)}
+    </div>
+  )
+}
+
+/** What the shelter step has chosen so far. */
+function chosen(plan) {
+  if (!plan?.preview) return { official: [], buildings: [], camps: [], places: 0 }
+  const official = plan.preview.official.filter((o) => !plan.off.has(o.id))
+  const buildings = plan.preview.candidates.filter((f) => plan.picked.has(f.id))
+  const camps = plan.camps
+  const places = [...official, ...buildings, ...camps].reduce((a, x) => a + (Number(x.capacity) || 0), 0)
+  return { official, buildings, camps, places }
+}
+
 function DeclareForm({ t }) {
   const em = t.editBoundary
   const [name, setName] = useState('Cyclone - Chennai')
   const [kind, setKind] = useState('cyclone')
   const ok = t.ring.length >= 3
-  const save = () => t.action.run(async () => {
+  if (em) {
+    const save = () => t.action.run(async () => {
+      await api('PATCH', `/api/emergencies/${em.id}`, { zone: t.ring.map((v) => [v.lat, v.lon]) })
+      t.setTool(null)
+    })
+    return (
+      <>
+        <h4>Redraw emergency boundary</h4>
+        <ShapeTools t={t} what="boundary" />
+        {ok && <button className="btn danger" disabled={t.action.busy} onClick={save}><Icon name="flag" size={14} /> Save boundary</button>}
+      </>
+    )
+  }
+  return (
+    <>
+      <h4>Declare emergency</h4>
+      <Steps t={t} />
+      {t.declStep === 'area' && (
+        <>
+          <ShapeTools t={t} what="boundary" />
+          {ok && (
+            <>
+              <label className="field">Name<input className="input" value={name} onChange={(e) => setName(e.target.value)} /></label>
+              <div className="seg">{['cyclone', 'flood', 'landslide'].map((k) => <button key={k} className={kind === k ? 'on' : ''} onClick={() => setKind(k)}>{k}</button>)}</div>
+              <p>Location tracking runs only inside this boundary, only while the emergency is active.</p>
+            </>
+          )}
+          <button className="btn primary" disabled={!ok || !name.trim()} onClick={() => t.goStep('shelters')}>Next: choose shelters</button>
+        </>
+      )}
+      {t.declStep === 'shelters' && <PlanStep t={t} />}
+      {t.declStep === 'review' && <ReviewStep t={t} name={name} kind={kind} />}
+    </>
+  )
+}
+
+function PlanStep({ t }) {
+  const plan = t.plan
+  const [more, setMore] = useState(false)
+  if (!plan || plan.loading) return <p className="muted">Finding shelters inside the boundary…</p>
+  if (plan.error) return <p className="error-line">{plan.error}</p>
+  const pv = plan.preview
+  const c = chosen(plan)
+  const reg = pv.registered
+  const setAll = (on) => t.setPlan((v) => ({ ...v, off: on ? new Set() : new Set(pv.official.map((o) => o.id)) }))
+  const flip = (pid) => t.onMapClick({ plan: pid })
+  const suggested = pv.candidates.filter((f) => f.suggested)
+  const shown = [...pv.candidates.filter((f) => plan.picked.has(f.id)), ...suggested.filter((f) => !plan.picked.has(f.id)).slice(0, more ? 40 : 8)]
+  const setCamp = (i, patch) => t.setPlan((v) => ({ ...v, camps: v.camps.map((x, k) => (k === i ? { ...x, ...patch } : x)) }))
+  const cover = reg.people ? Math.min(c.places / reg.people, 1) : (c.places ? 1 : 0)
+  return (
+    <>
+      <p>On the map: click a <b>green</b> official shelter to switch it, a <b>grey</b> building to add it, an <b>empty spot</b> for a relief camp. Nothing is saved until you declare.</p>
+      <div className="plan-sum">
+        <div><b className="num">{c.official.length + c.buildings.length + c.camps.length}</b><span>shelters</span></div>
+        <div><b className="num">{c.places.toLocaleString('en-IN')}</b><span>places</span></div>
+        <div><b className="num">{reg.people}</b><span>registered here</span></div>
+      </div>
+      <div className="bar"><div className={`bar-fill tone-${cover >= 1 ? 'green' : 'amber'}`} style={{ width: `${cover * 100}%` }} /></div>
+      <div className="plan-head"><b>Official shelters</b><span className="muted small">{c.official.length}/{pv.official.length} on</span>
+        {pv.official.length > 0 && <><button className="link" onClick={() => setAll(true)}>all on</button><button className="link" onClick={() => setAll(false)}>all off</button></>}</div>
+      {pv.official.length === 0 && <p className="small">No fixed official shelters in this area. Add buildings or relief camps.</p>}
+      <div className="plan-list">
+        {pv.official.map((o) => (
+          <label key={o.id} className="plan-row">
+            <span className="switch"><input type="checkbox" checked={!plan.off.has(o.id)} onChange={() => flip(`o:${o.id}`)} /><span /></span>
+            <span className="grow ellip" title={o.name}>{o.name}</span><span className="muted small num">{o.capacity}</span>
+          </label>
+        ))}
+      </div>
+      <div className="plan-head"><b>Buildings</b><span className="muted small">{c.buildings.length} added · {pv.candidates.length} in the area</span></div>
+      <div className="plan-list">
+        {shown.map((f) => (
+          <div key={f.id} className="plan-row">
+            <button className={`btn sm ${plan.picked.has(f.id) ? 'green-soft' : ''}`} onClick={() => flip(`f:${f.id}`)} title={plan.picked.has(f.id) ? 'Remove' : 'Add as a shelter'}>
+              <Icon name={plan.picked.has(f.id) ? 'check' : 'plus'} size={12} /></button>
+            <span className="grow ellip" title={f.name}>{f.name || f.kind}</span><span className="muted small num">{f.capacity}</span>
+          </div>
+        ))}
+        {suggested.length > 8 && <button className="link" onClick={() => setMore(!more)}>{more ? 'fewer suggestions' : 'more suggestions'}</button>}
+      </div>
+      <div className="plan-head"><b>Relief camps</b><span className="muted small">click an empty spot on the map</span></div>
+      {plan.camps.map((cp, i) => (
+        <div key={i} className="plan-row">
+          <input className="input grow" value={cp.name} onChange={(e) => setCamp(i, { name: e.target.value })} />
+          <input className="input num" style={{ width: 64 }} type="number" min="10" value={cp.capacity} onChange={(e) => setCamp(i, { capacity: e.target.value })} />
+          <button className="btn sm" title="Remove" onClick={() => flip(`c:${i}`)}><Icon name="close" size={12} /></button>
+        </div>
+      ))}
+      <div className="row">
+        <button className="btn sm" onClick={() => t.goStep('area')}>Back</button>
+        <button className="btn primary grow" onClick={() => t.goStep('review')}>Next: review</button>
+      </div>
+    </>
+  )
+}
+
+function ReviewStep({ t, name, kind }) {
+  const c = chosen(t.plan)
+  const reg = t.plan?.preview?.registered || { people: 0, households: 0 }
+  const n = c.official.length + c.buildings.length + c.camps.length
+  const declare = () => t.action.run(async () => {
     const zone = t.ring.map((v) => [v.lat, v.lon])
-    if (em) await api('PATCH', `/api/emergencies/${em.id}`, { zone })
-    else await api('POST', '/api/emergencies', { name, kind, zone })
+    await api('POST', '/api/emergencies', { name: name.trim(), kind, zone, shelters: {
+      official: c.official.map((o) => o.id), facilities: c.buildings.map((f) => f.id),
+      camps: c.camps.map((x) => ({ name: x.name.trim() || 'Relief camp', lat: x.lat, lon: x.lon, capacity: Number(x.capacity) || 200 })) } })
     t.setTool(null)
   })
   return (
     <>
-      <h4>{em ? 'Redraw emergency boundary' : 'Declare emergency: draw its boundary'}</h4>
-      <ShapeTools t={t} what="boundary" />
-      {ok && (
-        <>
-          <p>Location tracking runs only inside this boundary, only while the emergency is active. After declaring, the shelters and
-            hospitals inside it are listed under Shelters → Plan.</p>
-          {!em && (
-            <>
-              <label className="field">Name<input className="input" value={name} onChange={(e) => setName(e.target.value)} /></label>
-              <div className="seg">{['cyclone', 'flood'].map((k) => <button key={k} className={kind === k ? 'on' : ''} onClick={() => setKind(k)}>{k}</button>)}</div>
-            </>
-          )}
-          <button className="btn danger" disabled={t.action.busy || (!em && !name)} onClick={save}><Icon name="flag" size={14} /> {em ? 'Save boundary' : 'Declare emergency'}</button>
-        </>
-      )}
+      <dl className="review">
+        <div><dt>Emergency</dt><dd><b>{name}</b> · {kind}</dd></div>
+        <div><dt>Area</dt><dd className="num">{areaKm2(t.ring).toFixed(1)} km²</dd></div>
+        <div><dt>Opens at once</dt><dd>{c.official.length} official · {c.buildings.length} buildings · {c.camps.length} camps = <b className="num">{c.places.toLocaleString('en-IN')}</b> places</dd></div>
+        <div><dt>Placed at once</dt><dd>{reg.households} household{reg.households === 1 ? '' : 's'} with a home pin here; everyone else seconds after their phone's first location</dd></div>
+      </dl>
+      {n === 0 && <div className="warn-line"><span>No shelters chosen: phones get the alert without a shelter until you add some.</span></div>}
+      {n > 0 && reg.people > c.places && <div className="warn-line"><span>{reg.people} people registered here but only {c.places} places.</span></div>}
+      <div className="row">
+        <button className="btn sm" onClick={() => t.goStep('shelters')}>Back</button>
+        <ConfirmButton className="btn danger grow" disabled={t.action.busy} confirmLabel="Tap again: declare and alert phones" onConfirm={declare}>
+          <Icon name="flag" size={14} /> {t.action.busy ? 'Declaring…' : 'Declare emergency'}
+        </ConfirmButton>
+      </div>
     </>
   )
 }
@@ -431,11 +622,11 @@ export function ToolPanel({ t, blockedCount }) {
   if (!t.tool) return null
   const Form = { road: RoadForm, shelter: ShelterForm, hazard: HazardForm, route: RouteForm, emergency: DeclareForm }[t.tool]
   return (
-    <div className="float toolpanel">
+    <div className={`float toolpanel${t.tool === 'emergency' ? ' wide' : ''}`}>
       <div className="toolpanel-top">
         <span className="badge tone-blue">MAP CLICK MODE</span>
         <span className="muted small"><kbd>Esc</kbd> to exit</span>
-        <button className="btn sm" onClick={() => t.setTool(null)}>Done</button>
+        <button className="btn sm" onClick={() => t.setTool(null)}>{t.tool === 'emergency' ? 'Cancel' : 'Done'}</button>
       </div>
       <Form t={t} blockedCount={blockedCount} />
       <ErrorLine error={t.action.error} />

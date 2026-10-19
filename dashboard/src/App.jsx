@@ -61,9 +61,30 @@ export default function App() {
     setHidden((h) => ({ ...h, grid: scenario.id === 'live' || scenario.tactical }))
   }, [mode]) // eslint-disable-line react-hooks/exhaustive-deps
 
-  // Shelters of the region on screen (live mode: all, they stand by).
-  const shelters = useMemo(() => (data.shelters || []).filter((s) => isLive || !scenario || inBbox(s.lat, s.lon, scenario.bbox)),
-    [data.shelters, isLive, scenario])
+  // During an emergency only ITS shelters (boundary + 3 km, `in_scope` from the API); otherwise the
+  // region on screen (live mode: all, they stand by).
+  const shelters = useMemo(() => (data.shelters || []).filter((s) => (data.emergency ? s.in_scope !== false
+    : isLive || !scenario || inBbox(s.lat, s.lon, scenario.bbox))), [data.shelters, data.emergency, isLive, scenario])
+  // Just declared a live emergency (shelters were chosen while declaring): show its shelters.
+  const [seenEm, setSeenEm] = useState(null)
+  useEffect(() => {
+    const id = data.emergency?.id ?? null
+    if (id === seenEm) return
+    setSeenEm(id)
+    const fresh = data.emergency && data.emergency.scenario === 'live' && Date.now() - new Date(data.emergency.declared_at).getTime() < 120000
+    if (seenEm !== null && fresh) {
+      setTab('shelters')
+      setShelterView('active')
+    }
+  }, [data.emergency?.id]) // eslint-disable-line react-hooks/exhaustive-deps
+  // Declaring, shelter step: frame the drawn area to the right of the (wide) tool panel.
+  useEffect(() => {
+    if (tools.declStep !== 'shelters' || tools.ring.length < 3) return
+    const lons = tools.ring.map((p) => p.lon), lats = tools.ring.map((p) => p.lat)
+    const w = map?.getContainer().clientWidth || 1000
+    setFocus({ kind: 'bounds', bounds: [[Math.min(...lons), Math.min(...lats)], [Math.max(...lons), Math.max(...lats)]],
+      padding: { left: Math.min(530, w * 0.55), top: 70, right: 50, bottom: 110 }, t: Date.now() })
+  }, [tools.declStep]) // eslint-disable-line react-hooks/exhaustive-deps
   // Directory points in view (zoom 11+), refreshed when the map stops moving or shelters change.
   useEffect(() => {
     if (!map) return undefined
@@ -88,12 +109,12 @@ export default function App() {
     ['rescue', 'Rescue', data.tasks?.length || 0, 'red'],
     ['shelters', 'Shelters', shelters.length, ''],
     ['roads', 'Roads', (data.changes?.length || 0) || highRisk, data.changes?.length ? 'red' : highRisk ? 'amber' : ''],
-    ['feed', 'SMS & IoT', (data.feed?.length || 0), ''],
+    ['feed', 'Reports & SMS', (data.reports?.length || 0) + (data.feed?.length || 0), (data.reports || []).some((r) => r.status === 'new') ? 'amber' : ''],
     ...(isLive ? [] : [['intel', 'Hazards & Intel', null, '']]),
   ]
   const blockedCount = (data.roads || []).filter((r) => r.status === 'blocked' || r.status === 'flooded').length
   const common = { refresh, onSelect: setSelected, onFly: fly, selected }
-  const michaung = () => api('POST', '/api/scenarios/select', { id: 'michaung_2023' }).then(refresh).catch((e) => window.alert(e.message))
+  const michaung = () => api('POST', '/api/scenarios/select', { id: 'michaung_2023' }).then(refresh).catch((e) => console.error('Run Michaung simulation failed:', e.message))
 
   return (
     <div className="cc">
@@ -103,7 +124,7 @@ export default function App() {
       <div className="cc-body">
         <main className="cc-map">
           <MapView data={view} focus={focus} tool={tools.tool} onMapClick={tools.onMapClick} onSelect={setSelected} onMap={setMap}
-                   pick={tools.picked?.coords} roadMode={tools.roadMode} editor={tools.editor}
+                   pick={tools.picked?.coords} roadMode={tools.roadMode} editor={tools.editor} planning={tools.planning}
                    selected={selected} draft={tools.draft} routes={tools.routeLines} hidden={hidden} />
           {isLive && <WeatherOverlay map={map} grid={live?.grid} outer={live?.grid_outer} layer={weather} />}
           <ToolRail t={tools} emergency={em} />
@@ -139,12 +160,12 @@ export default function App() {
             {tab === 'shelters' && (
               <>
                 <div className="seg">
-                  {[['active', `Active (${shelters.length})`], ['plan', 'Plan from boundary'], ['directory', 'Directory']].map(([k, label]) => (
+                  {[['active', `${em ? 'This emergency' : 'All'} (${shelters.length})`], ['plan', em ? 'Plan shelters' : 'Plan from boundary'], ['directory', 'Directory']].map(([k, label]) => (
                     <button key={k} className={shelterView === k ? 'on' : ''} onClick={() => setShelterView(k)}>{label}</button>
                   ))}
                 </div>
-                {shelterView === 'active' && <SheltersTab shelters={shelters} scenario={scenario} onDeploy={() => setTab('intel')} {...common} />}
-                {shelterView === 'plan' && (em ? <ShelterPlan emergency={em} tick={facTick} {...common} refresh={() => { refresh(); setFacTick((x) => x + 1) }} />
+                {shelterView === 'active' && <SheltersTab shelters={shelters} scenario={scenario} emergency={em} onDeploy={() => setTab('intel')} {...common} />}
+                {shelterView === 'plan' && (em ? <ShelterPlan emergency={em} tick={facTick} {...common} onTool={tools.setTool} refresh={() => { refresh(); setFacTick((x) => x + 1) }} />
                   : <p className="muted small">Declare an emergency (draw its boundary) first; the shelters and hospitals inside it are listed here.</p>)}
                 {shelterView === 'directory' && (
                   <>
@@ -156,7 +177,7 @@ export default function App() {
             )}
             {tab === 'roads' && <RoadsTab risk={data.risk} roads={data.roads} scenario={scenario} changes={data.changes}
                                           onRoute={setHighlight} highlight={highlight} {...common} />}
-            {tab === 'feed' && <FeedTab sensors={data.sensors} feed={data.feed} locked={locked} {...common} />}
+            {tab === 'feed' && <FeedTab sensors={data.sensors} feed={data.feed} reports={data.reports} locked={locked} {...common} />}
             {tab === 'intel' && (
               <>
                 {scenario && !scenario.tactical && <ScenarioCard s={scenario} refresh={refresh} onFly={fly} />}

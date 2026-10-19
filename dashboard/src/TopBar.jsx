@@ -2,7 +2,7 @@
 import { useState } from 'react'
 import { DEFAULT_KEY, api, checkKey } from './api'
 import { ScenarioMenu } from './LivePanels'
-import { ErrorLine, Icon, useAction } from './ui'
+import { ConfirmButton, ErrorLine, Icon, useAction } from './ui'
 
 function EmergencyPill({ emergency, loading, onDeclare, refresh }) {
   const { busy, run } = useAction(refresh)
@@ -22,9 +22,8 @@ function EmergencyPill({ emergency, loading, onDeclare, refresh }) {
     <div className="em-pill on" title={emergency.name}>
       <span className="pulse" />
       <span className="em-text">EMERGENCY ACTIVE<span>: {emergency.name.replace(' (DEMO replay)', '')}</span></span>
-      <button className="em-btn" disabled={busy}
-              onClick={() => window.confirm(`End "${emergency.name}"? Location tracking stops.`) &&
-                run(() => api('POST', `/api/emergencies/${emergency.id}/end`))}>End</button>
+      <ConfirmButton className="em-btn" disabled={busy} confirmLabel="Confirm end" title={`End "${emergency.name}": location tracking stops`}
+                     onConfirm={() => run(() => api('POST', `/api/emergencies/${emergency.id}/end`))}>End</ConfirmButton>
     </div>
   )
 }

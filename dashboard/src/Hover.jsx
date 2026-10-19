@@ -1,6 +1,6 @@
 // Hover cards for everything on the map: what it is and the numbers that matter, without
 // clicking. The card follows the cursor; a pulsing ring marks the item it describes.
-import { GAUGE_COLORS, GAUGE_LABEL, LEVEL_COLORS, PERSON_COLORS, TREND_ARROW, fmtIST, lowSupplies, shelterFill, timeIST } from './api'
+import { GAUGE_COLORS, GAUGE_LABEL, LEVEL_COLORS, PERSON_COLORS, REPORT_LABEL, TREND_ARROW, fmtIST, lowSupplies, shelterFill, timeIST } from './api'
 import { KIND_LABEL } from './Facilities'
 
 const fmt = (n) => (n === null || n === undefined ? '—' : Math.round(n).toLocaleString('en-IN'))
@@ -16,8 +16,9 @@ export function hoverInfo(layer, props, data, mode) {
     const low = lowSupplies(s)
     const n = s.needs?.assigned || {}
     return {
-      kind: 'SHELTER', title: s.name.replace(/^DEMO /, ''), tone: s.status === 'closed' ? 'red' : fill >= 1 ? 'red' : fill > 0.8 ? 'amber' : 'blue',
-      badges: [[s.status === 'open' ? 'OPEN' : 'CLOSED', s.status === 'open' ? 'green' : 'red'], s.hazard >= 0.4 && ['IN HAZARD ZONE', 'amber']],
+      kind: { official: 'OFFICIAL SHELTER', building: 'SHELTER (OPENED BUILDING)', camp: 'RELIEF CAMP (TEMPORARY)' }[s.kind] || 'SHELTER',
+      title: s.name.replace(/^DEMO /, ''), tone: s.status === 'standby' ? 'green' : s.status === 'closed' ? 'red' : fill >= 1 ? 'red' : fill > 0.8 ? 'amber' : 'blue',
+      badges: [[s.status.toUpperCase(), s.status === 'open' ? 'green' : s.status === 'standby' ? 'neutral' : 'red'], s.hazard >= 0.4 && ['IN HAZARD ZONE', 'amber']],
       bar: { value: fill, label: `${fmt(s.assigned)} allocated · ${fmt(s.checked_in)} inside · ${fmt(s.capacity)} places` },
       rows: [
         ['Pincode', s.pincode || '—'],
@@ -25,7 +26,8 @@ export function hoverInfo(layer, props, data, mode) {
         ['Supplies', ['food', 'water', 'medical', 'power'].map((k) => `${k} ${SUPPLY[s.supplies?.[k] || 'unknown']}`).join(' · ')],
         low.length ? ['Short of', low.join(', ')] : null,
       ],
-      hint: mode === 'shelter' ? 'Already a shelter: click to open its card' : 'Click to manage: capacity, supplies, close / reopen',
+      hint: s.status === 'standby' ? (mode === 'shelter' ? 'Click to open it for this emergency' : 'Standby: open it from Add shelter or the Shelters tab')
+        : mode === 'shelter' ? 'Already open: click for its card' : 'Click to manage: capacity, supplies, close / reopen',
     }
   }
   if (layer === 'facilities') {
@@ -46,7 +48,7 @@ export function hoverInfo(layer, props, data, mode) {
         f.phone ? ['Phone', f.phone] : null,
         ['Source', f.source === 'osm' ? 'OpenStreetMap' : f.source === 'manual' ? 'added by an official' : `official list${f.list_name ? `: ${f.list_name}` : ''}`],
       ],
-      hint: hosp ? (mode === 'shelter' ? 'Hospitals stay hospitals: not used as shelters' : 'Click for details') : mode === 'shelter' ? 'Click to open this building as a shelter' : 'Click to activate as a shelter or add to the official list',
+      hint: hosp ? (mode === 'shelter' ? 'Hospitals stay hospitals: not used as shelters' : 'Click for details') : mode === 'shelter' ? 'Click to open it as a shelter now (Undo afterwards)' : 'Click to activate as a shelter or add to the official list',
     }
   }
   if (layer === 'tasks') {
@@ -102,8 +104,20 @@ export function hoverInfo(layer, props, data, mode) {
     return {
       kind: 'HAZARD ZONE', title: h.name, tone: h.severity >= 0.6 ? 'red' : 'amber',
       badges: [[`${Math.round(h.severity * 100)}% ${h.kind}`, h.severity >= 0.6 ? 'red' : 'amber'], h.blocks_routes ? ['BLOCKS ROUTES', 'red'] : ['ROUTES ALLOWED', 'neutral']],
-      rows: [z ? ['Live conditions', `${Math.round(z.score * 100)}% ${z.level} · ${z.reasons[0] || 'no warning signs'}`] : null, ['Set by', h.source]],
+      rows: [['People inside', `${fmt(h.people_inside || 0)} (not yet in a shelter or safe)`],
+        z ? ['Live conditions', `${Math.round(z.score * 100)}% ${z.level} · ${z.reasons[0] || 'no warning signs'}`] : null, ['Set by', h.source]],
       hint: 'Click to adjust, reshape or switch route blocking',
+    }
+  }
+  if (layer === 'reports') {
+    const r = find(data.reports)
+    if (!r) return null
+    return {
+      kind: 'CITIZEN REPORT', title: REPORT_LABEL[r.kind] || r.kind, tone: r.status === 'new' ? 'amber' : 'neutral',
+      badges: [[r.status.toUpperCase(), r.status === 'new' ? 'amber' : r.status === 'verified' ? 'violet' : 'neutral'], r.source === 'sms' && ['BY SMS', 'blue']],
+      rows: [r.note ? ['Note', `"${r.note}"`] : null, r.people ? ['People', r.people] : null, ['From', r.name || `citizen #${r.citizen_id}`],
+        ['Reported', timeIST(r.at)]],
+      hint: 'Click to verify, make a road block or dismiss',
     }
   }
   if (layer === 'sensors') {

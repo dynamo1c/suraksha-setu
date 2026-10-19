@@ -35,6 +35,11 @@ const FADE = 0.94 // share of the previous frame kept: longer = longer trails
 // Trails by wind speed (kt): faster wind = brighter, thicker streak. Each is drawn over a soft dark
 // edge so it reads on the light basemap as well as on the colour field.
 const BINS = [[6, 0.45, 0.9], [14, 0.7, 1.2], [26, 0.9, 1.6], [Infinity, 1, 2.1]] // [upto kt, alpha, width]
+// The field comes from a 3-degree (~330 km) grid: it says something about a state, nothing about a
+// street. It fades out between these zooms, so city maps (shelters, roads) stay clean.
+export const WX_FULL_ZOOM = 7
+export const WX_OFF_ZOOM = 9
+export const wxStrength = (zoom) => Math.max(0, Math.min(1, (WX_OFF_ZOOM - zoom) / (WX_OFF_ZOOM - WX_FULL_ZOOM)))
 
 function colorAt(stops, v) {
   if (v === null || Number.isNaN(v)) return null
@@ -197,7 +202,8 @@ export default function WeatherOverlay({ map, grid, outer, layer }) {
       const s = state.current.sampler
       hctx.setTransform(1, 0, 0, 1, 0, 0)
       hctx.clearRect(0, 0, heat.width, heat.height)
-      if (!s) return
+      const k0 = wxStrength(map.getZoom())
+      if (!s || k0 === 0) return
       const cfg = WEATHER_LAYERS[layer]
       const lut = lutFor(layer)
       const P = projector(map, w, h)
@@ -215,7 +221,7 @@ export default function WeatherOverlay({ map, grid, outer, layer }) {
           if (v === null) continue
           const q = Math.max(0, Math.min(lut.N - 1, Math.round((v - lut.lo) * lut.scale))) * 4
           img.data[k] = lut.rgba[q]; img.data[k + 1] = lut.rgba[q + 1]; img.data[k + 2] = lut.rgba[q + 2]
-          img.data[k + 3] = Math.min(lut.rgba[q + 3], HEAT_ALPHA) * s.edge(lat, lon)
+          img.data[k + 3] = Math.min(lut.rgba[q + 3], HEAT_ALPHA) * s.edge(lat, lon) * k0
         }
       }
       lctx.putImageData(img, 0, 0)
@@ -244,6 +250,8 @@ export default function WeatherOverlay({ map, grid, outer, layer }) {
         state.current.dirty = false
       }
       if (!s || moving) return
+      const k0 = wxStrength(map.getZoom())
+      if (k0 === 0) { fctx.clearRect(0, 0, w, h); return }
       const P = projector(map, w, h)
       // Fade the previous frame so particles leave trails.
       fctx.globalCompositeOperation = 'destination-in'
@@ -267,10 +275,10 @@ export default function WeatherOverlay({ map, grid, outer, layer }) {
       fctx.lineCap = 'round'
       for (let b = 0; b < paths.length; b++) {
         const [, a, lw] = BINS[b]
-        fctx.strokeStyle = `rgba(15, 23, 42, ${a * 0.35})`
+        fctx.strokeStyle = `rgba(15, 23, 42, ${a * 0.35 * k0})`
         fctx.lineWidth = lw + 1.4
         fctx.stroke(paths[b])
-        fctx.strokeStyle = `rgba(255, 255, 255, ${a})`
+        fctx.strokeStyle = `rgba(255, 255, 255, ${a * k0})`
         fctx.lineWidth = lw
         fctx.stroke(paths[b])
       }
@@ -313,6 +321,14 @@ const COMPASS = ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW']
 /** Bottom-left layer pills + colour scale + spot readout under the cursor. */
 export function WeatherSwitcher({ map, grid, outer, layer, setLayer, status }) {
   const [spot, setSpot] = useState(null)
+  const [zoomedIn, setZoomedIn] = useState(false)
+  useEffect(() => {
+    if (!map) return undefined
+    const on = () => setZoomedIn(map.getZoom() >= WX_OFF_ZOOM)
+    on()
+    map.on('zoomend', on)
+    return () => map.off('zoomend', on)
+  }, [map])
   useEffect(() => {
     if (!map || layer === 'off') return undefined
     const sampler = makeBlend(grid, outer)
@@ -363,7 +379,7 @@ export function WeatherSwitcher({ map, grid, outer, layer, setLayer, status }) {
               <span><Icon name="rain" size={12} /> {Math.round(spot.rain ?? 0)} mm/24 h</span>
               <span>{Math.round(spot.p ?? 0)} hPa · {Math.round(spot.t ?? 0)}°C</span>
             </>
-          ) : <span className="muted">Hover the map for spot weather · {status}</span>}
+          ) : <span className="muted">{zoomedIn ? 'Zoom out to see the weather field (it is a state-scale grid)' : 'Hover the map for spot weather'} · {status}</span>}
         </div>
       )}
     </div>

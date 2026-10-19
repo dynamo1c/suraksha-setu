@@ -93,16 +93,23 @@ const SOURCES = {
   risk: '/api/roads/risk',
   // These need the official passcode (they hold names, phone numbers and locations).
   feed: '/api/ops/feed?limit=60',
-  changes: '/api/ops/route-changes?limit=80',
+  changes: '/api/ops/route-changes?limit=500',
   routenet: '/api/ops/route-network',
   // These answer 409 when no emergency is active; they then simply stay empty.
   tasks: '/api/ops/rescue-tasks',
   people: '/api/ops/people',
   recon: '/api/ops/reconciliation',
   callbacks: '/api/ops/sos-callbacks',
+  reports: '/api/ops/reports',          // citizen reports from the app (Wire v1 REPORT flag)
 }
 // Asked for only once unlocked: without the passcode they answer 401 on every poll.
-const PRIVATE = new Set(['feed', 'changes', 'tasks', 'people', 'callbacks'])
+const PRIVATE = new Set(['feed', 'changes', 'tasks', 'people', 'callbacks', 'reports'])
+
+/** What a citizen reported seeing (core/wire.py REPORT_KINDS). */
+export const REPORT_LABEL = {
+  flooded_road: 'Flooded road', landslide: 'Landslide', tree_obstacle: 'Fallen tree / obstacle', building_collapse: 'Building collapse',
+  fire: 'Fire', live_wire: 'Live electric wire', people_trapped: 'People trapped', other: 'Other',
+}
 
 /**
  * Keeps the dashboard data fresh. Data depends on the replay clock, which moves

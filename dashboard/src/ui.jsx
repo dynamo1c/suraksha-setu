@@ -1,5 +1,5 @@
 // Shared UI pieces: line icons, cards, badges, bars and the async-action hook.
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { LEVEL_COLORS } from './api'
 
 // Minimal 24-unit stroke icons (drawn at 16-18 px).
@@ -36,6 +36,7 @@ const PATHS = {
   pencil: 'M4 20h4L19 9l-4-4L4 16zM13.5 6.5l4 4',
   gauge: 'M12 14l4-4M4.5 18a9 9 0 1 1 15 0',
   activity: 'M3 12h4l3-8 4 16 3-8h4',
+  sms: 'M4 5h16v11H8l-4 4z',
   target: 'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8z',
 }
 
@@ -110,6 +111,26 @@ export function useAction(onDone) {
     }
   }
   return { busy, error, run }
+}
+
+/**
+ * A button that asks "are you sure?" in place: the first tap arms it (label turns into the
+ * question for 4 s), the second tap runs it. Used instead of window.confirm, which some
+ * embedded browsers (the Claude browser pane, kiosk webviews) silently answer "no".
+ */
+export function ConfirmButton({ className = 'btn sm', disabled, onConfirm, confirmLabel = 'Tap again to confirm', title, children }) {
+  const [armed, setArmed] = useState(false)
+  useEffect(() => {
+    if (!armed) return undefined
+    const t = setTimeout(() => setArmed(false), 4000)
+    return () => clearTimeout(t)
+  }, [armed])
+  return (
+    <button className={`${className}${armed ? ' armed' : ''}`} disabled={disabled} title={title}
+            onClick={() => { if (armed) { setArmed(false); onConfirm() } else setArmed(true) }}>
+      {armed ? confirmLabel : children}
+    </button>
+  )
 }
 
 export function ErrorLine({ error }) {

@@ -1,9 +1,9 @@
 // Zone 5: the selected-item card pinned at the top of the right dock.
 import { useState } from 'react'
-import { SUPPLY_LEVELS, api, fmtIST, shelterFill, shelterTone } from './api'
+import { REPORT_LABEL, SUPPLY_LEVELS, api, fmtIST, shelterFill, shelterTone } from './api'
 import { FacilityBody, KIND_LABEL } from './Facilities'
 import { GaugeBody } from './LivePanels'
-import { Badge, Bar, ErrorLine, Icon, Level, useAction } from './ui'
+import { Badge, Bar, ConfirmButton, ErrorLine, Icon, Level, useAction } from './ui'
 
 const levelOf = (s) => (s >= 0.6 ? 'SEVERE' : s >= 0.4 ? 'HIGH' : s >= 0.2 ? 'MODERATE' : 'LOW')
 const SUPPLY_ITEMS = [['food', 'Food'], ['water', 'Water'], ['medical', 'Medical'], ['power', 'Power']]
@@ -57,7 +57,8 @@ function ShelterBody({ s, busy, run }) {
   return (
     <>
       <div className="row">
-        <Badge tone={s.status === 'open' ? 'green' : 'red'}>{s.status.toUpperCase()}</Badge>
+        <Badge tone={s.status === 'open' ? 'green' : s.status === 'standby' ? 'neutral' : 'red'}>{s.status.toUpperCase()}</Badge>
+        <span className="small">{{ official: 'Official shelter', building: 'Opened building', camp: 'Relief camp' }[s.kind] || 'Shelter'}</span>
         <span className="muted small">Pincode <span className="mono">{s.pincode || '-'}</span>{s.contact_phone ? <> · <a href={`tel:${s.contact_phone}`}>{s.contact_phone}</a></> : null}</span>
       </div>
       <div className="kv">
@@ -73,11 +74,13 @@ function ShelterBody({ s, busy, run }) {
         <input className="input" type="number" min="1" placeholder={`capacity ${s.capacity}`} value={cap} onChange={(e) => setCap(e.target.value)} />
         <button className="btn sm" disabled={busy || !(cap > 0)} onClick={() => patch({ capacity: Number(cap) }).then(() => setCap(''))}>Set capacity</button>
         {s.status === 'open' ? (
-          <button className="btn sm danger-soft" disabled={busy}
-                  onClick={() => window.confirm(`Close ${s.name}? Its people are moved to other shelters.`) && patch({ status: 'closed' })}>
-            Close & rebalance
-          </button>
-        ) : <button className="btn sm green-soft" disabled={busy} onClick={() => patch({ status: 'open' })}>Reopen & rebalance</button>}
+          <ConfirmButton className="btn sm danger-soft" disabled={busy} confirmLabel="Confirm close"
+                         title={`Close ${s.name}: everyone sent here gets another shelter automatically`}
+                         onConfirm={() => patch({ status: s.kind === 'official' ? 'standby' : 'closed' })}>
+            Close shelter
+          </ConfirmButton>
+        ) : <button className="btn sm green-soft" disabled={busy} title="People nearby are sent here automatically"
+                    onClick={() => patch({ status: 'open' })}>{s.status === 'standby' ? 'Open shelter' : 'Reopen shelter'}</button>}
       </div>
     </>
   )
@@ -158,6 +161,8 @@ function HazardBody({ h, live, busy, run, onReshape }) {
   return (
     <>
       <div className="row"><Level level={levelOf(h.severity)} score={h.severity} /><span className="muted small">{h.kind} · set by {h.source}</span></div>
+      <p className="small" style={{ margin: 0 }}><b className="num">{h.people_inside || 0}</b> {h.people_inside === 1 ? 'person' : 'people'} inside, not yet in a shelter or marked safe
+        {h.severity >= 0.4 && h.people_inside ? ' · a zone sweep is in the Rescue tab' : ''}</p>
       {h.blocks_routes ? <div className="warn-line"><Icon name="block" size={14} /> Impassable: routing avoids this whole zone.</div>
         : <p className="muted small" style={{ margin: 0 }}>Does not block routes (only marks shelters unsafe and raises rescue priority).</p>}
       {live && <p className="small" style={{ margin: 0 }}>Live suggestion: <b>{Math.round(live.score * 100)}%</b> {live.level} · {live.reasons[0] || 'no warning signs'}</p>}
@@ -169,7 +174,8 @@ function HazardBody({ h, live, busy, run, onReshape }) {
         <button className="btn primary sm" disabled={busy || sev === h.severity} onClick={() => run(() => api('PATCH', `/api/hazards/${h.id}`, { severity: sev }))}>Save severity</button>
         {live && <button className="btn sm" disabled={busy} onClick={() => setSev(Math.round(live.score * 100) / 100)}>Use live {Math.round(live.score * 100)}%</button>}
         <button className="btn sm" onClick={() => onReshape?.(h)}><Icon name="pencil" size={13} /> Reshape / block routes</button>
-        <button className="btn sm danger-soft" disabled={busy} onClick={() => window.confirm(`Delete hazard zone "${h.name}"?`) && run(() => api('DELETE', `/api/hazards/${h.id}`))}>Delete zone</button>
+        <ConfirmButton className="btn sm danger-soft" disabled={busy} confirmLabel="Confirm delete"
+                       onConfirm={() => run(() => api('DELETE', `/api/hazards/${h.id}`))}>Delete zone</ConfirmButton>
       </div>
     </>
   )
@@ -193,7 +199,30 @@ function SensorBody({ n, busy, run }) {
   )
 }
 
-const KIND = { facilities: 'FACILITY', gauges: 'RIVER GAUGE · FLOOD HUB STYLE', shelters: 'SHELTER', tasks: 'RESCUE TASK', roads: 'ROAD BLOCK', risk: 'AI ROAD RISK', hazards: 'HAZARD ZONE', sensors: 'FLOOD SENSOR' }
+export function ReportBody({ r, busy, run }) {
+  const act = (what) => run(() => api('POST', `/api/ops/reports/${r.id}/${what}`))
+  return (
+    <>
+      <div className="row">
+        <Badge tone={r.status === 'new' ? 'amber' : r.status === 'verified' ? 'violet' : 'neutral'}>{r.status.toUpperCase()}</Badge>
+        {r.source === 'sms' && <Badge tone="blue">BY SMS</Badge>}
+        <span className="muted small">{fmtIST(r.at)}</span>
+      </div>
+      {r.note && <p className="small" style={{ margin: 0 }}>“{r.note}”</p>}
+      <p className="small muted" style={{ margin: 0 }}>{r.people ? `${r.people} people · ` : ''}from {r.name || `citizen #${r.citizen_id}`} {r.phone ? `· ${r.phone}` : ''} · at the reporter's last location</p>
+      {r.status !== 'blocked' && r.status !== 'dismissed' && (
+        <div className="row">
+          <button className="btn sm danger-soft" disabled={busy} onClick={() => act('block')}
+            title="A circle around the spot becomes a road block: routing avoids it and affected households are rerouted">Make road block</button>
+          {r.status === 'new' && <button className="btn sm" disabled={busy} onClick={() => act('verify')} title="Show it on citizens' maps">Verify</button>}
+          <button className="btn sm" disabled={busy} onClick={() => act('dismiss')}>Dismiss</button>
+        </div>
+      )}
+    </>
+  )
+}
+
+const KIND = { reports: 'CITIZEN REPORT', facilities: 'FACILITY', gauges: 'RIVER GAUGE · FLOOD HUB STYLE', shelters: 'SHELTER', tasks: 'RESCUE TASK', roads: 'ROAD BLOCK', risk: 'AI ROAD RISK', hazards: 'HAZARD ZONE', sensors: 'FLOOD SENSOR' }
 
 export default function Inspector({ selected, data, refresh, onClose, onFly, onReshape }) {
   const { busy, error, run } = useAction(refresh)
@@ -247,6 +276,12 @@ export default function Inspector({ selected, data, refresh, onClose, onFly, onR
     at = { kind: 'bounds', bounds: [[Math.min(...xs.map((p) => p[0])), Math.min(...xs.map((p) => p[1]))], [Math.max(...xs.map((p) => p[0])), Math.max(...xs.map((p) => p[1]))]] }
     const live = (data.severity?.zones || []).find((z) => z.hazard_zone_id === h.id)
     body = <HazardBody key={h.severity} h={h} live={live} busy={busy} run={run} onReshape={onReshape} />
+  } else if (layer === 'reports') {
+    const r = find(data.reports)
+    if (!r) return null
+    title = REPORT_LABEL[r.kind] || r.kind
+    at = { kind: 'point', lat: r.lat, lon: r.lon, zoom: 16 }
+    body = <ReportBody r={r} busy={busy} run={run} />
   } else if (layer === 'sensors') {
     const n = find(data.sensors)
     if (!n) return null

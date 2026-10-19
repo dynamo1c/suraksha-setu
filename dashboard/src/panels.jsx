@@ -2,7 +2,7 @@
 // Cyclone Michaung telemetry and river gauges.
 import { useState } from 'react'
 import { IMD_GRADES, LEVEL_COLORS, api, fmtIST } from './api'
-import { Badge, Bar, Empty, ErrorLine, Icon, Level, Section, useAction } from './ui'
+import { Badge, Bar, ConfirmButton, Empty, ErrorLine, Icon, Level, Section, useAction } from './ui'
 
 const levelOf = (s) => (s >= 0.6 ? 'SEVERE' : s >= 0.4 ? 'HIGH' : s >= 0.2 ? 'MODERATE' : 'LOW')
 const bboxOf = (coords) => [[Math.min(...coords.map((p) => p[0])), Math.min(...coords.map((p) => p[1]))],
@@ -14,8 +14,7 @@ function FloodZones({ hazards, severity, emergency, refresh, onSelect, onFly, on
   const live = Object.fromEntries((severity?.zones || []).map((z) => [z.hazard_zone_id, z]))
   const list = [...(hazards || [])].sort((a, b) => b.severity - a.severity)
   const differs = list.filter((h) => live[h.id] && Math.abs(live[h.id].score - h.severity) >= 0.01).length
-  const apply = () => window.confirm('Write the live suggested severity into every hazard zone? Allocation and rescue scores will use the new values.') &&
-    run(async () => {
+  const apply = () => run(async () => {
       const r = await api('POST', '/api/hazards/apply-suggested-severity')
       setMsg(`Updated ${r.zones.length} zone(s) at ${fmtIST(r.at)}`)
     })
@@ -26,9 +25,10 @@ function FloodZones({ hazards, severity, emergency, refresh, onSelect, onFly, on
       {!emergency && <Empty>No active emergency.</Empty>}
       {list.length > 0 && (
         <>
-          <button className="btn primary wide" disabled={busy} onClick={apply}>
+          <ConfirmButton className="btn primary wide" disabled={busy} onConfirm={apply}
+                         confirmLabel="Confirm: write the live severity into every zone">
             <Icon name="refresh" size={14} /> Apply suggested severity{differs ? ` (${differs} differ)` : ''}
-          </button>
+          </ConfirmButton>
           <p className="muted small" style={{ margin: 0 }}>
             Officials stay in control: zones only change when you press this. Best applied at the event's peak (Michaung: 4 Dec 17:30); earlier it lowers the zones.
           </p>

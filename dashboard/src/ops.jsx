@@ -1,8 +1,8 @@
 // Right-dock operations tabs: Rescue, Shelters, Road risk, SMS & sensors.
-import { useState } from 'react'
-import { LEVEL_COLORS, api, lowSupplies, shelterFill, shelterTone, timeIST } from './api'
+import { useEffect, useState } from 'react'
+import { LEVEL_COLORS, REPORT_LABEL, api, lowSupplies, shelterFill, shelterTone, timeIST } from './api'
 import { NeedsBadges, scoreClass } from './Inspector'
-import { Badge, Bar, Empty, ErrorLine, Icon, Level, Section, useAction } from './ui'
+import { Badge, Bar, ConfirmButton, Empty, ErrorLine, Icon, Level, Section, useAction } from './ui'
 
 function LockNote({ what }) {
   return <div className="lock-note"><Icon name="lock" size={16} /> Unlock official access to see {what}.</div>
@@ -16,6 +16,7 @@ const bboxOf = (coords) => [[Math.min(...coords.map((p) => p[0])), Math.min(...c
 const STATUS_LABEL = { open: 'Open', assigned: 'Dispatched', en_route: 'En route' }
 const FILTERS = [
   ['all', 'All'],
+  ['zones', 'Zone sweeps'],
   ['sos', 'SOS priority'],
   ['outage', 'Outage clusters'],
   ['dispatched', 'Dispatched'],
@@ -33,12 +34,14 @@ function TaskCard({ t, refresh, onPick, onFly, selected }) {
       <div className="card-head">
         <span className={`score ${cls}`}>{Math.round(t.priority)}<small>{cls.toUpperCase()}</small></span>
         <div className="grow" onClick={onPick} style={{ cursor: 'pointer' }}>
-          <div className="card-title">Task #{t.id}</div>
-          <div className="card-sub num">{t.people.length} {t.people.length === 1 ? 'person' : 'people'} · {t.households} household{t.households === 1 ? '' : 's'}</div>
+          <div className="card-title">{t.kind === 'zone' ? `Zone sweep #${t.id}` : `Task #${t.id}`}</div>
+          <div className="card-sub num">{t.people.length} {t.people.length === 1 ? 'person' : 'people'} · {t.households} household{t.households === 1 ? '' : 's'}
+            {t.kind === 'zone' ? ` · ${t.teams} team${t.teams > 1 ? 's' : ''} suggested` : ''}</div>
         </div>
         <span className={`status-dot ${t.status}`}>{STATUS_LABEL[t.status]}{t.team ? ` · ${t.team}` : ''}</span>
       </div>
       <div className="tags">
+        {t.kind === 'zone' && <span className="tag red">Inside a hazard zone</span>}
         {t.outage_area && <span className="tag amber">Outage cluster</span>}
         {t.reasons.slice(0, 4).map((r) => <span key={r} className={`tag ${r.startsWith('SOS') ? 'red' : ''}`}>{r}</span>)}
       </div>
@@ -90,12 +93,13 @@ export function RescueTab({ tasks, callbacks, emergency, locked, scenario, refre
   const cbs = callbacks || []
   const count = {
     all: list.length,
+    zones: list.filter((t) => t.kind === 'zone').length,
     sos: list.filter((t) => scoreClass(t) === 'sos').length,
     outage: list.filter((t) => t.outage_area).length,
     dispatched: list.filter((t) => t.status !== 'open').length,
     callbacks: cbs.length,
   }
-  const shown = list.filter((t) => filter === 'all' || (filter === 'sos' && scoreClass(t) === 'sos') ||
+  const shown = list.filter((t) => filter === 'all' || (filter === 'zones' && t.kind === 'zone') || (filter === 'sos' && scoreClass(t) === 'sos') ||
     (filter === 'outage' && t.outage_area) || (filter === 'dispatched' && t.status !== 'open'))
   const runOp = (path, label) => ops.run(async () => setMsg(label(await api('POST', path))))
   return (
@@ -144,20 +148,21 @@ export function RescueTab({ tasks, callbacks, emergency, locked, scenario, refre
 // ---------- shelters ----------
 
 const SHELTER_FILTERS = [
-  ['all', 'All', () => true],
+  ['all', 'All', (s) => s.status !== 'closed'],
   ['open', 'Open', (s) => s.status === 'open'],
   ['filling', 'Filling >80%', (s) => s.status === 'open' && shelterFill(s) > 0.8],
   ['low', 'Low supplies', (s) => lowSupplies(s).length > 0],
   ['closed', 'Closed', (s) => s.status === 'closed'],
 ]
 
-export function SheltersTab({ shelters, scenario, onDeploy, refresh, onSelect, onFly, selected }) {
+export function SheltersTab({ shelters, scenario, emergency, onDeploy, refresh, onSelect, onFly, selected }) {
   const [q, setQ] = useState('')
   const [filter, setFilter] = useState('all')
   const ops = useAction(refresh)
   const [msg, setMsg] = useState(null)
   const list = shelters || []
   const open = list.filter((s) => s.status === 'open')
+  const KIND_TXT = { official: 'Official', building: 'Opened building', camp: 'Relief camp' }
   const needle = q.trim().toLowerCase()
   const test = SHELTER_FILTERS.find(([k]) => k === filter)[2]
   const shown = list.filter((s) => test(s) && (!needle || s.name.toLowerCase().includes(needle) || (s.pincode || '').includes(needle)))
@@ -175,10 +180,12 @@ export function SheltersTab({ shelters, scenario, onDeploy, refresh, onSelect, o
           <Icon name="search" size={14} />
           <input style={{ border: 'none', outline: 'none', flex: 1, minWidth: 0 }} value={q} placeholder="Search name or pincode" onChange={(e) => setQ(e.target.value)} />
         </div>
-        <button className="btn sm primary" disabled={ops.busy} title="Re-run allocation for everyone not yet in a shelter"
-                onClick={() => ops.run(async () => { const r = await api('POST', '/api/ops/allocate'); setMsg(`${r.people} people allocated · ${r.unassigned} without shelter · ${r.moved.length} moved`) })}>
-          <Icon name="refresh" size={13} /> Rebalance all
-        </button>
+        {emergency && (
+          <button className="btn sm" disabled={ops.busy} title="Allocation re-runs by itself after every change; this forces a run now"
+                  onClick={() => ops.run(async () => { const r = await api('POST', '/api/ops/allocate'); setMsg(`${r.people} people placed · ${r.unassigned} households without a shelter · ${r.moved.length} moved`) })}>
+            <Icon name="refresh" size={13} /> Re-run allocation
+          </button>
+        )}
       </div>
       {msg && <p className="muted small" style={{ margin: 0 }}>{msg}</p>}
       <ErrorLine error={ops.error} />
@@ -200,9 +207,13 @@ export function SheltersTab({ shelters, scenario, onDeploy, refresh, onSelect, o
             <div className="card-head">
               <div className="grow">
                 <div className="card-title">{s.name.replace(/^DEMO /, '')}</div>
-                <div className="card-sub">Pincode <span className="mono">{s.pincode || '-'}</span>{s.hazard >= 0.4 && <span style={{ color: 'var(--amber)' }}> · in hazard zone</span>}</div>
+                <div className="card-sub">{KIND_TXT[s.kind] || 'Shelter'} · Pincode <span className="mono">{s.pincode || '-'}</span>{s.hazard >= 0.4 && <span style={{ color: 'var(--amber)' }}> · in hazard zone</span>}</div>
               </div>
-              {s.status === 'closed' ? <Badge tone="red">CLOSED</Badge> : <span className="num small"><b>{s.assigned}</b>/{s.capacity}</span>}
+              {s.status === 'closed' ? <Badge tone="red">CLOSED</Badge>
+                : s.status === 'standby' ? (
+                  <button className="btn sm green-soft" disabled={ops.busy} title="Open this official shelter for the emergency"
+                          onClick={() => ops.run(() => api('PATCH', `/api/shelters/${s.id}`, { status: 'open' }))}>Open</button>
+                ) : <span className="num small"><b>{s.assigned}</b>/{s.capacity}</span>}
             </div>
             <Bar value={shelterFill(s)} tone={shelterTone(s)} marker={s.capacity ? s.checked_in / s.capacity : 0} />
             <div className="row" style={{ justifyContent: 'space-between' }}>
@@ -227,37 +238,79 @@ const KIND_LABEL = { reroute: 'REROUTED', reassigned: 'NEW SHELTER', no_route: '
 const KIND_TONE = { reroute: 'blue', reassigned: 'amber', no_route: 'red' }
 
 /** Households whose route or shelter changed because of a blocked road / closed shelter. */
+/**
+ * Route changes, ONE card per household (its newest change; older ones fold out), with a search by
+ * name, mobile number or family code and a filter by what happened, so hundreds stay readable.
+ */
 export function Reroutes({ changes, onRoute, onFly, highlight, filterBlock }) {
+  const [q, setQ] = useState('')
+  const [kind, setKind] = useState('all')
+  const [open, setOpen] = useState(null)              // unit_key whose history is folded out
+  const [shown, setShown] = useState(25)
   const list = (changes || []).filter((c) => !filterBlock || c.road_block_id === filterBlock)
   if (!list.length) return filterBlock ? <p className="muted small" style={{ margin: 0 }}>No household was using this road.</p> : null
-  const people = list.reduce((a, c) => a + c.people, 0)
+  const households = []
+  const byUnit = new Map()
+  for (const c of list) {                              // newest first from the API
+    if (!byUnit.has(c.unit_key)) { byUnit.set(c.unit_key, []); households.push(c.unit_key) }
+    byUnit.get(c.unit_key).push(c)
+  }
+  const needle = q.trim().toLowerCase()
+  const digits = needle.replace(/\D/g, '')
+  const match = (c) => !needle || c.names.some((n) => (n || '').toLowerCase().includes(needle))
+    || (digits.length >= 3 && (c.all_phones || c.phones).some((p) => (p || '').includes(digits)))
+    || (c.family_code || '').toLowerCase() === needle || c.unit_key === needle
+  const rows = households.map((k) => byUnit.get(k)).filter((h) => match(h[0]) && (kind === 'all' || h[0].kind === kind))
+  const people = households.reduce((a, k) => a + byUnit.get(k)[0].people, 0)
+  const count = (k) => households.filter((u) => byUnit.get(u)[0].kind === k).length
   return (
-    <Section title={`Rerouted households · ${list.length} (${people} people)`} right={<span className="muted small">pushed to phones · SMS for no-data</span>}>
-      {list.map((c) => {
+    <Section title={`Rerouted households · ${households.length} (${people} people)`} right={<span className="muted small">pushed to phones · SMS for no-data</span>}>
+      <div className="input row" style={{ gap: 6, padding: '0 8px' }}>
+        <Icon name="search" size={14} />
+        <input style={{ border: 'none', outline: 'none', flex: 1, minWidth: 0 }} value={q} placeholder="Name, mobile number or family code"
+               onChange={(e) => { setQ(e.target.value); setShown(25) }} />
+      </div>
+      <div className="chips">
+        {[['all', 'All', households.length], ['reassigned', KIND_LABEL.reassigned, count('reassigned')], ['reroute', KIND_LABEL.reroute, count('reroute')],
+          ['no_route', KIND_LABEL.no_route, count('no_route')]].filter(([k, , n]) => k === 'all' || n).map(([k, label, n]) => (
+          <button key={k} className={`chip ${kind === k ? 'on' : ''}`} onClick={() => setKind(k)}>{label} <span className="num">{n}</span></button>
+        ))}
+      </div>
+      {rows.length === 0 && <Empty>No household matches.</Empty>}
+      {rows.slice(0, shown).map((h) => {
+        const c = h[0]
         const on = highlight && c.route && highlight === c.route
+        const folded = open !== c.unit_key
         return (
-          <div key={c.id} className={`card ${on ? 'selected' : ''}`}>
+          <div key={c.unit_key} className={`card ${on ? 'selected' : ''}`}>
             <div className="card-head">
               <Badge tone={KIND_TONE[c.kind]}>{KIND_LABEL[c.kind]}</Badge>
               <div className="grow">
-                <div className="card-title">{c.names.join(', ') || c.unit_key} <span className="muted small">· {c.people} {c.people === 1 ? 'person' : 'people'}</span></div>
+                <div className="card-title">{c.names.join(', ') || c.unit_key} <span className="muted small">· {c.people} {c.people === 1 ? 'person' : 'people'}{c.family_code ? ` · family ${c.family_code}` : ''}</span></div>
                 <div className="card-sub num">{c.old_shelter && c.old_shelter !== c.new_shelter ? `${c.old_shelter.replace('DEMO ', '')} → ` : ''}
                   {(c.new_shelter || 'no shelter').replace('DEMO ', '')} · {c.old_m ? `${(c.old_m / 1000).toFixed(1)} → ` : ''}{c.new_m ? `${(c.new_m / 1000).toFixed(1)} km` : '—'} · {timeIST(c.at)}</div>
               </div>
             </div>
             <div className="feed-reply">“{c.message}”</div>
             {c.phones.length > 0 && <div className="card-sub">SMS queued to {c.phones.join(', ')}</div>}
-            {c.route && (
-              <div className="card-actions">
+            <div className="card-actions">
+              {c.route && (
                 <button className="btn sm" onClick={() => {
                   onRoute(on ? null : c.route)
                   if (!on) onFly({ kind: 'bounds', bounds: bboxOf(c.route.coordinates) })
-                }}><Icon name="route" size={13} /> {on ? 'Hide route' : 'Show new route'}</button>
+                }}><Icon name="route" size={13} /> {on ? 'Hide route' : 'Show route'}</button>
+              )}
+              {h.length > 1 && <button className="link" onClick={() => setOpen(folded ? c.unit_key : null)}>{folded ? `${h.length - 1} earlier change${h.length > 2 ? 's' : ''}` : 'hide history'}</button>}
+            </div>
+            {!folded && h.slice(1).map((x) => (
+              <div key={x.id} className="card-sub" style={{ borderTop: '1px solid var(--line)', paddingTop: 4 }}>
+                <b>{timeIST(x.at)}</b> · {KIND_LABEL[x.kind]}: {x.reason}
               </div>
-            )}
+            ))}
           </div>
         )
       })}
+      {rows.length > shown && <button className="btn sm" onClick={() => setShown(shown + 50)}>Show {Math.min(50, rows.length - shown)} more of {rows.length - shown}</button>}
     </Section>
   )
 }
@@ -267,8 +320,7 @@ export function RoadsTab({ risk, roads, scenario, changes, onRoute, highlight, r
   const [msg, setMsg] = useState(null)
   const list = risk?.corridors || []
   const pending = list.filter((c) => (c.level === 'HIGH' || c.level === 'SEVERE') && !c.block_id)
-  const blockAll = () => window.confirm(`Mark ${pending.length} HIGH/SEVERE road(s) as flooded? Routes and shelter allocation will avoid them.`) &&
-    run(async () => {
+  const blockAll = () => run(async () => {
       const r = await api('POST', '/api/roads/risk/block-high')
       setMsg(`${r.blocked.length} road(s) blocked, ${r.already_blocked.length} already blocked`)
     })
@@ -281,9 +333,10 @@ export function RoadsTab({ risk, roads, scenario, changes, onRoute, highlight, r
           <div key={l} style={{ borderTopColor: LEVEL_COLORS[l] }}><b>{list.filter((c) => c.level === l).length}</b><span>{l.toLowerCase()}</span></div>
         ))}
       </div>
-      <button className="btn danger wide" disabled={busy || pending.length === 0} onClick={blockAll}>
+      <ConfirmButton className="btn danger wide" disabled={busy || pending.length === 0} onConfirm={blockAll}
+                     confirmLabel={`Confirm: mark ${pending.length} road(s) flooded and reroute`}>
         <Icon name="block" size={14} /> Block all high-risk roads ({pending.length})
-      </button>
+      </ConfirmButton>
       {msg && <p className="muted small" style={{ margin: 0 }}>{msg}</p>}
       <ErrorLine error={error} />
       <Section title={`Key corridors (${list.length})`} right={<span className="muted small">rain · rivers · elevation · water · history</span>}>
@@ -363,14 +416,54 @@ function SendSms({ refresh }) {
   )
 }
 
-export function FeedTab({ sensors, feed, locked, refresh, onSelect }) {
+/** Is the SMS gateway phone connected (it polls the outbox every few seconds)? */
+function GatewayLine() {
+  const [g, setG] = useState(null)
+  useEffect(() => {
+    let on = true
+    const load = () => api('GET', '/api/ops/gateway-status').then((r) => on && setG(r)).catch(() => {})
+    load()
+    const t = setInterval(load, 5000)
+    return () => { on = false; clearInterval(t) }
+  }, [])
+  if (!g) return null
+  return (
+    <div className={g.online ? 'route-line' : 'warn-line'}>
+      <Icon name="sms" size={14} />
+      <span style={{ flex: 1 }}><b>SMS gateway {g.online ? 'online' : 'offline'}</b>{g.online ? '' : g.last_poll_s !== null ? ` · last seen ${Math.round(g.last_poll_s / 60)} min ago` : ' · not connected yet'}
+        {' '}· {g.inbound} in · {g.sent} sent{g.failed ? ` · ${g.failed} failed` : ''} · {g.queued} queued{g.allow_list ? ' · allow-list on' : ''}</span>
+    </div>
+  )
+}
+
+export function FeedTab({ sensors, feed, reports, locked, refresh, onSelect }) {
   const { busy, error, run } = useAction(refresh)
   if (locked) return <LockNote what="incoming SMS and sensor controls" />
   const nodes = sensors || []
-  const items = feed || []
+  const items = (feed || []).filter((i) => i.type === 'sms' || i.type === 'sensor')
+  const reps = reports || []
   const demo = (water_cm) => run(() => api('POST', '/api/ops/demo/sensor', { water_cm }))
   return (
     <>
+      <GatewayLine />
+      <Section title={`Citizen reports (${reps.length})`}>
+        {reps.length === 0 && <Empty>No open reports. People report flooded roads, landslides, fallen trees and trapped people from the app (by data or SMS).</Empty>}
+        {reps.map((r) => (
+          <div key={r.id} className="card" style={{ cursor: 'pointer' }} onClick={() => onSelect({ layer: 'reports', id: r.id })}>
+            <div className="card-head">
+              <Icon name="alert" size={16} />
+              <div className="grow"><div className="card-title">{REPORT_LABEL[r.kind] || r.kind}{r.people ? ` · ${r.people} people` : ''}</div>
+                <div className="card-sub">{timeIST(r.at)} · {r.name || `citizen #${r.citizen_id}`}{r.note ? ` · “${r.note}”` : ''}</div></div>
+              <Badge tone={r.status === 'new' ? 'amber' : 'violet'}>{r.status.toUpperCase()}</Badge>
+            </div>
+            <div className="row" onClick={(e) => e.stopPropagation()}>
+              <button className="btn sm danger-soft" disabled={busy} onClick={() => run(() => api('POST', `/api/ops/reports/${r.id}/block`))}>Make road block</button>
+              {r.status === 'new' && <button className="btn sm" disabled={busy} onClick={() => run(() => api('POST', `/api/ops/reports/${r.id}/verify`))}>Verify</button>}
+              <button className="btn sm" disabled={busy} onClick={() => run(() => api('POST', `/api/ops/reports/${r.id}/dismiss`))}>Dismiss</button>
+            </div>
+          </div>
+        ))}
+      </Section>
       <Section title={`IoT flood sensors (${nodes.length})`} right={(
         <>
           <button className="btn sm danger-soft" disabled={busy} onClick={() => demo(45)} title="Demo node on Velachery Main Rd: 45 cm reading">Simulate spike</button>
