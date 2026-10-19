@@ -514,6 +514,34 @@ Known gaps / to do:
   edits); sessions have autoflush=False so team status counted stale tasks; SOS waited behind an older plain-fix packet;
   one awaiting slot overwrote receipts; SMS route banner never cleared on 304; old route notices now shrink after 30 min.
   rescue_e2e.py (scratchpad) still 34/34. Task #45 (the user's own SOS) was used for the live test and is closed.
+- 20 Oct **command center operations** (docs/OPERATIONS.md, user-approved Phase 1; skipped: QR setup codes, shelter fill
+  forecast). (1) Long-poll bug: the auth dependency's read kept a pooled DB connection for the whole 55 s wait, so 25
+  waiting phones froze the API (27 s, 500s) -> current_citizen / team_member db.commit() after the lookup, pool 20+30;
+  200 waiting phones = 0.05 s. Sync state: emergency boundary line cached per boundary; a waiting phone recomputes at
+  most every 2 s. (2) core/dispatch.py + services/dispatch.py: /api/ops/rescue-tasks/{id}/suggest, /api/ops/dispatch-plan
+  (+ /apply), /api/ops/rescue-stats; task list has waited_min, since_update_min, age_boost (+1 per 2 min, max 40);
+  teams.base_lat/lon, kinds + medical | supply. Dashboard Dispatch.jsx (SuggestBox in the task inspector, PlanCard,
+  WaitChip, RescueStats, beep on red). (3) services/privacy.py: emergencies.purge_at = real time + 30 days when a
+  DECLARED emergency ends (archive replays never purged), hourly loop in main.py, location_stats keeps anonymous 1 km
+  hourly counts; /api/ops/privacy (+ /{id}/purge), /api/citizens/my-data, DELETE /api/citizens/me; Privacy.jsx in
+  Reports & SMS. (4) core/evacuation.py + services/evacuation.py + routers/evacuation.py: outlook per hazard zone from
+  the next 24 h, orders (evac_orders / evac_notices), leave-by, vulnerable households wave 1 + 1 h, wave 2 by the
+  detector loop tick, progress, follow-up check tasks kind "evac" (detector leaves their people alone; SOS lifts the
+  task); sync state "ev"; dashboard Evacuation tab. (5) core/shelter_ops.py + services/shelter_ops.py +
+  routers/shelter_ops.py: citizen_skills, citizens.volunteer/languages, role_assignments, checkouts (engine.checked_in
+  honours them), shelter_requests, shelters.desk_code; sync "in" / "sr"; /desk page (Desk.jsx, X-Shelter-Code),
+  StaffingBox in the shelter inspector, ShelterOpsCard; scripts/seed_skills.py gives the Michaung sims skills (re-run
+  after tests that clean skills). (6) core/sms_cost.py + services/broadcast.py: broadcasts / broadcast_recipients,
+  sms_outbox.priority (rescue 0 before broadcast -10) + broadcast_id + error; sync "bc"; Broadcast.jsx. (7) Gateway
+  health (bat/chg/sig/op query params from GatewayMode.health(), hourly sent/failed, hints). (8) /report (Report.jsx,
+  services/sitrep.py, CSV). (9) Detector: SOS bursts with no hazard zone flagged, never dropped. (10) Citizen app:
+  data/Orders.kt, ui/OrdersPanel.kt (EvacBanner, BroadcastBanner, AtShelterCard, SkillsPicker), skills at onboarding
+  and in Settings, What is stored / Delete my data. Verified: unit tests (backend 127, citizen 32, rescue 54), E2E
+  scripts in the scratchpad (rescue 34 needs emergency 13 active + live mode, shelter 20, privacy 11, evac 10), the
+  dashboard in the browser pane (plan, suggestions, Evacuation tab, privacy panel, broadcast preview, /desk at 375 px,
+  /report), the citizen app on the Suraksha_SW emulator pointed at Sim 0097 (EVACUATE banner, broadcast, at-shelter
+  card, job accepted). Phones were unplugged (they now use http://192.168.1.2:8000 over Wi-Fi), so the new citizen APK
+  is NOT installed on the Samsung yet. Vite dev server listens on the LAN (host: true) for the /desk page on phones.
 - Dashboard map canvas does not repaint while the browser pane is hidden, so screenshots of the map can be stale; verify map state with `window.__map` (dev) / queryRenderedFeatures instead.
 
 ## Schedule (deadline 24 Oct)

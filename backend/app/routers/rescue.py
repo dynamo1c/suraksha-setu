@@ -88,9 +88,13 @@ async def team_sync(request: Request, mem: m.TeamMember = Depends(team_member),
     state = await run_in_threadpool(compute)
     if wait and v is not None and state["v"] == v:
         deadline, seen = time.monotonic() + wait, live.version()
+        last = 0.0
         while time.monotonic() < deadline and not await request.is_disconnected():
             await asyncio.sleep(0.5)
-            if live.version() != seen:
+            # something changed somewhere: recompute, but at most every 2 s per waiting phone (a burst
+            # of changes = one recompute; every waiting phone recomputing on every change is the cost)
+            if live.version() != seen and time.monotonic() - last >= 2.0:
+                last = time.monotonic()
                 seen = live.version()
                 state = await run_in_threadpool(compute)
                 if state["v"] != v:

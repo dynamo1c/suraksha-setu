@@ -19,6 +19,22 @@ from .geom import point_wkt, to_latlon, to_ring
 from .scope import SCOPE_M
 
 
+_ZONE_LINES: dict = {}
+
+
+def _zone_line(em: m.Emergency) -> str:
+    """The boundary as a simplified encoded polyline, made once per emergency boundary (every waiting
+    phone's state needs it; simplifying it each time was the biggest part of a sync)."""
+    key = (em.id, hash(bytes(em.zone.data)) if hasattr(em.zone, "data") else str(em.zone))
+    line = _ZONE_LINES.get(key)
+    if line is None:
+        ring = [[lon, lat] for lat, lon in to_ring(em.zone)]
+        line = _ZONE_LINES[key] = wire.encode_polyline(wire.simplify(ring, 60) if len(ring) > 60 else ring)
+        if len(_ZONE_LINES) > 64:
+            _ZONE_LINES.pop(next(iter(_ZONE_LINES)))
+    return line
+
+
 def sync_state(db: Session, c: m.Citizen, em: Optional[m.Emergency]) -> dict:
     """What the phone needs to act, as small as possible. `v` is a checksum of the rest: the phone
     sends it back in every uplink and gets the state again only when it changed."""
@@ -28,8 +44,7 @@ def sync_state(db: Session, c: m.Citizen, em: Optional[m.Emergency]) -> dict:
         if em.zone is not None:
             # The boundary, so the PHONE decides whether it is inside (its location never has to leave
             # it for that): emergency mode inside or within "m" metres, a notice elsewhere.
-            ring = [[lon, lat] for lat, lon in to_ring(em.zone)]
-            s["e"]["z"] = wire.encode_polyline(wire.simplify(ring, 60) if len(ring) > 60 else ring)
+            s["e"]["z"] = _zone_line(em)
             s["e"]["m"] = SCOPE_M
         a = engine.assignment_for(db, em, c)
         if a and a.shelter_id:
