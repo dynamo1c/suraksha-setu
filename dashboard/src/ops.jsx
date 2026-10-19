@@ -5,6 +5,7 @@ import { NeedsBadges, scoreClass } from './Inspector'
 import { ACTIVE, TaskLifecycle, TeamsPanel } from './Rescue'
 import { PlanCard, RescueStats, WaitChip, useRedAlert } from './Dispatch'
 import { PrivacyPanel } from './Privacy'
+import { ShelterOpsCard } from './ShelterOps'
 import { Badge, Bar, ConfirmButton, Empty, ErrorLine, Icon, Level, Section, useAction } from './ui'
 
 export function LockNote({ what }) {
@@ -193,6 +194,7 @@ export function SheltersTab({ shelters, scenario, emergency, onDeploy, refresh, 
         <div style={{ borderTopColor: 'var(--blue)' }}><b>{sum('assigned').toLocaleString('en-IN')}</b><span>allocated</span></div>
         <div style={{ borderTopColor: 'var(--green)' }}><b>{sum('checked_in').toLocaleString('en-IN')}</b><span>checked in</span></div>
       </div>
+      {emergency && <ShelterOpsCard onPick={(id) => onSelect({ layer: 'shelters', id })} />}
       <div className="row">
         <div className="input row" style={{ gap: 6, padding: '0 8px' }}>
           <Icon name="search" size={14} />

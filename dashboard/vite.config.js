@@ -13,6 +13,7 @@ export default defineConfig({
   optimizeDeps: { exclude: ['maplibre-gl'] },
   server: {
     port: 5173,
+    host: true,              // reachable from phones on the same Wi-Fi (the shelter desk page /desk)
     proxy: {
       '/api': API,
       '/ws': { target: API.replace(/^http/, 'ws'), ws: true },

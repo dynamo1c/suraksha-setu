@@ -498,3 +498,26 @@ kbd { font-family: var(--mono); font-size: 10.5px; padding: 1px 5px; border-radi
 .evac-bar { display: flex; height: 8px; border-radius: 4px; overflow: hidden; background: #E2E8F0; gap: 1px; }
 .evac-bar .green { background: #16A34A; } .evac-bar .teal { background: #0D9488; } .evac-bar .blue { background: #2563EB; }
 .evac-bar .muted { background: #94A3B8; } .evac-bar .line { background: #CBD5E1; } .evac-bar .red { background: #DC2626; }
+
+/* Shelter workforce (ShelterOps.jsx) */
+.staffing { display: grid; gap: 6px; padding: 8px; border: 1px solid var(--line); border-radius: 10px; background: #FBFDFB; }
+.role-row { display: grid; gap: 3px; padding: 4px 0; border-top: 1px dashed var(--line); }
+.tag.blue { background: #EFF6FF; color: #1D4ED8; }
+.tag.green { background: #ECFDF3; color: #067647; }
+.link { background: none; border: none; color: #2563EB; cursor: pointer; padding: 0; font: inherit; }
+
+/* Shelter desk page (/desk, Desk.jsx): phone first */
+.desk { max-width: 560px; margin: 0 auto; padding: 14px 14px 60px; display: grid; gap: 10px; font-size: 15px; background: #F8FAFC; min-height: 100vh; box-sizing: border-box; }
+.desk h1 { font-size: 20px; margin: 0; }
+.desk header { display: flex; justify-content: space-between; align-items: flex-start; gap: 8px; }
+.desk .input { font-size: 15px; padding: 9px 10px; min-width: 0; flex: 1; }
+.desk .input.big, .desk .btn.big { font-size: 17px; padding: 12px; width: 100%; box-sizing: border-box; }
+.desk-kpis { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; }
+.desk-kpis > div { background: #fff; border: 1px solid var(--line); border-radius: 10px; padding: 8px; display: grid; text-align: center; }
+.desk-kpis b { font-size: 19px; } .desk-kpis span { font-size: 11px; color: var(--muted); }
+.desk-tabs { display: grid; grid-template-columns: repeat(4, 1fr); gap: 4px; position: sticky; top: 0; background: #F8FAFC; padding: 4px 0; z-index: 2; }
+.desk-tabs button { padding: 10px 4px; border: 1px solid var(--line); border-radius: 8px; background: #fff; font-weight: 600; }
+.desk-tabs button.on { background: #0F172A; color: #fff; border-color: #0F172A; }
+.desk-card { background: #fff; border: 1px solid var(--line); border-radius: 12px; padding: 10px; display: grid; gap: 6px; }
+.desk-card.done { opacity: 0.55; }
+.desk .err { color: #B42318; margin: 0; }

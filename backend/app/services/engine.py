@@ -84,11 +84,18 @@ def blocked_areas(db: Session) -> list[list[LatLon]]:
 # replay (e.g. back to 3 Dec after simulating 4 Dec) shows the situation as it was then.
 
 def checked_in(db: Session, em: m.Emergency) -> dict[int, int]:
-    """citizen_id -> shelter_id (latest check-in up to now)."""
-    rows = db.execute(select(m.CheckIn.citizen_id, m.CheckIn.shelter_id)
-                      .where(m.CheckIn.emergency_id == em.id, m.CheckIn.at <= clock.now())
+    """citizen_id -> shelter_id (latest check-in up to now), unless the person checked out after it."""
+    now = clock.now()
+    rows = db.execute(select(m.CheckIn.citizen_id, m.CheckIn.shelter_id, m.CheckIn.at)
+                      .where(m.CheckIn.emergency_id == em.id, m.CheckIn.at <= now)
                       .order_by(m.CheckIn.at)).all()
-    return {c: s for c, s in rows}
+    latest = {c: (s, at) for c, s, at in rows}
+    for c, at in db.execute(select(m.CheckOut.citizen_id, func.max(m.CheckOut.at))
+                            .where(m.CheckOut.emergency_id == em.id, m.CheckOut.at <= now)
+                            .group_by(m.CheckOut.citizen_id)).all():
+        if c in latest and at >= latest[c][1]:
+            del latest[c]
+    return {c: s for c, (s, _) in latest.items()}
 
 
 def _pings_by_citizen(db: Session, em: m.Emergency):

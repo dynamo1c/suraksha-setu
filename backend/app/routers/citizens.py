@@ -51,6 +51,9 @@ class RegisterIn(BaseModel):
     home_lat: Optional[float] = Field(default=None, ge=-90, le=90)
     home_lon: Optional[float] = Field(default=None, ge=-180, le=180)
     consent: bool = False                              # agreed to the in-app privacy promise
+    skills: list[str] = []                             # core/shelter_ops.SKILLS keys (optional)
+    volunteer: bool = False                            # willing to help at a shelter
+    languages: Optional[str] = Field(default=None, max_length=80)
 
 
 class MemberIn(BaseModel):
@@ -61,6 +64,7 @@ class MemberIn(BaseModel):
     gender: Optional[str] = Field(default=None, pattern=r"^(female|male|other|undisclosed)$")
     relation: Optional[str] = Field(default=None, max_length=20)
     medical_notes: Optional[str] = Field(default=None, max_length=200)
+    skills: list[str] = []
 
 
 class PingIn(BaseModel):
@@ -108,6 +112,9 @@ def register(body: RegisterIn, db: Session = Depends(get_db)):
         c.group_id = g.id
     db.add(c)
     db.commit()
+    if body.skills or body.volunteer or body.languages:
+        from ..services import shelter_ops
+        shelter_ops.set_skills(db, c, body.skills, body.volunteer, body.languages)
     group = db.get(m.Group, c.group_id) if c.group_id else None
     return {"citizen_id": c.id, "token": c.token, "group_code": group.code if group else None}
 
@@ -149,6 +156,9 @@ def add_member(body: MemberIn, c: m.Citizen = Depends(current_citizen), db: Sess
                   consent_at=clock.now() if c.consent_at else None)
     db.add(x)
     db.commit()
+    if body.skills:
+        from ..services import shelter_ops
+        shelter_ops.set_skills(db, x, body.skills, None, None)
     live.publish("family", {"group_id": c.group_id})
     return {"id": x.id, "group_code": db.get(m.Group, c.group_id).code}
 

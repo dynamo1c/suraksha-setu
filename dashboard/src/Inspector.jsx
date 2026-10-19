@@ -2,6 +2,7 @@
 import { useState } from 'react'
 import { TaskLifecycle, Thread, Timeline } from './Rescue'
 import { SuggestBox, WaitChip } from './Dispatch'
+import { StaffingBox } from './ShelterOps'
 import { REPORT_LABEL, SUPPLY_LEVELS, api, fmtIST, shelterFill, shelterTone } from './api'
 import { FacilityBody, KIND_LABEL } from './Facilities'
 import { GaugeBody } from './LivePanels'
@@ -71,6 +72,7 @@ function ShelterBody({ s, busy, run }) {
       {s.hazard >= 0.4 && <div className="warn-line"><Icon name="alert" size={14} /> Inside a {levelOf(s.hazard)} hazard zone: used only when no safe shelter has room.</div>}
       <div><div className="insp-kind" style={{ marginBottom: 4 }}>SPECIAL NEEDS (ALLOCATED) · FOR SUPPLIES, NOT ALLOCATION</div><NeedsBadges needs={s.needs} /></div>
       <SupplyEditor key={JSON.stringify(s.supplies || {})} shelter={s} busy={busy} save={(supplies) => patch({ supplies })} />
+      {s.status === 'open' && <StaffingBox shelterId={s.id} />}
       <div className="row">
         <input className="input" type="number" min="1" placeholder={`capacity ${s.capacity}`} value={cap} onChange={(e) => setCap(e.target.value)} />
         <button className="btn sm" disabled={busy || !(cap > 0)} onClick={() => patch({ capacity: Number(cap) }).then(() => setCap(''))}>Set capacity</button>

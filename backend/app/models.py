@@ -65,6 +65,8 @@ class Citizen(Base):
     home_lat: Mapped[Optional[float]] = mapped_column(Float)
     home_lon: Mapped[Optional[float]] = mapped_column(Float)
     consent_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))   # agreed to the privacy promise in the app
+    volunteer: Mapped[bool] = mapped_column(Boolean, default=False)      # willing to help at a shelter (core/shelter_ops.py)
+    languages: Mapped[Optional[str]] = mapped_column(String(80))
     added_by: Mapped[Optional[int]] = mapped_column(Integer)              # SMS-only member registered by this citizen
 
 
@@ -170,6 +172,7 @@ class Shelter(Base):
     # building = opened from the directory on the day, camp = temporary relief camp marked by an official.
     kind: Mapped[str] = mapped_column(String(10), default="official")
     emergency_id: Mapped[Optional[int]] = mapped_column(ForeignKey("emergencies.id"), index=True)  # opened for (building/camp)
+    desk_code: Mapped[Optional[str]] = mapped_column(String(8), unique=True)  # the shelter manager's page (/desk)
 
 
 class Assignment(Base):
@@ -520,3 +523,57 @@ class EvacNotice(Base):
     home_lat: Mapped[float] = mapped_column(Float)                        # where the household was when the order came
     home_lon: Mapped[float] = mapped_column(Float)
     task_id: Mapped[Optional[int]] = mapped_column(Integer)               # follow-up check task, if it did not leave
+
+
+# ---------- shelter operations (services/shelter_ops.py, core/shelter_ops.py) ----------
+
+class CitizenSkill(Base):
+    """A skill a person offered at sign-up (doctor, electrician, boat owner ...). Optional."""
+    __tablename__ = "citizen_skills"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    citizen_id: Mapped[int] = mapped_column(ForeignKey("citizens.id", ondelete="CASCADE"), index=True)
+    skill: Mapped[str] = mapped_column(String(20))
+    reg_no: Mapped[Optional[str]] = mapped_column(String(40))             # e.g. a medical council registration number
+    verified_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))   # the desk checked an ID
+    verified_by: Mapped[Optional[str]] = mapped_column(String(40))
+
+
+Index("ux_citizen_skill", CitizenSkill.citizen_id, CitizenSkill.skill, unique=True)
+
+
+class RoleAssignment(Base):
+    """A job at a shelter: asked -> accepted / declined -> done (or left when the person checks out)."""
+    __tablename__ = "role_assignments"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    shelter_id: Mapped[int] = mapped_column(ForeignKey("shelters.id"), index=True)
+    citizen_id: Mapped[int] = mapped_column(ForeignKey("citizens.id", ondelete="CASCADE"), index=True)
+    role: Mapped[str] = mapped_column(String(20))
+    status: Mapped[str] = mapped_column(String(10), default="asked")      # asked | accepted | declined | done | left | cancelled
+    asked_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    asked_by: Mapped[str] = mapped_column(String(20), default="desk")
+    answered_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
+    shift_start: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
+    shift_end: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
+
+
+class CheckOut(Base):
+    """Someone left the shelter (app button, desk, or the phone far away for long): occupancy goes down."""
+    __tablename__ = "checkouts"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    emergency_id: Mapped[int] = mapped_column(ForeignKey("emergencies.id"), index=True)
+    citizen_id: Mapped[int] = mapped_column(ForeignKey("citizens.id", ondelete="CASCADE"), index=True)
+    shelter_id: Mapped[int] = mapped_column(ForeignKey("shelters.id"))
+    method: Mapped[str] = mapped_column(String(8), default="app")         # app | desk | auto
+    at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class ShelterRequest(Base):
+    """The requests box: "baby food", "diabetes medicine", "toilets blocked" ..."""
+    __tablename__ = "shelter_requests"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    shelter_id: Mapped[int] = mapped_column(ForeignKey("shelters.id"), index=True)
+    citizen_id: Mapped[Optional[int]] = mapped_column(ForeignKey("citizens.id", ondelete="SET NULL"))
+    kind: Mapped[str] = mapped_column(String(12), default="other")       # supplies | medical | sanitation | other
+    text: Mapped[str] = mapped_column(String(200), default="")
+    status: Mapped[str] = mapped_column(String(6), default="open")        # open | done
+    at: Mapped[datetime] = mapped_column(DateTime(timezone=True))

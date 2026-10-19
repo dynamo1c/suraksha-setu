@@ -43,6 +43,8 @@ def sync_state(db: Session, c: m.Citizen, em: Optional[m.Emergency]) -> dict:
                       "sn": (a.route_streets or [])[:6]}
         if a and a.notice:
             s["nt"] = {"t": a.notice, "at": a.notice_at.isoformat() if a.notice_at else None}
+        from .shelter_ops import citizen_state as shelter_state
+        s.update(shelter_state(db, c, em))       # `in` = checked in at, `sr` = help asked of this person
         from .evacuation import citizen_state as evac_state
         evo = evac_state(db, c, em)              # an evacuation order this household has been told about
         if evo is not None:

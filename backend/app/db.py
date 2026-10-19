@@ -26,6 +26,10 @@ UPGRADES = [
     # rescue lifecycle (19 Oct): tables teams / team_members / task_events / messages come from create_all
     "ALTER TABLE rescue_tasks ALTER COLUMN status TYPE varchar(20)",
     "ALTER TABLE citizens ADD COLUMN IF NOT EXISTS last_via varchar(5)",
+    # shelter operations (20 Oct)
+    "ALTER TABLE citizens ADD COLUMN IF NOT EXISTS volunteer boolean DEFAULT false",
+    "ALTER TABLE citizens ADD COLUMN IF NOT EXISTS languages varchar(80)",
+    "ALTER TABLE shelters ADD COLUMN IF NOT EXISTS desk_code varchar(8) UNIQUE",
     # location purge (20 Oct)
     "ALTER TABLE emergencies ADD COLUMN IF NOT EXISTS purge_at timestamptz",
     "ALTER TABLE emergencies ADD COLUMN IF NOT EXISTS purged_at timestamptz",
