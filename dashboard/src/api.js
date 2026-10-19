@@ -140,18 +140,24 @@ export function useLiveData(everyMs = 5000, key = '') {
 
   useEffect(() => {
     refresh.current()
-    const timer = setInterval(() => refresh.current(), everyMs)
+    // With the live socket open, changes arrive as events: the poll is only a backstop (and keeps the
+    // replay clock moving on screen), so it slows down; without it, poll every `everyMs`.
+    let timer = setInterval(() => refresh.current(), everyMs)
+    const pace = (ms) => { clearInterval(timer); timer = setInterval(() => refresh.current(), ms) }
 
     let ws
     let retry
+    let burst
     // The live socket needs the passcode too; locked, the 5 s poll keeps the map fresh.
     const open = () => {
       if (!key) return
       ws = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws?key=${encodeURIComponent(key)}`)
-      ws.onopen = () => setConnected(true)
-      ws.onmessage = () => refresh.current()
+      ws.onopen = () => { setConnected(true); pace(Math.max(everyMs, 15000)) }
+      // A burst of events (10 team fixes, a detector run) = one refresh, a moment later.
+      ws.onmessage = () => { clearTimeout(burst); burst = setTimeout(() => refresh.current(), 400) }
       ws.onclose = () => {
         setConnected(false)
+        pace(everyMs)
         retry = setTimeout(open, 3000)
       }
     }
@@ -159,6 +165,7 @@ export function useLiveData(everyMs = 5000, key = '') {
     return () => {
       clearInterval(timer)
       clearTimeout(retry)
+      clearTimeout(burst)
       if (ws) {
         ws.onclose = null
         ws.close()

@@ -140,11 +140,21 @@ object GatewayMode {
         return p.gatewayId.ifBlank { java.util.UUID.randomUUID().toString().take(8).also { p.gatewayId = it } }
     }
 
+    /** The phone's own health for the dashboard: battery, charging, signal level 0-4, operator. */
+    private fun health(ctx: Context): String = runCatching {
+        val bm = ctx.getSystemService(android.os.BatteryManager::class.java)
+        val tm = ctx.getSystemService(android.telephony.TelephonyManager::class.java)
+        val bat = bm.getIntProperty(android.os.BatteryManager.BATTERY_PROPERTY_CAPACITY)
+        val sig = if (android.os.Build.VERSION.SDK_INT >= 28) tm.signalStrength?.level else null
+        val op = tm.networkOperatorName ?: ""
+        "&bat=$bat&chg=${bm.isCharging}" + (sig?.let { "&sig=$it" } ?: "") + "&op=" + URLEncoder.encode(op, "UTF-8")
+    }.getOrDefault("")
+
     /** One outbox round. Returns how many texts were handled. */
     suspend fun pollOutbox(ctx: Context): Int {
         val secret = App.repo.prefs.gatewaySecret
         val rows = try {
-            JSONArray(api.get("/api/sms/outbox?secret=" + URLEncoder.encode(secret, "UTF-8") + "&limit=10&gw=" + gatewayId()).body)
+            JSONArray(api.get("/api/sms/outbox?secret=" + URLEncoder.encode(secret, "UTF-8") + "&limit=10&gw=" + gatewayId() + health(ctx)).body)
         } catch (e: Api.HttpError) {
             update { it.copy(serverOk = true, lastError = if (e.code == 403) "Server refused the gateway secret" else "Outbox: HTTP ${e.code}") }
             return 0

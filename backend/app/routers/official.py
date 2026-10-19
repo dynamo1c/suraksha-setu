@@ -1088,3 +1088,23 @@ def privacy_purge_now(eid: int, db: Session = Depends(get_db)):
     if em.purged_at:
         raise HTTPException(409, "already deleted")
     return privacy.purge(db, em, reason="deleted by an official")
+
+
+# ---------- situation report (services/sitrep.py) ----------
+
+@router.get("/ops/sitrep", dependencies=OFFICIAL)
+def sitrep(db: Session = Depends(get_db)):
+    from ..services import sitrep as sr
+    return sr.build(db, _need_emergency(db))
+
+
+@router.get("/ops/sitrep.csv", dependencies=OFFICIAL)
+def sitrep_csv(section: str = "areas", db: Session = Depends(get_db)):
+    from fastapi.responses import Response
+    from ..services import sitrep as sr
+    try:
+        body = sr.csv_table(sr.build(db, _need_emergency(db)), section)
+    except ValueError as e:
+        raise HTTPException(422, str(e))
+    return Response(body, media_type="text/csv",
+                    headers={"Content-Disposition": f'attachment; filename="sitrep-{section}.csv"'})

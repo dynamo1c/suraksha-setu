@@ -29,6 +29,7 @@ UPGRADES = [
     # broadcasts (20 Oct): rescue texts before broadcast texts
     "ALTER TABLE sms_outbox ADD COLUMN IF NOT EXISTS priority integer DEFAULT 0",
     "ALTER TABLE sms_outbox ADD COLUMN IF NOT EXISTS broadcast_id integer",
+    "ALTER TABLE sms_outbox ADD COLUMN IF NOT EXISTS error varchar(80)",
     # shelter operations (20 Oct)
     "ALTER TABLE citizens ADD COLUMN IF NOT EXISTS volunteer boolean DEFAULT false",
     "ALTER TABLE citizens ADD COLUMN IF NOT EXISTS languages varchar(80)",

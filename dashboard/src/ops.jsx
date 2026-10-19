@@ -448,11 +448,27 @@ function GatewayLine() {
     return () => { on = false; clearInterval(t) }
   }, [])
   if (!g) return null
+  const max = Math.max(1, ...(g.hours || []).map((h) => h.sent + h.failed))
   return (
-    <div className={g.online ? 'route-line' : 'warn-line'}>
-      <Icon name="sms" size={14} />
-      <span style={{ flex: 1 }}><b>SMS gateway {g.online ? 'online' : 'offline'}</b>{g.online ? '' : g.last_poll_s !== null ? ` · last seen ${Math.round(g.last_poll_s / 60)} min ago` : ' · not connected yet'}
-        {' '}· {g.inbound} in · {g.sent} sent{g.failed ? ` · ${g.failed} failed` : ''} · {g.queued} queued{g.allow_list ? ' · allow-list on' : ''}</span>
+    <div className="stack" style={{ gap: 4 }}>
+      <div className={g.online ? 'route-line' : 'warn-line'}>
+        <Icon name="sms" size={14} />
+        <span style={{ flex: 1 }}><b>SMS gateway {g.online ? 'online' : 'offline'}</b>{g.online ? '' : g.last_poll_s !== null ? ` · last seen ${Math.round(g.last_poll_s / 60)} min ago` : ' · not connected yet'}
+          {' '}· {g.inbound} in · {g.sent} sent{g.failed ? ` · ${g.failed} failed` : ''} · {g.queued} queued
+          {g.oldest_queued_min ? ` (oldest ${g.oldest_queued_min} min)` : ''}{g.allow_list ? ' · allow-list on' : ''}</span>
+        {(g.hours || []).length > 0 && (
+          <span className="gw-bars" title="Texts sent (and failed) per hour, last 6 h">
+            {g.hours.map((h) => <i key={h.hour} style={{ height: `${Math.round(100 * (h.sent + h.failed) / max)}%` }} className={h.failed ? 'bad' : ''} />)}
+          </span>
+        )}
+      </div>
+      {(g.phones || []).map((p) => (
+        <div key={p.id} className="small muted" style={{ paddingLeft: 22 }}>
+          Gateway phone {p.id}: battery {p.battery ?? '?'} %{p.charging ? ' (charging)' : ''} · signal {p.signal ?? '?'}/4{p.operator ? ` · ${p.operator}` : ''} · {p.seen_s} s ago
+        </div>
+      ))}
+      {(g.failure_reasons || []).length > 0 && <div className="small muted" style={{ paddingLeft: 22 }}>Failures: {g.failure_reasons.map((f) => `${f.error} (${f.count})`).join(' · ')}</div>}
+      {(g.hints || []).map((h) => <div key={h} className="small" style={{ paddingLeft: 22, color: '#B54708' }}><Icon name="alert" size={12} /> {h}</div>)}
     </div>
   )
 }
@@ -466,6 +482,7 @@ export function FeedTab({ sensors, feed, reports, hazards, shelters, emergency, 
   const demo = (water_cm) => run(() => api('POST', '/api/ops/demo/sensor', { water_cm }))
   return (
     <>
+      {emergency && <a className="btn sm" href="/report" target="_blank" rel="noreferrer"><Icon name="flag" size={13} /> Situation report (print / PDF / CSV)</a>}
       <GatewayLine />
       {emergency && <BroadcastPanel hazards={hazards} shelters={shelters} />}
       <Section title={`Citizen reports (${reps.length})`}>

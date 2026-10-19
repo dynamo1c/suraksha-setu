@@ -160,6 +160,26 @@ def person_statuses(db: Session, em: m.Emergency, zones: list[st.HazardZone]) ->
 
 # ---------- allocation ----------
 
+BURST_CELL_M = 1000          # help requests counted per ~1 km cell ...
+BURST_WINDOW = timedelta(minutes=10)
+BURST_MIN = 15               # ... this many in 10 min with no hazard zone there = "check"
+
+
+def _flag_bursts(tasks, assessments, zones, people, now) -> None:
+    """Never drop a help request. But a sudden burst of SOS from one small area that no hazard zone
+    covers gets a note, so officials check it (prank, rumour, or a hazard nobody has drawn yet)."""
+    from ..core.geo import grid_cell
+    cells: dict = {}
+    for p in people:
+        if p.sos and p.last_location is not None and p.last_ping_at and now - p.last_ping_at <= BURST_WINDOW:
+            k = grid_cell(p.last_location, BURST_CELL_M)
+            cells[k] = cells.get(k, 0) + 1
+    for t in tasks:
+        k = grid_cell(t.location, BURST_CELL_M)
+        if cells.get(k, 0) >= BURST_MIN and st.hazard_at(t.location, zones) is None:
+            t.reasons.append(f"{cells[k]} help requests here in 10 min with no hazard zone: check (possible misuse, or draw the hazard)")
+
+
 def unit_key(c: m.Citizen) -> str:
     return f"g:{c.group_id}" if c.group_id else f"c:{c.id}"
 
@@ -293,6 +313,17 @@ def run_detector(db: Session, em: m.Emergency) -> dict:
             m.RescueTask.emergency_id == em.id, m.RescueTask.kind == "cluster",
             m.RescueTask.status.in_(rr.WITH_TEAM))).all():
         taken.update(str(x) for x in t.citizen_ids)
+    # People in an evacuation check task (they did not leave after an order) are not put in a second
+    # task; if one of them presses SOS, that task goes to the top of the queue instead.
+    sos_now = {p.id for p in people if p.sos}
+    for t in db.scalars(select(m.RescueTask).where(
+            m.RescueTask.emergency_id == em.id, m.RescueTask.kind == "evac", m.RescueTask.status.in_(rr.ACTIVE))).all():
+        ids = {str(x) for x in t.citizen_ids}
+        taken.update(ids)
+        if ids & sos_now and "SOS pressed" not in (t.reasons or []):
+            t.reasons = ["SOS pressed"] + list(t.reasons or [])
+            t.priority = max(t.priority or 0, 160.0)
+            t.updated_at = now
     heard = {p.id: p.last_ping_at for p in people}
     finished = db.scalars(select(m.RescueTask).where(
         m.RescueTask.emergency_id == em.id, m.RescueTask.kind == "cluster", m.RescueTask.status.in_(rr.FINAL),
@@ -314,6 +345,7 @@ def run_detector(db: Session, em: m.Emergency) -> dict:
 
     pool = [p for p in people if p.id not in taken]
     tasks = st.cluster(pool, assessments)
+    _flag_bursts(tasks, assessments, zones, people, now)
     matched = st.match_tasks({tid: {str(x) for x in t.citizen_ids} for tid, t in open_rows.items()},
                              [set(t.person_ids) for t in tasks])
     for i, t in enumerate(tasks):

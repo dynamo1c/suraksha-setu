@@ -288,6 +288,7 @@ class SmsOutbox(Base):
     # a claim with no "sent" / "failed" within 2 min is released for another gateway.
     claimed_by: Mapped[Optional[str]] = mapped_column(String(16))
     priority: Mapped[int] = mapped_column(Integer, default=0)              # higher first; broadcasts -10 (rescue texts go first)
+    error: Mapped[Optional[str]] = mapped_column(String(80))               # why the gateway phone could not send it
     broadcast_id: Mapped[Optional[int]] = mapped_column(Integer, index=True)
     claimed_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
 

@@ -316,7 +316,8 @@ CLAIM_S = 120          # a gateway that took a text but never reported back: ano
 
 
 @router.get("/sms/outbox")
-def sms_outbox(secret: str, limit: int = 20, gw: str = "phone", db: Session = Depends(get_db)):
+def sms_outbox(secret: str, limit: int = 20, gw: str = "phone", bat: Optional[int] = None, chg: Optional[bool] = None,
+               sig: Optional[int] = None, op: Optional[str] = None, db: Session = Depends(get_db)):
     """Queued messages for the gateway phone (route changes for phones without data), oldest first.
     Texts older than sms_max_age_min are expired, texts to numbers that may not be texted are
     blocked: neither is ever handed to the phone."""
@@ -325,6 +326,8 @@ def sms_outbox(secret: str, limit: int = 20, gw: str = "phone", db: Session = De
     real = datetime.now(timezone.utc)
     GATEWAY["last_poll"] = real
     GATEWAY.setdefault("gateways", {})[gw[:16]] = real
+    # the gateway phone's own health, shown on the dashboard (battery, charging, signal 0-4, operator)
+    GATEWAY.setdefault("phones", {})[gw[:16]] = {"battery": bat, "charging": chg, "signal": sig, "operator": (op or "")[:30], "at": real}
     now = clock.now()
     out = []
     stale = real - timedelta(seconds=CLAIM_S)
@@ -375,6 +378,7 @@ def sms_failed(oid: int, body: FailedIn, db: Session = Depends(get_db)):
     if r is None:
         raise HTTPException(404)
     r.status = "failed"
+    r.error = body.error[:80] or None
     db.commit()
     GATEWAY["failed"] += 1
     return {"ok": True}
@@ -388,9 +392,39 @@ def gateway_status(db: Session = Depends(get_db)):
     queued = db.scalar(select(func.count()).select_from(m.SmsOutbox).where(m.SmsOutbox.status.in_(("queued", "sending"))))
     now = datetime.now(timezone.utc)
     gws = [k for k, t in GATEWAY.get("gateways", {}).items() if (now - t).total_seconds() < 30]
+    # the last 6 hours (real time, from when a gateway took each text)
+    since = now - timedelta(hours=6)
+    hours = {}
+    for at, st in db.execute(select(m.SmsOutbox.claimed_at, m.SmsOutbox.status).where(
+            m.SmsOutbox.claimed_at >= since, m.SmsOutbox.status.in_(("sent", "failed")))).all():
+        h = at.replace(minute=0, second=0, microsecond=0).isoformat()
+        hours.setdefault(h, {"hour": h, "sent": 0, "failed": 0})[st] += 1
+    reasons = db.execute(select(m.SmsOutbox.error, func.count()).where(m.SmsOutbox.status == "failed", m.SmsOutbox.error.is_not(None),
+                                                                       m.SmsOutbox.claimed_at >= now - timedelta(hours=24))
+                         .group_by(m.SmsOutbox.error).order_by(func.count().desc()).limit(3)).all()
+    last5 = db.scalars(select(m.SmsOutbox.status).where(m.SmsOutbox.status.in_(("sent", "failed")))
+                       .order_by(m.SmsOutbox.claimed_at.desc().nulls_last()).limit(5)).all()
+    oldest = db.scalar(select(func.min(m.SmsOutbox.at)).where(m.SmsOutbox.status.in_(("queued", "sending"))))
+    oldest_min = round((clock.now() - oldest).total_seconds() / 60) if oldest else None
+    phones = [{"id": k, **{x: v for x, v in p.items() if x != "at"}, "seen_s": round((now - p["at"]).total_seconds())}
+              for k, p in GATEWAY.get("phones", {}).items() if (now - p["at"]).total_seconds() < 600]
+    hints = []
+    if len(last5) >= 3 and all(s == "failed" for s in last5[:3]):
+        hints.append("The last texts all failed: check the gateway SIM's balance / SMS pack and signal.")
+    for ph in phones:
+        if ph.get("battery") is not None and ph["battery"] < 20 and not ph.get("charging"):
+            hints.append(f"Gateway phone battery {ph['battery']} % and not charging: plug it in.")
+        if ph.get("signal") is not None and ph["signal"] <= 1:
+            hints.append("Gateway phone has weak signal: move it near a window or higher up.")
+    if oldest_min is not None and oldest_min >= 5 and (age is None or age > 30):
+        hints.append(f"Texts waiting {oldest_min} min and no gateway is polling: start the gateway phone.")
+    if any("limit" in (e or "").lower() or "too many" in (e or "").lower() for e, _ in reasons):
+        hints.append("Android is limiting how many SMS the gateway may send: raise the limit on the gateway phone.")
     return {"online": age is not None and age < 30, "last_poll_s": round(age) if age is not None else None, "gateways_online": len(gws),
             "sent": GATEWAY["sent"], "failed": GATEWAY["failed"], "inbound": GATEWAY["inbound"], "queued": queued,
-            "number": settings.sms_gateway_number, "allow_list": bool(settings.sms_send_allow.strip())}
+            "number": settings.sms_gateway_number, "allow_list": bool(settings.sms_send_allow.strip()),
+            "phones": phones, "hours": sorted(hours.values(), key=lambda x: x["hour"]),
+            "failure_reasons": [{"error": e, "count": n} for e, n in reasons], "oldest_queued_min": oldest_min, "hints": hints}
 
 
 @router.get("/ops/sms-outbox", dependencies=OFFICIAL)
