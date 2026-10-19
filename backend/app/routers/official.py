@@ -20,7 +20,7 @@ from ..core import wire
 from ..core.geo import point_in_polygon
 from ..config import settings
 from ..db import get_db
-from ..services import citizen_info, clock, engine, live, memo, rescue, routing, scenario, scope
+from ..services import citizen_info, clock, dispatch, engine, live, memo, privacy, rescue, routing, scenario, scope
 from ..core import rescue as rescue_rules
 from ..services.geom import circle_wkt, point_wkt, polygon_wkt, to_geojson_line, to_geojson_polygon, to_latlon
 from ..services.reroute import linestring_wkt
@@ -73,6 +73,7 @@ def declare(body: EmergencyIn, db: Session = Depends(get_db)):
         scenario.enter_for_declare(db, body.scenario)
     for old in db.scalars(select(m.Emergency).where(m.Emergency.active.is_(True))).all():
         old.active, old.ended_at = False, clock.now()
+        privacy.schedule(old)
     em = m.Emergency(name=body.name, kind=body.kind, zone=polygon_wkt(body.zone), declared_at=clock.now(),
                      scenario=scenario.current())
     db.add(em)
@@ -166,6 +167,7 @@ def end_emergency(eid: int, db: Session = Depends(get_db)):
     if not em:
         raise HTTPException(404)
     em.active, em.ended_at = False, clock.now()
+    privacy.schedule(em)                           # its location data is deleted after the retention time
     # Alerts for this emergency that the gateway has not sent yet must never go out after it ended.
     expired = 0
     for o in db.scalars(select(m.SmsOutbox).where(m.SmsOutbox.status.in_(("queued", "sending")))).all():
@@ -763,15 +765,26 @@ def rescue_tasks(include_done: bool = False, db: Session = Depends(get_db)):
     info = {cid: (name, phone, gid) for cid, name, phone, gid in db.execute(
         select(m.Citizen.id, m.Citizen.name, m.Citizen.phone, m.Citizen.group_id)).all()}
     out = []
+    now = clock.now()
     teams = {x.id: x for x in db.scalars(select(m.Team)).all()}
     unread = dict(db.execute(select(m.Message.task_id, func.count()).where(m.Message.task_id.is_not(None),
                                                                             m.Message.sender != "cc")
                              .group_by(m.Message.task_id)).all())
-    for t in db.scalars(q.order_by((m.RescueTask.priority + m.RescueTask.priority_boost).desc())).all():
+    rows = db.scalars(q).all()
+    times = dispatch.clocks(db, [t.id for t in rows])
+    for t in rows:
         lat, lon = to_latlon(t.location)
+        waited = (now - t.created_at).total_seconds() / 60 if t.created_at else 0
+        boost = dispatch.age_boost(waited) if t.status == rescue_rules.OPEN else 0
         units = {f"g:{info[c][2]}" if c in info and info[c][2] else f"c:{c}" for c in t.citizen_ids}
         tm = teams.get(t.team_id)
-        out.append({"id": t.id, "lat": lat, "lon": lon, "priority": round((t.priority or 0) + (t.priority_boost or 0), 1),
+        out.append({"id": t.id, "lat": lat, "lon": lon, "priority": round((t.priority or 0) + (t.priority_boost or 0) + boost, 1),
+                    "age_boost": round(boost, 1), "created_at": t.created_at,
+                    "assigned_at": times[t.id].get("assigned_at"), "progress_at": times[t.id].get("progress_at"),
+                    # minutes, on the replay clock: waiting since the task appeared / since the last team update
+                    "waited_min": round(waited), "since_update_min": round((now - max(
+                        x for x in (times[t.id].get("progress_at"), times[t.id].get("assigned_at"), t.created_at) if x)).total_seconds() / 60)
+                    if t.created_at else None,
                     "max_score": t.max_score,
                     "households": len(units),
                     "people": [{"id": c, "name": info.get(c, (None,))[0], "phone": info.get(c, (None, None))[1]}
@@ -786,6 +799,7 @@ def rescue_tasks(include_done: bool = False, db: Session = Depends(get_db)):
                     if t.reply else None, "rescued_count": t.rescued_count, "dropoff_shelter_id": t.dropoff_shelter_id,
                     "dismiss_reason": t.dismiss_reason, "closed_at": t.closed_at, "reopened": t.reopened,
                     "messages": unread.get(t.id, 0)})
+    out.sort(key=lambda x: -x["priority"])
     return out
 
 
@@ -1053,3 +1067,24 @@ def set_clock(body: ClockIn, bg: BackgroundTasks, db: Session = Depends(get_db))
 def reset_clock(bg: BackgroundTasks, db: Session = Depends(get_db)):
     clock.reset()
     return _clock_changed(db, bg)
+
+
+# ---------- privacy: what location data is stored, and when it is deleted (services/privacy.py) ----------
+
+@router.get("/ops/privacy", dependencies=OFFICIAL)
+def privacy_overview(db: Session = Depends(get_db)):
+    return privacy.overview(db)
+
+
+@router.post("/ops/privacy/{eid}/purge", dependencies=OFFICIAL)
+def privacy_purge_now(eid: int, db: Session = Depends(get_db)):
+    em = db.get(m.Emergency, eid)
+    if em is None:
+        raise HTTPException(404)
+    if em.active:
+        raise HTTPException(409, "end the emergency first: rescue teams still need the locations")
+    if not privacy.is_real(em):
+        raise HTTPException(409, "an archive replay holds simulated people only; it is kept for the demo")
+    if em.purged_at:
+        raise HTTPException(409, "already deleted")
+    return privacy.purge(db, em, reason="deleted by an official")

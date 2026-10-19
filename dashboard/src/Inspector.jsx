@@ -1,6 +1,7 @@
 // Zone 5: the selected-item card pinned at the top of the right dock.
 import { useState } from 'react'
 import { TaskLifecycle, Thread, Timeline } from './Rescue'
+import { SuggestBox, WaitChip } from './Dispatch'
 import { REPORT_LABEL, SUPPLY_LEVELS, api, fmtIST, shelterFill, shelterTone } from './api'
 import { FacilityBody, KIND_LABEL } from './Facilities'
 import { GaugeBody } from './LivePanels'
@@ -94,6 +95,7 @@ function TaskBody({ t, data, refresh }) {
         <span className={`score ${scoreClass(t)}`}>{Math.round(t.priority)}<small>{scoreClass(t).toUpperCase()}</small></span>
         {t.outage_area && <Badge tone="amber">Outage cluster</Badge>}
         {t.kind === 'zone' && <Badge tone="red">Zone sweep</Badge>}
+        <WaitChip t={t} />
       </div>
       <div className="tags">{t.reasons.map((r) => <span key={r} className={`tag ${r.startsWith('SOS') ? 'red' : ''}`}>{r}</span>)}</div>
       <div className="stack" style={{ gap: 3 }}>
@@ -104,6 +106,7 @@ function TaskBody({ t, data, refresh }) {
           </div>
         ))}
       </div>
+      {['open', 'assigned', 'en_route'].includes(t.status) && <SuggestBox t={t} refresh={refresh} />}
       <TaskLifecycle t={t} teams={data.teams} shelters={data.shelters} refresh={refresh} />
       <div className="seg">
         {[['thread', `Messages${t.messages ? ` (${t.messages})` : ''}`], ['timeline', 'Timeline']].map(([k, l]) => (

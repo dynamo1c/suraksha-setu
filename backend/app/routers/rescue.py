@@ -22,6 +22,7 @@ from ..config import settings
 from ..core import rescue as rr
 from ..core import wire
 from ..core.geo import haversine_m
+from ..services import dispatch
 from ..db import SessionLocal, get_db
 from ..services import clock, engine, live, rescue, routing
 from ..services.geom import to_ring
@@ -39,6 +40,7 @@ def team_member(x_team_token: str = Header(...), db: Session = Depends(get_db)) 
     mem = db.scalars(select(m.TeamMember).where(m.TeamMember.token == x_team_token)).first()
     if mem is None or mem.revoked:
         raise HTTPException(401, "unknown or revoked team token: sign in again with the team code")
+    db.commit()                                          # give the connection back (long-poll: see current_citizen)
     return mem
 
 
@@ -136,14 +138,18 @@ def team_route(task_id: int, profile: str = Query("car", pattern="^(car|foot|boa
 
 class TeamIn(BaseModel):
     name: str = Field(min_length=2, max_length=40)
-    kind: str = Field(default="boat", pattern="^(boat|vehicle|foot)$")
+    kind: str = Field(default="boat", pattern="^(boat|vehicle|foot|medical|supply)$")
     capacity: int = Field(default=8, ge=1, le=200)
+    base_lat: Optional[float] = Field(default=None, ge=-90, le=90)
+    base_lon: Optional[float] = Field(default=None, ge=-180, le=180)
 
 
 class TeamPatch(BaseModel):
     name: Optional[str] = Field(default=None, min_length=2, max_length=40)
-    kind: Optional[str] = Field(default=None, pattern="^(boat|vehicle|foot)$")
+    kind: Optional[str] = Field(default=None, pattern="^(boat|vehicle|foot|medical|supply)$")
     capacity: Optional[int] = Field(default=None, ge=1, le=200)
+    base_lat: Optional[float] = Field(default=None, ge=-90, le=90)
+    base_lon: Optional[float] = Field(default=None, ge=-180, le=180)
     status: Optional[str] = Field(default=None, pattern="^(available|busy|off_duty|backup|sos)$")
 
 
@@ -154,6 +160,7 @@ def _team_json(db: Session, team: m.Team) -> dict:
     active = db.scalars(select(m.RescueTask.id).where(m.RescueTask.team_id == team.id,
                                                       m.RescueTask.status.in_(rr.WITH_TEAM))).all()
     return {"id": team.id, "name": team.name, "kind": team.kind, "capacity": team.capacity, "code": team.code,
+            "base": [team.base_lat, team.base_lon] if team.base_lat is not None else None,
             "status": team.status, "lat": pos[0] if pos else None, "lon": pos[1] if pos else None,
             "last_seen_at": seen, "members": [{"id": x.id, "name": x.name, "phone": x.phone, "via": x.last_via,
                                                "battery": x.battery, "last_seen_at": x.last_seen_at} for x in members],
@@ -168,6 +175,7 @@ def list_teams(db: Session = Depends(get_db)):
 @router.post("/teams", dependencies=OFFICIAL)
 def create_team(body: TeamIn, db: Session = Depends(get_db)):
     team = rescue.new_team(db, body.name.strip(), body.kind, body.capacity)
+    team.base_lat, team.base_lon = body.base_lat, body.base_lon
     db.commit()
     live.publish("team", {"id": team.id})
     return {"id": team.id, "code": team.code}
@@ -301,3 +309,59 @@ def task_thread_post(tid: int, body: TextIn, db: Session = Depends(get_db)):
 def task_events(tid: int, db: Session = Depends(get_db)):
     return [{"id": e.id, "at": e.at, "actor": e.actor, "actor_id": e.actor_id, "kind": e.kind, "data": e.data}
             for e in db.scalars(select(m.TaskEvent).where(m.TaskEvent.task_id == tid).order_by(m.TaskEvent.id)).all()]
+
+
+# ---------- dispatch suggestions (core/dispatch.py) ----------
+
+class PlanPair(BaseModel):
+    task_id: int
+    team_id: int
+
+
+class PlanApply(BaseModel):
+    pairs: list[PlanPair] = Field(min_length=1, max_length=200)
+
+
+@router.get("/ops/rescue-tasks/{tid}/suggest", dependencies=OFFICIAL)
+async def suggest_teams(tid: int):
+    """The teams for one task, best first, each with its reasons ("1.2 km · ~9 min", "boat for a flooded area")."""
+    def run():
+        with SessionLocal() as db:
+            t = db.get(m.RescueTask, tid)
+            if t is None:
+                raise HTTPException(404)
+            return dispatch.suggest(db, t)
+    return await run_in_threadpool(run)
+
+
+@router.get("/ops/dispatch-plan", dependencies=OFFICIAL)
+async def dispatch_plan():
+    """A team for every task still waiting: highest priority first; nothing is assigned until accepted."""
+    def run():
+        with SessionLocal() as db:
+            em = db.scalars(select(m.Emergency).where(m.Emergency.active.is_(True))).first()
+            return dispatch.plan(db, em) if em else {"rows": [], "no_team": []}
+    return await run_in_threadpool(run)
+
+
+@router.post("/ops/dispatch-plan/apply", dependencies=OFFICIAL)
+def apply_plan(body: PlanApply, db: Session = Depends(get_db)):
+    done, errors = [], []
+    for p in body.pairs:
+        t, team = db.get(m.RescueTask, p.task_id), db.get(m.Team, p.team_id)
+        if t is None or team is None:
+            errors.append({"task_id": p.task_id, "error": "not found"})
+            continue
+        if t.status != rr.OPEN:
+            errors.append({"task_id": p.task_id, "error": f"already {t.status.replace('_', ' ')}"})
+            continue
+        err = rescue.assign(db, t, team)
+        (errors.append({"task_id": p.task_id, "error": err}) if err else done.append(p.task_id))
+    db.commit()
+    return {"assigned": done, "errors": errors}
+
+
+@router.get("/ops/rescue-stats", dependencies=OFFICIAL)
+def rescue_stats(db: Session = Depends(get_db)):
+    em = db.scalars(select(m.Emergency).where(m.Emergency.active.is_(True))).first()
+    return dispatch.stats(db, em) if em else {}

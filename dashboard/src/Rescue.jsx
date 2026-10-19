@@ -36,7 +36,7 @@ const EVENT = {
 }
 const TEAM_STATUS = { available: ['Available', 'green'], busy: ['On a task', 'violet'], off_duty: ['Off duty', 'neutral'],
   backup: ['Needs backup', 'amber'], sos: ['TEAM SOS', 'red'] }
-const KIND_ICON = { boat: 'route', vehicle: 'route', foot: 'users' }
+const KIND_ICON = { boat: 'route', vehicle: 'route', foot: 'users', medical: 'plus', supply: 'shelter' }
 
 export function StatusChip({ t }) {
   const [label, tone] = TASK_STATUS[t.status] || [t.status, 'neutral']
@@ -207,6 +207,7 @@ export function TeamsPanel({ teams, refresh, onFly }) {
         <input className="input" value={f.name} placeholder="Team name, e.g. NDRF Boat 3" onChange={(e) => setF({ ...f, name: e.target.value })} />
         <select className="input" style={{ width: 92 }} value={f.kind} onChange={(e) => setF({ ...f, kind: e.target.value })}>
           <option value="boat">Boat</option><option value="vehicle">Vehicle</option><option value="foot">On foot</option>
+          <option value="medical">Medical</option><option value="supply">Supply</option>
         </select>
         <input className="input num" style={{ width: 56 }} type="number" min="1" title="Capacity (people)" value={f.capacity} onChange={(e) => setF({ ...f, capacity: e.target.value })} />
         <button className="btn primary sm" disabled={busy || f.name.trim().length < 2} onClick={create}>Add</button>

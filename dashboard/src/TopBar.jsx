@@ -22,7 +22,7 @@ function EmergencyPill({ emergency, loading, onDeclare, refresh }) {
     <div className="em-pill on" title={emergency.name}>
       <span className="pulse" />
       <span className="em-text">EMERGENCY ACTIVE<span>: {emergency.name.replace(' (DEMO replay)', '')}</span></span>
-      <ConfirmButton className="em-btn" disabled={busy} confirmLabel="Confirm end" title={`End "${emergency.name}": location tracking stops`}
+      <ConfirmButton className="em-btn" disabled={busy} confirmLabel="Confirm end" title={`End "${emergency.name}": location tracking stops; stored locations are deleted 30 days later`}
                      onConfirm={() => run(() => api('POST', `/api/emergencies/${emergency.id}/end`))}>End</ConfirmButton>
     </div>
   )

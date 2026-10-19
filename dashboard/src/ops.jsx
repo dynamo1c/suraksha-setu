@@ -3,6 +3,8 @@ import { useEffect, useState } from 'react'
 import { LEVEL_COLORS, REPORT_LABEL, api, lowSupplies, shelterFill, shelterTone, timeIST } from './api'
 import { NeedsBadges, scoreClass } from './Inspector'
 import { ACTIVE, TaskLifecycle, TeamsPanel } from './Rescue'
+import { PlanCard, RescueStats, WaitChip, useRedAlert } from './Dispatch'
+import { PrivacyPanel } from './Privacy'
 import { Badge, Bar, ConfirmButton, Empty, ErrorLine, Icon, Level, Section, useAction } from './ui'
 
 function LockNote({ what }) {
@@ -35,7 +37,7 @@ function TaskCard({ t, teams, refresh, onPick, onFly, selected }) {
       <div className="card-head">
         <span className={`score ${cls}`}>{Math.round(t.priority)}<small>{cls.toUpperCase()}</small></span>
         <div className="grow" onClick={onPick} style={{ cursor: 'pointer' }}>
-          <div className="card-title">{t.kind === 'zone' ? `Zone sweep #${t.id}` : `Task #${t.id}`}
+          <div className="card-title">{t.kind === 'zone' ? `Zone sweep #${t.id}` : `Task #${t.id}`} <WaitChip t={t} />
             <span className="muted small"> · {t.people.map((p) => p.name).filter(Boolean).slice(0, 2).join(', ')}{t.people.length > 2 ? ` +${t.people.length - 2}` : ''}</span></div>
           <div className="card-sub num">{t.people.length} {t.people.length === 1 ? 'person' : 'people'} · {t.households} household{t.households === 1 ? '' : 's'}
             {t.kind === 'zone' ? ` · ${t.teams} team${t.teams > 1 ? 's' : ''} suggested` : ''}</div>
@@ -88,6 +90,8 @@ function CallbackCard({ c, refresh }) {
 
 export function RescueTab({ tasks, teams, callbacks, emergency, locked, scenario, refresh, onSelect, onFly, selected }) {
   const [filter, setFilter] = useState('all')
+  const [sort, setSort] = useState('priority')
+  useRedAlert(tasks)
   const ops = useAction(refresh)
   const [msg, setMsg] = useState(null)
   if (locked) return <LockNote what="the rescue queue and SOS call-backs" />
@@ -104,9 +108,10 @@ export function RescueTab({ tasks, teams, callbacks, emergency, locked, scenario
     dispatched: list.filter((t) => t.status !== 'open' && ACTIVE.has(t.status)).length,
     callbacks: cbs.length,
   }
-  const shown = list.filter((t) => filter === 'all' || (filter === 'zones' && t.kind === 'zone') || (filter === 'sos' && scoreClass(t) === 'sos') ||
+  const shown0 = list.filter((t) => filter === 'all' || (filter === 'zones' && t.kind === 'zone') || (filter === 'sos' && scoreClass(t) === 'sos') ||
     (filter === 'outage' && t.outage_area) || (filter === 'dispatched' && t.status !== 'open' && ACTIVE.has(t.status)) ||
     (filter === 'waiting' && t.status === 'open') || (filter === 'confirm' && (t.status === 'awaiting_confirm' || t.status === 'searching')))
+  const shown = sort === 'waiting' ? [...shown0].sort((a, b) => (ACTIVE.has(b.status) - ACTIVE.has(a.status)) || (b.waited_min || 0) - (a.waited_min || 0)) : shown0
   const runOp = (path, label) => ops.run(async () => setMsg(label(await api('POST', path))))
   return (
     <>
@@ -127,13 +132,19 @@ export function RescueTab({ tasks, teams, callbacks, emergency, locked, scenario
         {msg && <span className="muted small">{msg}</span>}
       </div>
       <ErrorLine error={ops.error} />
+      <RescueStats tick={list.map((t) => `${t.id}${t.status}`).join()} />
+      {filter !== 'callbacks' && <PlanCard tasks={list} refresh={refresh} onPick={(id) => onSelect({ layer: 'tasks', id })} />}
       {(filter === 'all' || filter === 'callbacks') && cbs.length > 0 && (
         <Section title={`SMS call-backs · no GPS (${cbs.length})`}>
           {cbs.map((c) => <CallbackCard key={c.id} c={c} refresh={refresh} />)}
         </Section>
       )}
       {filter !== 'callbacks' && (
-        <Section title={`Rescue tasks (${shown.length})`} right={<span className="muted small">detector re-runs every minute</span>}>
+        <Section title={`Rescue tasks (${shown.length})`} right={
+          <div className="seg small">
+            {[['priority', 'Priority'], ['waiting', 'Waiting longest']].map(([k, l]) => (
+              <button key={k} className={sort === k ? 'on' : ''} onClick={() => setSort(k)}>{l}</button>))}
+          </div>}>
           {shown.length === 0 && (
             <Empty>{list.length === 0 && scenario && !scenario.tactical
               ? 'No simulated citizens in this replay. The full stranded-person rescue simulation runs in Cyclone Michaung (Dec 2023).'
@@ -518,6 +529,7 @@ export function FeedTab({ sensors, feed, reports, locked, refresh, onSelect }) {
           </div>
         ))}
       </Section>
+      <PrivacyPanel />
     </>
   )
 }

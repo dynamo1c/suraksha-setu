@@ -94,6 +94,21 @@ class Emergency(Base):
     active: Mapped[bool] = mapped_column(Boolean, default=True)
     declared_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     ended_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
+    # services/privacy.py: location data is deleted at purge_at (real time, set when a declared emergency ends)
+    purge_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
+    purged_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
+    purge_reason: Mapped[Optional[str]] = mapped_column(String(40))
+
+
+class LocationStat(Base):
+    """What survives the location purge: how many people were in a ~1 km cell in an hour (anonymous)."""
+    __tablename__ = "location_stats"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    emergency_id: Mapped[int] = mapped_column(ForeignKey("emergencies.id"), index=True)
+    hour: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    lat: Mapped[float] = mapped_column(Float)
+    lon: Mapped[float] = mapped_column(Float)
+    people: Mapped[int] = mapped_column(Integer)
 
 
 class HazardZone(Base):
@@ -334,8 +349,11 @@ class Team(Base):
     __tablename__ = "teams"
     id: Mapped[int] = mapped_column(primary_key=True)
     name: Mapped[str] = mapped_column(String(40))
-    kind: Mapped[str] = mapped_column(String(8), default="boat")           # boat | vehicle | foot
+    kind: Mapped[str] = mapped_column(String(8), default="boat")           # boat | vehicle | foot | medical | supply
     capacity: Mapped[int] = mapped_column(Integer, default=8)
+    # where the team waits when its phones have no fix yet (used by the dispatch suggestions)
+    base_lat: Mapped[Optional[float]] = mapped_column(Float)
+    base_lon: Mapped[Optional[float]] = mapped_column(Float)
     code: Mapped[str] = mapped_column(String(8), unique=True, index=True)
     status: Mapped[str] = mapped_column(String(10), default="available")   # available | busy | off_duty | backup | sos
     status_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))

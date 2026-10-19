@@ -42,6 +42,9 @@ def current_citizen(x_citizen_token: str = Header(...), db: Session = Depends(ge
     c = db.scalars(select(m.Citizen).where(m.Citizen.token == x_citizen_token)).first()
     if not c:
         raise HTTPException(401, "unknown device token")
+    # End the read now: the session would otherwise keep its pooled connection for the whole request,
+    # and a long-poll (/sync?wait=55) would hold one per waiting phone (25 phones froze the API).
+    db.commit()
     return c
 
 

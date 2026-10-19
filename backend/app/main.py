@@ -36,6 +36,26 @@ def _detector_tick() -> None:
         db.close()
 
 
+def _privacy_tick() -> None:
+    from .services import privacy
+    db = SessionLocal()
+    try:
+        done = privacy.purge_due(db)
+        if done:
+            log.info("location data deleted for emergencies %s (retention over)", done)
+    except Exception:
+        log.exception("privacy purge failed")
+    finally:
+        db.close()
+
+
+async def _privacy_loop() -> None:
+    """Location data of ended emergencies is deleted when its retention time is over (checked hourly)."""
+    while True:
+        await asyncio.to_thread(_privacy_tick)
+        await asyncio.sleep(3600)
+
+
 async def _detector_loop() -> None:
     """While an emergency is active, re-score everyone every `detector_interval_s` seconds."""
     while True:
@@ -53,9 +73,11 @@ async def lifespan(app: FastAPI):
     log.info("mode: %s, clock: %s", scenario.current(), clock.status())
     live.bind_loop(asyncio.get_running_loop())
     task = asyncio.create_task(_detector_loop())
+    purge_task = asyncio.create_task(_privacy_loop())
     log.info("Suraksha Setu API ready")
     yield
     task.cancel()
+    purge_task.cancel()
 
 
 app = FastAPI(title="Suraksha Setu API", version="0.1.0", lifespan=lifespan,

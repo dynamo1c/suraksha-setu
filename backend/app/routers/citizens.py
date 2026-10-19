@@ -378,3 +378,20 @@ def offline_pack(c: m.Citizen = Depends(current_citizen), db: Session = Depends(
         pack["route"] = assigned_route(a)
         pack["notice"] = {"text": a.notice, "at": a.notice_at} if a and a.notice else None
     return pack
+
+
+# ---------- privacy (services/privacy.py) ----------
+
+@router.get("/my-data")
+def my_data(c: m.Citizen = Depends(current_citizen), db: Session = Depends(get_db)):
+    """Everything the server holds about this person."""
+    from ..services import privacy
+    return privacy.citizen_data(db, c)
+
+
+@router.delete("/me")
+def delete_me(c: m.Citizen = Depends(current_citizen), db: Session = Depends(get_db)):
+    """Right to erasure: the account and all its data. The app goes back to the welcome screen."""
+    from ..services import privacy
+    c = db.merge(c)
+    return {"deleted": True, **privacy.delete_citizen(db, c)}

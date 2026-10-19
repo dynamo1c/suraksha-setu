@@ -3,7 +3,8 @@ from sqlalchemy.orm import DeclarativeBase, sessionmaker
 
 from .config import settings
 
-engine = create_engine(settings.database_url, pool_pre_ping=True)
+# 20 + 30 connections (Postgres allows 100): requests hold one only while they run queries.
+engine = create_engine(settings.database_url, pool_pre_ping=True, pool_size=20, max_overflow=30, pool_timeout=10)
 SessionLocal = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
 
 
@@ -25,6 +26,16 @@ UPGRADES = [
     # rescue lifecycle (19 Oct): tables teams / team_members / task_events / messages come from create_all
     "ALTER TABLE rescue_tasks ALTER COLUMN status TYPE varchar(20)",
     "ALTER TABLE citizens ADD COLUMN IF NOT EXISTS last_via varchar(5)",
+    # location purge (20 Oct)
+    "ALTER TABLE emergencies ADD COLUMN IF NOT EXISTS purge_at timestamptz",
+    "ALTER TABLE emergencies ADD COLUMN IF NOT EXISTS purged_at timestamptz",
+    "ALTER TABLE emergencies ADD COLUMN IF NOT EXISTS purge_reason varchar(40)",
+    # declared emergencies that ended before the purge existed: their 30 days start now
+    "UPDATE emergencies SET purge_at = now() + interval '30 days' WHERE active = false AND purge_at IS NULL "
+    "AND purged_at IS NULL AND (scenario IS NULL OR scenario IN ('', 'live'))",
+    # dispatch suggestions (20 Oct)
+    "ALTER TABLE teams ADD COLUMN IF NOT EXISTS base_lat double precision",
+    "ALTER TABLE teams ADD COLUMN IF NOT EXISTS base_lon double precision",
     "ALTER TABLE rescue_tasks ADD COLUMN IF NOT EXISTS team_id integer REFERENCES teams(id)",
     "ALTER TABLE rescue_tasks ADD COLUMN IF NOT EXISTS question varchar(10)",
     "ALTER TABLE rescue_tasks ADD COLUMN IF NOT EXISTS question_at timestamptz",
