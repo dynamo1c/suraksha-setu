@@ -37,10 +37,14 @@ An integrated disaster management system for **cyclones and floods** that works 
 - Backend: Python FastAPI + PostgreSQL/PostGIS (docker-compose). **Built — see below.**
 - Routing: self-hosted **GraphHopper 11.1** (own image in `graphhopper/`, official jar) on a Chennai OSM clip, profiles `foot` + `car`, CH + LM. Blocked areas sent per request as custom_model `areas` + `priority multiply_by 0` with `ch.disable: true` (still required in 11.1). **Working.** Falls back to straight-line ×1.3 (refusing paths through blocked areas) when GH is down; circuit breaker skips GH for 30 s after a failure.
 - Dashboard: React + MapLibre (OpenStreetMap).
-- Citizen app: Flutter (Android), offline tiles (OSM), local storage, SMS fallback.
+- Citizen app: **native Android, Kotlin + Jetpack Compose** (decided 17 Oct, replaces Flutter): ONE APK with citizen mode + SMS gateway mode,
+  MapLibre Android SDK offline regions, Wire v1 codec ported to Kotlin (must match docs/WIRE_PROTOCOL.md vectors), local storage, SMS fallback.
+  Why: the core features are Android system APIs (silent SMS send/receive, background location, foreground service, battery exemption);
+  Flutter's SMS plugin is unmaintained and iOS cannot do app-driven SMS anyway (~95 % of Indian phones are Android); APK ~5-8 MB vs 15-20 MB
+  (matters for download on a weak network and the "preload on phones" pitch). Cost accepted: no hot reload, no iPhone build.
 - Data (free, no key, verified): Open-Meteo archive API `https://archive-api.open-meteo.com/v1/archive` (hourly precip, wind, gusts, pressure; Dec 2023 covered), Open-Meteo Flood API `/v1/flood` (GloFAS river_discharge, daily, 1984→), IBTrACS v4 (Michaung track), SRTM elevation, OSM.
 
-## Current state of the code (17 Oct: Sprint 1.8 done — live All-India monitor + past-disaster archive)
+## Current state of the code (17 Oct night: Sprint 2.1 done — native Android citizen app; see Sprint 2.1 below)
 Sprint 1.9 (17 Oct, the user's workflow: boundary → shelters → allocation → route network → click a road → phones reroute):
 ```
 Road map     GraphHopper now on data/osm/india-ops.osm.pbf = Geofabrik southern-zone (6 Oct) + openstreetmap.fr odisha + assam (17 Oct;
@@ -58,7 +62,7 @@ Reroute      assignments store route (LINESTRING), route_m/s, route_edges [[edge
              2.4 km (+900 m).") + sms_outbox for feature phones / people last heard by SMS (gateway: GET /api/sms/outbox?secret=,
              POST /api/sms/outbox/{id}/sent). Verified: blocking the busiest segment rerouted exactly its 10 households, segment unused after.
              GET /api/ops/route-network (edges with people count → teal map layer), GET /api/ops/route-changes (Roads tab "Rerouted
-             households", Show new route). /api/citizens/me + offline-pack now include route + notice (for the Flutter app).
+             households", Show new route). /api/citizens/me + offline-pack now include route + notice (for the citizen app).
 Zones        hazard_zones.blocks_routes (OFF by default; engine.ZoneBlock makes an impassable zone block routing like a road and name it in
              messages). POST /api/hazards/preview {area} → households/people whose route crosses it + open shelters inside (live in the
              form). PATCH /api/hazards/{id} accepts area + blocks_routes; PATCH /api/emergencies/{id} {zone}. Editor (MapTools + MapView):
@@ -118,7 +122,183 @@ Wire v1      core/wire.py (pure codec, docs/WIRE_PROTOCOL.md): uplink = version,
              CRC32) — 596 B vs 2,413 B /me, then 304. Route changes for phones last heard by SMS also queue an "S2R" one-SMS update
              (shelter, distance, reason code, polyline simplified until it fits). test_wire.py (fixed vectors incl. Google's polyline
              example) → 75 unit tests. Verified end to end against Michaung (test citizen deleted afterwards).
-             For the Flutter app: implement the same codec in Dart and check it against the vectors in docs/WIRE_PROTOCOL.md.
+             Kotlin port: android/.../wire/Wire.kt (see Sprint 2.1).
+```
+Sprint 2.1 (17 Oct night): **citizen app, native Android** at `android/` (Kotlin 2.4 + Compose, AGP 9.1, Gradle 9.3.1, compileSdk 37,
+target 36, minSdk 26; package `org.surakshasetu.app`; the plugin combo + `android.builtInKotlin=false` is the one proven on this PC):
+```
+Build        From C:\dev\suraksha-setu\android ONLY (never a '!' path). Env: JAVA_HOME = Android Studio jbr, ANDROID_HOME=C:\andstu,
+             GRADLE_USER_HOME=C:\gradle; local.properties (git-ignored) has sdk.dir=C\:\\andstu.
+             `gradlew test` → 13 codec tests; `gradlew assembleDebug` → app/build/outputs/apk/debug/app-<abi>-debug.apk.
+             ABI splits arm64-v8a / armeabi-v7a / x86_64 + universal; native libs compressed in the APK (useLegacyPackaging).
+             Release (R8, debug-signed): arm64 6.1 MB, armeabi-v7a 5.6 MB, universal 19 MB (uncompressed .so: 14.6 / 11.2 MB) →
+             the "5-8 MB" pitch holds per phone type. `gradlew assembleRelease` verified on the emulator (register, sync, uplink).
+Wire.kt      Line-by-line port of core/wire.py. Python round() = half-even → Math.rint; Python ≥3.12 float sum() is Neumaier →
+             Wire.pySum. WireTest reproduces the spec vector + Python-printed vectors byte for byte (20-fix SOS+note packet, shelter
+             flag, Tamil note cut at 120 BYTES, 60-fix SMS split into 4 texts, three S2R texts, simplify point counts, polyline).
+             If wire.py changes, regenerate the vectors with Python and paste them into WireTest.
+Data         data/Repo.kt = everything the app knows/calls. Prefs (SharedPreferences), Api (HttpURLConnection, no OkHttp; gzip auto),
+             UplinkQueue (file uplink_queue.json; pending fixes + flags, ONE frozen "inflight" packet so retries keep the same seq →
+             server de-dups). flush(): POST /api/citizens/up raw bytes → on IOException/5xx SMS "S2 ..." to the gateway number via
+             SmsManager (flags at once, plain fixes at most every 15 min, newest 60 fixes), lastSeq bumped by the number of texts →
+             else keep queued. 4xx ≠401 drops the packet; 401 = token unknown (DB reset) → back to the Register screen.
+             Reply: a → ack, n → next fix interval (prefs.nextPingS), s → new state. sync(): GET /api/citizens/sync with If-None-Match
+             (verified 200 then 304). Fixes are stamped in SERVER time (GET /api/ops/clock anchor + elapsedRealtime × speed), so
+             a phone works during the Michaung replay (clock in Dec 2023) and a wrong phone clock does not matter.
+Tracking     tracking/TrackingService = foreground service type location, runs ONLY while state "tr" is true (started by
+             App.onStateChanged / EmergencyScreen / SyncJob, stops when tr goes false). Loop: one fix (fused 10 s → GPS 25 s →
+             network 10 s → last known) → queue → flush → sleep server's n (no fix: retry within 120 s); "Have you reached?"
+             notification within 150 m of the shelter. tracking/SyncJob = JobScheduler every 15 min (sync + flush, starts tracking
+             when an emergency appears; no WorkManager = smaller APK). Android 12+ may refuse a background FGS start: the readiness
+             card asks for "location all the time" + battery-optimisation exemption beforehand.
+SMS in       sms/SmsReceiver (RECEIVE_SMS, not the default SMS app): from the gateway number only; "S2R ..." → Repo.onRouteSms →
+             route redrawn + amber notice + notification (SMS route wins until a newer synced route); other text → notification.
+             Gateway role → gateway/GatewayMode.onSms (stub; plan for 20 Oct written in that file). Settings has the role switch.
+Screens      ui/: SetupScreen (server URL, name, phone, PIN, family new/join/none, elderly/disabled/pregnant "for supplies only"),
+             NormalScreen (status, alerts from /api/live/overview: non-normal gauges + weather at the nearest grid point to the
+             phone's last known location — used on the phone only; one-tap 112/108/101/1070/1077 (ACTION_CALL if CALL_PHONE else
+             dialer); family code + share/join; "Ready for an emergency? n/7" permission checklist; preparedness tips),
+             EmergencyScreen (black OLED UI: I'M SAFE / NEED HELP + quick-reason chips, shelter + distance + walk time + streets,
+             "I have reached", MapLibre route map, offline-map progress, "Hide map (save battery)", contact strip, reach dialog),
+             SettingsScreen (server, gateway number, map style, role, register again). Emergency mode opens by itself when tr is true.
+Map          map/RouteMap (MapLibre Android 13.7.1 in AndroidView, lifecycle forwarded; route casing + line, shelter green, me blue;
+             3D building layers removed; if the style cannot load at all it falls back to a blank background so route + shelter
+             still draw). map/OfflineMaps: when the state first shows an emergency, downloads a tile pyramid z10-15 around last fix +
+             shelter + route (+3 km) from the style URL (default OpenFreeMap liberty, free, no key); a route leaving the area adds a
+             region. Offline-pack (/api/citizens/offline-pack) saved to a file: all open shelters + sms_gateway number.
+Verified     17 Oct on the emulator (AVD Medium_Phone_API_37.0, x86_64 APK, server http://10.0.2.2:8000, live mode with the active
+             "Cyclone - Chennai" emergency id 3): register (family code made) → sync 200 then 304 → emergency mode + notification →
+             fix stored (80.2209,12.9716, server time, battery) via Wire → after POST /api/ops/allocate the app showed shelter, 3.0 km
+             / ~35 min, streets, route on the map, "Offline map ready" → NEED HELP stored sos_note "[app] Water rising." and n
+             became 120 s (RESCUE) → S2R from the gateway number (adb emu sms send) redrew the route to shelter 2 with the notice →
+             with Wi-Fi + data off, I'M SAFE went out as SMS "S2 AQIGmYjsvwVkAA" (content://sms/sent); posting that text through
+             /api/ops/demo/sms acked seq 6 and set marked_safe_at → "I have reached" stored a checkin (method confirm).
+             Test citizen 9999900001 + its group/pings/checkin/assignment deleted afterwards.
+Not verified / known: the reach prompt by GPS (emulator fused provider kept returning the cached fix; the button path works);
+             map polygons (buildings) render black on the emulator's GPU — check on a real phone; SMS on a real SIM; Doze can
+             stretch the service's sleep on some phones; background FGS start on Android 14 without the battery exemption.
+             The server has no sms_gateway number configured (SMS_GATEWAY_NUMBER empty) — set it in .env or type it in Settings.
+```
+Sprint 2.2 (17 Oct late night): **app rebuilt to docs/APP_PLAN.md, all P0** (the user called v2.1 "barebone, janky, map not working").
+Screens/Map lines of Sprint 2.1 are replaced by this; data/tracking/SMS layers kept and extended. Not committed (user: "not yet").
+```
+Backend      citizens + age, gender, blood_group, medical_notes, address, relation, emergency_contact_name/phone, home_lat/lon,
+             consent_at, added_by (db.UPGRADES ALTERs). POST /register accepts them (+ consent). New: GET /api/citizens/profile,
+             GET /family (members, relation, age, masked phones; during an emergency a status each: help | shelter | safe |
+             at_risk | ok | unknown — services/citizen_info.family_statuses), POST /family/members (keypad-phone member, 409 if
+             the phone exists), DELETE /family/members/{id}, GET /outlook?lat&lon (~1.8 KB: weather now + 3 days from Open-Meteo
+             per ~10 km cell, 30-min cache, falls back to the 3° grid; replay modes use the scenario's archive cells; area risk =
+             core/severity.assess on that weather + nearest rivers; nearest 3 gauges; cyclone watch = scenario storm; alerts),
+             GET /area?lat&lon&r_km (~3 KB: emergency zone, hazards, road blocks, shelters with free places, flooded sensors,
+             verified reports; geometry as encoded polylines). Sync state gains "f" (family statuses). GET /sync?wait=N&v=<v>
+             = long-poll: held until this phone's state differs from v (checks on every live.version() bump) or N s (≤55).
+             Live grid adds humidity_pct + feels_c (Open-Meteo relative_humidity_2m / apparent_temperature; existing cache rows
+             lack them until the next hourly refresh).
+Wire REPORT  flag 16: u8 kind (1 flooded road, 2 landslide, 3 tree, 4 collapse, 5 fire, 6 live wire, 7 trapped, 8 other) + varint
+             people, after the note; rides on the last SMS text. Stored in citizen_reports (location = packet's newest fix, else
+             last ping). Officials: GET /api/ops/reports, POST /ops/reports/{id}/verify | dismiss | block ("Make road block": 60 m
+             circle, source "report", ref report:<id>, cause from kind, rebalance → households rerouted). Reports also in /ops/feed.
+S2E          "S2E " + b64(u8 v1, varint emergency id, u8 kind 0 other/1 cyclone/2 flood/3 landslide, ASCII name ≤40, non-ASCII → ?).
+             POST /api/emergencies queues it in sms_outbox for citizens with consent_at whose home is inside the zone or unset
+             (keypad phones get plain text). Simulated demo citizens have no consent_at → never texted. Answer has sms_queued.
+             Vectors for REPORT + S2E in test_wire.py, WireTest.kt and docs/WIRE_PROTOCOL.md (backend 80 tests, Kotlin 15).
+Dashboard    api.js source `reports` (private), REPORT_LABEL; MapView layer "reports" (orange new / violet verified / grey blocked),
+             hover card, Inspector ReportBody (Make road block / Verify / Dismiss); tab "SMS & IoT" → "Reports & SMS" with a
+             Citizen reports section on top. Verified in the browser: report listed, Make road block → road_blocks row → the
+             two households whose routes crossed it got "ROUTE CHANGED: ... blocked by a landslide" and the phone showed it live.
+App design   ui/theme/Theme.kt (Palette = dashboard tokens, light normal mode / dark OLED emergency mode, type scale, levelColor),
+             ui/theme/Components.kt (AppCard, Eyebrow, Pill, ListRow, StatTile, EmptyState, Primary/SecondaryButton, HoldButton
+             = hold 1.2 s to send, CallStrip, call()). material-icons-extended (R8 strips unused). No emoji.
+Map          map/AppMap.kt: one MapLibre composable for both modes: OpenFreeMap positron (light) / dark, fill-extrusions removed,
+             layers = emergency zone outline, hazard zones by severity, blocked/flooded/risky roads, route (casing + line), points
+             (shelters, my shelter, hospitals, gauges, cyclone, reports, sensors, home, me) + labels, optional weather image
+             (map/WeatherField.kt renders /api/live/overview's grid to a bitmap: wind / rain / humidity / temperature, bilinear,
+             colour stops like the dashboard). Tap → card. MapFocus key moves the camera once (padding for strip + sheet).
+             **Emulator GPU note:** AVD Medium_Phone_API_37.0 (gfxstream, hardware GPU) leaves big black patches on the map even
+             with every fill layer removed; AVD Suraksha_SW (created 17 Oct, same image, run with -gpu swiftshader_indirect)
+             renders both styles correctly. Judge the map there or on a real phone.
+Screens      Onboarding.kt: welcome + privacy promise → About you (name, phone, age, PIN, gender, address, "I'm at home now"
+             home pin, blood group, medical needs, emergency contact, connection settings) → permissions one at a time with the
+             reason (location, notifications, SMS, calls, background location, battery exemption) → household (code card + add
+             keypad member) → app. Normal mode (MainActivity.NormalMode): top bar + bottom nav Home · Map · Prepare · Family,
+             Settings from the top bar, red "emergency declared → OPEN" strip when one is on. HomeScreen: greeting, emergency
+             alert, risk card (level + score ring + top reason), weather now (temp, feels like, humidity, wind kt + direction,
+             rain 24 h, gusts, pressure, 3 days), rivers near you (severity pill, 7-day sparkline, trend), cyclone watch,
+             alerts, readiness % checklist. MapScreen: My area / Wind / Rain / Humidity / Temperature chips, legend, recentre.
+             PrepareScreen: protocols cyclone/flood/landslide × before/during/after (NDMA-based), go-bag checklist (saved),
+             family plan (meeting point, out-of-area contact), SMS commands card, first aid. FamilyScreen: code + share + join,
+             members with status pills, add/remove keypad member. EmergencyScreen: red status strip (Online / SMS only /
+             Offline, battery, last report, queued), dark map with route, notices (route change, S2E banner), bottom sheet:
+             I'M SAFE / NEED HELP (what → how many → hold to send; note "[trapped] 3 people · ..."), shelter card (km, walk,
+             free places, streets, I have reached, call), Report what you see (8 kinds), family strip, call strip.
+Live switch  MainViewModel.startLive(): while the app is in the foreground one long-poll is always open (backoff 2→60 s offline);
+             measured: allocation on the server → phone showed shelter + route within ~4 s; a road block → reroute banner live.
+             SyncJob (JobScheduler, 15 min) stays the background path. SmsReceiver: S2E → Repo.onEmergencySms (state with v = 0
+             so the next successful sync replaces it with the server's state; verified on the emulator, notification shown).
+Verified     emulators, server 10.0.2.2:8000, live mode emergency "Cyclone - Chennai" (id 3): onboarding with all fields →
+             citizens row has age/gender/home/consent; keypad member added (smartphone false, same group); second phone joined
+             by code → family list with statuses ("Needs help" after SOS); NEED HELP → sos_note "[app] [trapped] 3 people";
+             Report → citizen_reports row (flooded_road at the fix); outlook/area screens; weather layers; S2E switch.
+             Release APK arm64 6.4 MB, armeabi-v7a 5.8 MB (< 8 MB target). All test citizens/reports/blocks deleted afterwards;
+             the user's own test registration "daw" (9999900003) was kept and its route restored.
+Not verified scripts/smoke_test.py (needs a fresh DB; not run); SMS on a real SIM; a real phone's GPU; S2E with data really off
+             (emulator SMS injection only); "Have you reached?" by GPS (button path works);
+             APP_PLAN P1 items (wind particles on the app map, live GDACS cyclones, Test my phone drill, torch/whistle, Tamil/Hindi).
+```
+Sprint 2.3 (17 Oct night): **design fix round** (5 problems from the P0 screenshots, user-approved). Not committed.
+```
+Colour rules ui/theme/Theme.kt MapColors (named constants, used by map, icons, legend): RED = danger only (hazard zones,
+             blocked roads, SOS, the emergency); AMBER = warnings (flooded / risky roads, rivers at warning, reports); GREEN =
+             safety (shelters, I'm safe); BLUE = you + your route (+ the hospital cross, small, on white); TEAL = river gauges
+             (ring = their severity). Normal map has no red unless a hazard zone or blocked road exists.
+Map icons    map/MapIcons.kt draws icons at runtime from res/drawable/map_*.xml glyphs (house, cross, drop, warning,
+             flood, landslide, tree, block) and style.addImage()s them with an "ss-" prefix (the basemap sprite already
+             has "shelter"/"hospital" icons that would win). Sizes: shelter 22 dp, my shelter 30 dp with a blue ring,
+             hospital 16 dp (layer minzoom 12), gauge 18, report / road-block icons 20; dark map uses lighter halos.
+             Road blocks get an icon at their middle by cause. Legend = one row per layer with the same icon + count.
+Emergency    Map first. Custom 3-stop sheet (BoxWithConstraints + NestedScrollConnection; Material3 BottomSheetScaffold has only
+             two anchors): PEEK 34 % (I'M SAFE / NEED HELP + one-line "3.0 km · ~35 min · shelter"), HALF 48 % (default,
+             + shelter card), FULL (report, family, calls). Drag the handle or the content; flings snap to a stop. The camera
+             fits route + me + shelter with bottom padding = sheet height and re-fits (animated) when the stop changes.
+             Compact strip (56 dp): EMERGENCY · name / link state coloured (Online green, SMS only amber, Offline grey),
+             battery, last report, "n queued", red "Help sent" chip until I'm safe. Buttons right, above the sheet: recenter
+             on me, show whole route. A reroute (new route + notice): sheet to HALF, amber notice at the top of the sheet,
+             old route dashed + faded for 10 s; area layers refetched so the new block shows.
+Home         One emergency surface in normal mode (every tab): the red banner under the top bar, whole banner opens emergency
+             mode. While an emergency is on, the risk card becomes "Official emergency" (red, Open emergency mode button)
+             and the model reading drops to one line "Weather model right now: Low (15)". Top-bar refresh shows a spinner;
+             "updated n min ago" ticks every 30 s.
+Messages     One-off results = MainViewModel.events (SharedFlow) → EventSnackbars(vm, host) per screen: 4 s, errors 6 s +
+             Retry. No inline result cards any more. State stays UI (link, queued, reroute notice, help-sent chip).
+Chips        Map layer chips Area · Wind · Rain · Humidity · Temp with icons, LazyRow, fade on the right; at 360 dp four fit
+             and the fade shows the fifth. A weather layer shows its colour scale under the chips (min, max, unit, value here).
+Fixes found  long-poll was only started in onStart, so a phone that had just registered never got live updates until the
+             app was reopened (now also started when `registered` turns true). New UI strings in res/values/strings.xml.
+Verified     Suraksha_SW (swiftshader) at 1080x2400 and at 720x1600 / 320 dpi (= 360 dp): Home emergency, Map normal +
+             rain layer, Emergency opening view (52 % map, route + me + shelter visible), reroute after a test road block,
+             peek / full stops, report → snackbar auto-dismissed. Kotlin 15 / backend 80 tests, release arm64 6.4 MB.
+             Test citizen + block + report deleted; "daw" (9999900003) kept and its route restored.
+Leftovers    18 Oct: data/Models.shelterName() drops the demo "DEMO " prefix where shelter names are parsed (sync state, area,
+             offline pack, family statuses), so no screen, label, tap card or local notice shows it (server-written route
+             notices untouched). Map legend collapsible: a "Legend" pill with the icons by default, tap to expand (rows with
+             count 0 hidden), tap again or tap the map to close, remembered in prefs.legendOpen; kept clear of recenter; no
+             legend in emergency mode. Shelter labels: shortLabel() cuts at a word boundary at 36 chars + "…", text-max-width
+             12 em (2 lines); emergency mode labels only my shelter, normal mode labels other shelters from zoom 14.
+Shelter kinds 18 Oct (docs/SHELTER_WORKFLOW.md, app side): Shelter / AreaShelter / PackShelter parse "k" kind (official |
+             building | camp) and "st" status (open | standby; missing = official / open). Models.shelterIcon(): official open
+             = green house, standby = white disc + green ring, building opened on the day = house with a thin inner ring,
+             relief camp = tent (res/drawable/map_tent.xml); "mine" variants keep the blue ring. Emergency shelter card has
+             the kind line + "Temporary camp: facilities may be basic." Home (no emergency) "Your nearest official shelter"
+             (Models.nearestOfficial, ≤10 km from the home pin, else the phone) + Show on map (Map centres on it, opens its
+             card); Map legend rows Official shelter / Official shelter, open / Opened building / Relief camp (0 hidden).
+             ModelsTest (4 JVM tests, testImplementation org.json:json for real parsing) → Kotlin 19 tests.
+             Verified on Suraksha_SW 1080 + 360 dp: emergency 9 "Cyclone - qeq" with a test citizen assigned to camp "qeq";
+             the no-emergency Home/Map views through a local test proxy (scratchpad, rewrites /sync and /area to the
+             no-emergency shape) because emergency 9 must stay on. Known gap (server): during an emergency /area returns
+             only open in-scope shelters for EVERY point, so a phone outside the boundary sees no official shelters at all.
+             Emulator GPS: `adb emu geo fix` no longer moved the fix; use `adb shell appops set com.android.shell
+             android:mock_location allow` + `cmd location providers add-test-provider gps|fused|network` +
+             `set-test-provider-enabled <p> true` + `set-test-provider-location <p> --location <lat>,<lon>`.
 ```
 Sprint 1.8 (17 Oct), what was added:
 ```
@@ -207,13 +387,13 @@ dashboard/                React 19 + MapLibre 6 (plain JS, Vite 8). `npm --prefi
 docker-compose.yml        db (postgis 16-3.4) + api + graphhopper (volume ghcache; map from ./data/osm); all three `restart: unless-stopped` (db was missing it: after a Windows reboot api crash-looped on "failed to resolve host 'db'")
 data/ (git-ignored)       osm/southern-zone.osm.pbf (Geofabrik, 6 Oct 2026) → osm/chennai.osm.pbf (bbox 79.90,12.65,80.40,13.40; 23 MB; osmium in a debian container); raw/ = IBTrACS + Open-Meteo + GloFAS caches
 ```
-**Fresh demo setup:** `docker compose down -v && docker compose up -d --build`, then `python scripts/load_michaung.py --offline`, then `python scripts/seed_demo.py` (then `python scripts/simulate.py --people 200`, then `python scripts/load_archive.py --offline`). seed/simulate leave the center in Michaung mode; pick "Live India" in the dashboard (or POST /api/scenarios/select {"id":"live"}) before a demo that should open live. Smoke test pollutes the DB, so reset before seeding; to keep the GraphHopper graph, reset only the DB: `docker compose rm -sf api db && docker volume rm suraksha-setu_dbdata && docker compose up -d`.
+**Fresh demo setup:** `docker compose down -v && docker compose up -d --build`, then `python scripts/load_michaung.py --offline`, then `python scripts/seed_demo.py` (then `python scripts/simulate.py --people 200`, then `python scripts/load_archive.py --offline`). seed/simulate leave the center in Michaung mode; pick "Live India" in the dashboard (or POST /api/scenarios/select {"id":"live"}) before a demo that should open live. **Citizen app on a phone:** in `android/` run `gradlew assembleDebug` (env as in Sprint 2.1), then `adb install -r -g app/build/outputs/apk/debug/app-arm64-v8a-debug.apk` (or copy the APK over). Phone and laptop on the same Wi-Fi; allow inbound TCP 8000 in the Windows firewall; on the Register screen set `http://<laptop LAN IP>:8000` (`ipconfig`); Settings → SMS gateway number = the second phone. Emulator: `emulator -avd Medium_Phone_API_37.0`, server `http://10.0.2.2:8000`, GPS via `adb emu geo fix <lon> <lat>` (repeat it while the app asks), SMS in via `adb emu sms send <from> "<text>"`. The app follows whatever emergency is active: a person gets a shelter only after an allocation (Rebalance / POST /api/ops/allocate) with a fix inside the zone. Smoke test pollutes the DB, so reset before seeding; to keep the GraphHopper graph, reset only the DB: `docker compose rm -sf api db && docker volume rm suraksha-setu_dbdata && docker compose up -d`.
 
 Data facts (verified): Michaung has 49 track points; peak 55 kt, SCS, 986 hPa (IMD); closest ~74 km from Chennai on 4 Dec 06Z. ECMWF IFS archive (pinned `models=ecmwf_ifs`) gives 190–235 mm on 4 Dec IST. GloFAS cells: Adyar 13.025,80.225 (normal 30.8 → peak 694 on 5 Dec), Cooum 13.075,80.225 (20.8 → 589), Kosasthalaiyar 13.225,80.275 (47.9 → 2079 on 6 Dec). Pallikaranai has no GloFAS channel, so it uses the nearest channel cell 12.925,80.175 (inflow catchment, 11.8 → 160). River obs are stamped at day start (GloFAS is a forecast product, known in advance). City severity peaks ~4 Dec 12Z (17:30 IST).
 
 Machine: Windows 11, Python 3.14 on host, 32 GB RAM. Docker Desktop 4.94 is installed **per-user** at `%LOCALAPPDATA%\Programs\DockerDesktop` and its `resources\bin` was not on PATH in the first session (prepend it, or restart the app); Docker Desktop does not auto-start — start it if the engine pipe is missing. Node 24.
 Flutter 3.47.6 at `C:\flutter_windows_3.47.6-stable\flutter\bin` (on PATH), Android SDK at **`C:\andstu`** (ANDROID_HOME; platform 37, build-tools 36, cmdline-tools, NDK 28.2 auto-installed by Gradle), `GRADLE_USER_HOME=C:\gradle`, Java = Android Studio's `jbr`. `flutter doctor`: no issues.
-**The `!` in the Windows username breaks Gradle** (tested: in a `!` path → "No build receipt resource found"; same app in `C:\dev\` builds an APK). So on 8 Oct the repo **moved to `C:\dev\suraksha-setu`** (user agreed; copied with robocopy, verified: same file count, git clean, stack + route demo + tests OK; Docker volumes keep their names because the folder name is unchanged). The old copy at `C:\Users\Yoooo!\Documents\suraksha-setu` is stale — the user deletes it. Never build Flutter from a path containing `!`. Test project `C:\dev\flutter_path_test` can be deleted.
+**The `!` in the Windows username breaks Gradle** (tested: in a `!` path → "No build receipt resource found"; same app in `C:\dev\` builds an APK). So on 8 Oct the repo **moved to `C:\dev\suraksha-setu`** (user agreed; copied with robocopy, verified: same file count, git clean, stack + route demo + tests OK; Docker volumes keep their names because the folder name is unchanged). The old copy at `C:\Users\Yoooo!\Documents\suraksha-setu` is stale — the user deletes it. Never build Android/Gradle projects (Kotlin app) from a path containing `!`. Test project `C:\dev\flutter_path_test` can be deleted.
 
 Known gaps / to do:
 - ~~Rescue task IDs churn~~ fixed 7 Oct: `stranded.match_tasks` keeps an open task's id while it still holds ≥ half its people (smoke check added, 26 checks).
@@ -235,6 +415,91 @@ Known gaps / to do:
 - Live gauges on 17 Oct were all NORMAL (post-monsoon); Krishna at Vijayawada reads ~1 m³/s (GloFAS cell below the barrage) and shows "<0.1×". Real data, not a bug.
 - Simulated citizens exist only for Michaung. Fengal/Kerala/Assam/Dana have zones, track, weather, rivers and a deployable DEMO shelter plan, but no people (simulate.py reuses phone numbers, so running it again per scenario would merge citizens across emergencies — needs its own numbering first).
 - 17 Oct polish pass (verified 1024/1366/1600/1920, live + Michaung + Kerala): map opens on India with no fly-in (first mode camera jumps), live bar 2 rows, weather pills 1 row, mode badge names the disaster on laptops, archive KPIs short labels, counters never shrink (emergency name truncates, full name in tooltip), severity grid ON by default in non-Michaung archive replays (else the map looks empty), explanatory empty states (Rescue: no citizens outside Michaung; Shelters: deploy link; Roads: corridors are Chennai-only), flood zones fill 0.3, tighter gauge cards.
+- 18 Oct fixes: (1) Declare emergency returned 500 for every zone: queue_emergency_sms read the new zone while it was still the
+  WKT string → services/geom.to_shape now accepts our "SRID=4326;..." strings and EVERY module imports to_shape from
+  services.geom (reroute's S2R outbox had the same latent crash on a freshly set route). (2) The Claude browser pane answers
+  window.confirm with false instantly, so End / Close shelter / Delete zone / Block all / Apply severity did nothing →
+  ui.ConfirmButton (tap, label becomes the question for 4 s, tap again); no window.confirm/alert left. (3) Ending an
+  emergency marks its unsent S2E / "EMERGENCY:" outbox rows "expired" (answer has sms_expired), so the gateway never sends
+  an alert for an emergency that is over. Verified with a full Bangalore API run (declare → plan 8 shelters → fix → allocate
+  716 m → SOS → task → report → Make road block → reroute +250 m with notice → area layers → end → tr false), test data deleted.
+  Real phone (Galaxy M56, Android 16) works over `adb reverse tcp:8000 tcp:8000` with server http://127.0.0.1:8000; over
+  Wi-Fi the Windows firewall (network profile Public) blocks 8000 until the user adds an inbound rule.
+- 18 Oct **shelter workflow** (docs/SHELTER_WORKFLOW.md, user's design): scope = active emergency boundary + 3 km
+  (services/scope.py: within(col, em) SQL, shelter_ids, zone_shape) for allocation (engine.run_allocation), /api/shelters
+  (`in_scope`), /api/roads, road-risk corridors (data.road_risks), the phone's /area + offline pack. shelters.kind official |
+  building | camp, status open | standby | closed, emergency_id (building/camp). New: DELETE /api/shelters/{id} (undo; refused
+  for official or after a check-in), POST /api/shelters/open-official, GET /api/ops/shelter-plan (official list + coverage),
+  POST /api/shelters defaults kind camp; facilities/activate sets kind (designated → official) and returns shelter_ids.
+  Ending a LIVE emergency: official → standby, building/camp → closed; selecting an archive scenario re-opens its official
+  shelters (protects the Michaung demo). scripts/seed_fixed_shelters.py → 25 Bangalore official shelters in standby (named
+  schools/colleges/halls, 5×5 grid, generic names / hospital wings filtered out). Dashboard: Add shelter = one click (grey
+  building → opened, green-ringed standby official → opened, empty spot → relief-camp form pre-filled "Relief camp (hh:mm)",
+  200), each with Undo; hospitals hidden in that mode and drawn as white dots with a blue ring elsewhere; standby shelters =
+  white disc + green ring, camps = dark ring; Shelters tab "This emergency (n)" + "Plan shelters" (1 · official list with
+  switches, Open all, coverage; 2 · directory buildings); declaring a live emergency jumps to Plan shelters. Verified in the
+  browser on the user's "Cyclone - qeq" (Bangalore): plan lists 3 standby officials, one-click opened St. John's High School
+  (kind building) and Undo deleted it, empty spot → camp added and undone; 0 server tracebacks. Found + fixed on the way: the
+  facilities layer failed to load (zoom expression nested in match). Android part handed to the app session.
+- 18 Oct **declare = one task, shelters first** (docs/EMERGENCY_WORKFLOW.md, user's design). Declare wizard (MapTools
+  DeclareForm): 1 Area (draw + name/kind) → 2 Shelters (POST /api/ops/shelter-plan/preview {zone}: official shelters in
+  scope, all ON; directory buildings, `suggested` = good_name(); registered home pins; map layer `plan-pts` on the draft
+  source, click = switch / add, empty spot = relief camp; nothing saved) → 3 Review + ConfirmButton. POST /api/emergencies
+  takes `shelters: {official, facilities, camps}`, opens them in the same transaction and runs allocation BEFORE publishing,
+  so phones' first emergency state has shelter + route. engine.run_allocation uses the consented HOME PIN for people with
+  no fix yet (a real fix of any household member wins). services/jobs.rebalance_soon (2 s debounce): a phone's first fix
+  from a household with no assignment re-runs allocation (verified: placed in 2 s). allocator pass 1b: a kept household
+  moves when a shelter >= 40 % AND >= 500 m closer has room after everyone kept (MOVE_SAVING/MOVE_MIN_M; 3 new tests →
+  backend 83); notice "SHELTER CHANGED: A closer shelter has opened ...". reroute.refresh re-plans quietly when the
+  route's start is > 400 m from the household (home-pin route, then the first fix elsewhere). Sync state `e.z`/`e.m` =
+  boundary + margin; the APP decides inside/outside (Repo.inArea/insideOrNear): outside = amber banner "outside its
+  area", softer notification, TrackingService keeps fixes on the phone and checks every 15 min. Map: closed shelters never
+  drawn; no emergency = only official shelters; "Close shelter" (official → standby) / "Open shelter"; Shelters tab
+  "Re-run allocation" only during an emergency. Weather: dashboard field + trails fade out zoom 7 → 9 (wxStrength);
+  app WeatherField rows in Mercator, India mask from points' `india` flag, 360 px, rendered off the main thread, raster
+  under the basemap labels, opacity 0.75 → 0 by zoom 9.5. E2E (scratchpad e2e_declare.py, Mysuru test zone) 7/7, test
+  data deleted. Not verified: the review step visually (pane not on screen), the amber banner on the real phone.
+- 18 Oct evening: (1) **hazard presence + zone sweeps**: table hazard_presence (citizen, zone, severity, entered_at,
+  last_seen_at, left_at) kept by every detector run (engine._tag_presence); stranded.zone_sweeps → one rescue task
+  kind "zone" per HIGH/SEVERE zone with people still inside (not sheltered / safe): priority = severity x people x 10
+  + 25 per SOS, teams = ceil(people / 25); rescue_tasks.kind/hazard_zone_id/teams; Rescue tab "Zone sweeps" filter;
+  /api/hazards has people_inside (hover + inspector). Hazard add/delete re-runs the detector. ZoneBlock names a short
+  zone label as "The flood danger zone f" (was "f is flooded"). (2) **Reroute log**: one card per household (newest
+  change, older ones fold out), search by name / mobile / family code, kind chips, 25 shown + "show more";
+  /ops/route-changes has all_phones + family_code, no N+1 query, dashboard asks for 500. (3) **SMS gateway mode**
+  (gateway/GatewayMode.kt + GatewayService.kt specialUse FGS + ui/GatewayScreen.kt; role "gateway" from the Welcome
+  screen link or Settings, needs no registration): inbound SMS → file queue → POST /api/sms/inbound, reply sent back;
+  outbox poll every 4 s (woken at once by an incoming SMS), each text waits for the network's sent result, then
+  /sent or /failed. Server: SMS_SEND_ALLOW allow-list (in .env: 6363153476 only; empty = consented app users or
+  numbers that texted first), outbox texts older than SMS_MAX_AGE_MIN (30) → expired, not allowed → blocked;
+  GET /api/ops/gateway-status (Reports & SMS tab line); joined "S2 " packets split on both sides. Backend 85 tests.
+  Not verified: real SMS between the two phones (needs the gateway phone's number in the citizen app / SMS_GATEWAY_NUMBER).
+- 19 Oct: hardware (LoRa / sensor) DROPPED by the user; SMS stays on existing networks via the 2-phone plan (bulk-SMS
+  providers like 2Factor/MSG91 need DLT: entity docs + sender ID + templates, 30-char variables, days to approve → pitch
+  as the production path only). Added: **S2A receipt** ("S2A " + b64(u8 v1, varint seq, u8 flags); vectors S2A AQYC /
+  S2A AawCGQ in test_wire.py + WireTest.kt + WIRE_PROTOCOL.md): /api/sms/inbound answers `replies` [receipt for a
+  SOS/SAFE/arrived/report packet, also for a resent duplicate, then S2R if the state changed]. App: a flagged SMS packet
+  waits in UplinkQueue.awaiting; S2A clears it (strip "SMS only · delivered"); none within 4 min → resent with the same
+  seq to the NEXT gateway number (Settings accepts "num1, num2"; prefs.gatewayIndex). Outbox claims for several gateway
+  phones: GET /api/sms/outbox?gw=<id> marks rows "sending" (SELECT ... FOR UPDATE SKIP LOCKED), released after 120 s
+  without sent/failed; gateway-status shows gateways_online. Backend 86 tests, Kotlin 20.
+- 19 Oct **real 2-phone SMS test PASSED** (Samsung M56 6363153476 = citizen, Moto Edge 70 9845244878 = gateway, both on
+  USB adb reverse; the citizen's tunnel removed to simulate no data): location S2 → gateway → server → S2R back; NEED
+  HELP by SMS stored sos_note "[sms] [water rising] 1 person" + S2A receipt → strip "SMS only · delivered"; a resend
+  arrived ~4 min late out of order → de-duplicated by seq, receipt again. Bugs found + fixed: SmsSender was fire-and-
+  forget (Samsung SIM slot 1 = default SMS SIM, refused by the operator with error 17 → silently lost) → now waits for
+  every part's sent result, shows "SMS failed: ...", keeps the packet queued, and tries the SIM matching the registered
+  number first, then the default SMS SIM, then any other (READ_PHONE_STATE + READ_PHONE_NUMBERS); the gateway uses the
+  same sender. The same S2R went back after every text → sent again only if changed or after 1 h. .env:
+  SMS_GATEWAY_NUMBER=9845244878, SMS_SEND_ALLOW=6363153476. The Moto also has an unused citizen registration #222
+  "Tanmay ju" from before it was switched to gateway.
+- 19 Oct downlink test PASSED: road block 14 (flooded, on the household's route) → reroute g:58 to shelter 116 Ananda
+  Bhavan 530 m → sms_outbox plain text + S2R (household last heard by SMS) → Moto claimed + sent 11:26:45 → Samsung
+  saved sms_route (sid 116, 530 m, "road flooded"). Note: a person marked SAFE is left out of allocation/rerouting by
+  design (the first try did nothing because of that). Fixed: S2R for a shelter not in the saved offline list showed
+  "Shelter #116" / the OLD shelter's name in the notification → name taken from the gateway's plain-text notice
+  (prefs.smsShelterName); the offline pack is refetched whenever the synced shelter changes. Test road block 14 is
+  still active on emergency 13.
 - Dashboard map canvas does not repaint while the browser pane is hidden, so screenshots of the map can be stale; verify map state with `window.__map` (dev) / queryRenderedFeatures instead.
 
 ## Schedule (deadline 24 Oct)
@@ -245,9 +510,10 @@ Known gaps / to do:
 | 9–11 Oct | Dashboard: visual check + polish, login, remaining features (see known gaps); start Flutter app early if dashboard is done |
 | 12–15 Oct | (planned: Flutter app) — actually: 15 Oct Sprint 1 ✅ all backend + dashboard gaps closed (db restart, unsafe shelters, parallel routing, road-risk model + layer, apply severity, auth, supplies/needs, hazard drawing, SMS/sensor feed). **Flutter starts 16 Oct, ~4 days behind plan** |
 | 16–17 Oct | (planned: wire allocator + detector into UI) — actually: 17 Oct Sprint 1.8 ✅ live All-India monitor + 5-disaster archive. **Flutter app still not started (17 Oct, 7 days to deadline)** |
-| 18 Oct | SMS gateway app/phone + feature-phone commands |
-| 19–20 Oct | ESP32 + LoRa sensor node → dashboard; road risk model |
-| 21 Oct | Simulator (~2,000 citizens) + full end-to-end run |
+| 18–19 Oct | Citizen app, native Kotlin — **built a day early, 17 Oct night (Sprint 2.1)**: Wire v1 codec + vectors, register/family code, normal + emergency mode, offline map, data → SMS → queue, S2R in. Left: test on the 2 real phones (LAN IP, real SMS, real GPS, map rendering), polish |
+| 20 Oct | SMS gateway mode in the same APK (inbound → /api/sms/inbound, outbox → send, foreground service) |
+| 21 Oct | ESP32 + LoRa sensor node → dashboard (if parts are missing: dashboard "Simulate spike" + circuit slide) |
+| 21 Oct (evening) | Simulator stays ~200 (user cut line) + tune RESCUE share + full end-to-end run |
 | 22 Oct | Record demo video |
 | 23 Oct | Pitch deck + abstract, submit |
 

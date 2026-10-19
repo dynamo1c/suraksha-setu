@@ -5,7 +5,7 @@ same bytes travel over any transport: an HTTP body when there is data, an SMS th
 phone when there is none, and (later) LoRa or Bluetooth relays.
 
 Reference code: `backend/app/core/wire.py` (codec), `backend/app/services/uplink.py` (server
-logic), tests and fixed vectors in `backend/tests/test_wire.py`. The Flutter codec must produce
+logic), tests and fixed vectors in `backend/tests/test_wire.py`. The Kotlin codec (`android/app/src/main/java/org/surakshasetu/app/wire/Wire.kt`, tests in `WireTest.kt`) must produce
 exactly the same bytes for the same input.
 
 ## Sizes (measured)
@@ -24,7 +24,7 @@ Integers are LEB128 varints. Signed values are zigzag encoded first (`(n << 1) ^
 
 ```
 u8      version            1
-u8      flags              SOS=1  SAFE=2  AT_SHELTER=4  NOTE=8
+u8      flags              SOS=1  SAFE=2  AT_SHELTER=4  NOTE=8  REPORT=16
 varint  seq                per-phone counter, starts at 1; the server ignores seq <= last stored
 varint  state_v            the `v` of the state the phone holds (0 = none)
 varint  battery            0..100, 127 = unknown
@@ -36,6 +36,7 @@ fix i:  varint dt          seconds since fix i-1
         zigzag dlat, dlon  difference from fix i-1 (1e-5 degree = 1.1 m)
 [AT_SHELTER] varint shelter_id     "I have reached the shelter"
 [NOTE]       varint len, UTF-8     SOS message, at most 120 bytes
+[REPORT]     u8 kind, varint people  survivor report at the newest fix (kind 1..8, people 0..10000)
 ```
 
 Test vector: seq 1, battery 42, state_v 0, fixes (2023-12-04T03:00Z, 12.9716, 80.2209) and
@@ -76,8 +77,53 @@ Test vector: seq 1, battery 42, state_v 0, fixes (2023-12-04T03:00Z, 12.9716, 80
 ```
 
 - `tr` tracking on (only during a declared emergency).
+- `e.z` the emergency boundary (encoded polyline, simplified to ~60 m) and `e.m` the margin in metres (3000):
+  the PHONE checks its own position against it and opens emergency mode only inside or within the margin
+  (elsewhere a notice); fixes outside never leave the phone. Unknown position = inside.
 - `r.p` is the route as a Google encoded polyline, precision 5, points in lat,lon order.
 - `v` is a CRC32 of the rest; the phone sends it back as `state_v`.
+
+### S2A: delivery receipt (19 Oct)
+
+`"S2A " + base64url(u8 version 1, varint seq, u8 flags)`. When an SMS packet carrying SOS, SAFE,
+AT_SHELTER or REPORT reaches the server (also a resent duplicate), the gateway texts this back
+before any S2R, so the app can show "delivered" for that seq. Plain location texts get no receipt.
+Vectors: `ack_sms(6, SAFE)` = `S2A AQYC`, `ack_sms(300, SOS|NOTE|REPORT)` = `S2A AawCGQ`.
+`/api/sms/inbound` answers `replies` (all texts to send back, in order); `reply` = the first.
+
+### REPORT (flag 16): "I see ..."
+
+Kinds: 1 flooded road, 2 landslide, 3 tree / obstacle, 4 building collapse, 5 fire, 6 live wire,
+7 people trapped, 8 other. The location is the packet's newest fix (else the citizen's last stored
+ping). The note (NOTE flag) carries the free text. Stored in `citizen_reports`; officials see it in
+the dashboard feed and map and can **Verify** (shown on citizens' maps), **Make road block** (a
+circle around the spot, routing avoids it, affected households are rerouted) or **Dismiss**. Like
+the other flags it rides on the last text of an SMS split.
+
+Test vectors (fixes as above): seq 9, battery 63, report 1, people 3, note "Velachery main rd waist
+deep" = `ARgJAD8CsL-FO5CsngGUodMHhAeQA6sCHFZlbGFjaGVyeSBtYWluIHJkIHdhaXN0IGRlZXABAw`; seq 10, first
+fix only, report 7, people 0 = `ARAKAH8BsL-FO5CsngGUodMHBwA`.
+
+## Emergency declared by SMS (`S2E`)
+
+```
+"S2E " + base64url( u8 version=1, varint emergency_id, u8 kind, ASCII name (<= 40 bytes) )
+```
+
+Kinds: 0 other, 1 cyclone, 2 flood, 3 landslide. Non-ASCII characters become `?`. Queued to the
+gateway outbox when an emergency is declared, for people who registered in the app with consent
+and whose home is inside the zone (or not given); keypad phones get a plain-text alert instead.
+The app switches to emergency mode on receipt even with no data. Vectors:
+`emergency_sms(3, "cyclone", "Cyclone Michaung - Chennai (DEMO replay)")` =
+`S2E AQMBQ3ljbG9uZSBNaWNoYXVuZyAtIENoZW5uYWkgKERFTU8gcmVwbGF5KQ`;
+`emergency_sms(12, "flood", "Wayanad landslides — Kerala")` = `S2E AQwCV2F5YW5hZCBsYW5kc2xpZGVzID8gS2VyYWxh`.
+
+## Instant switch: long-poll sync
+
+`GET /api/citizens/sync?wait=50&v=<v the phone holds>` holds the answer until the phone's state
+differs from `v` or 50 s pass (then the same state / 304). The app keeps one such request open while
+it is in the foreground: an emergency declared on the dashboard reaches the phone in about a second,
+with no push service.
 
 ## Route update by SMS (`S2R`)
 

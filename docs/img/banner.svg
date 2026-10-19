@@ -1,0 +1,103 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="420" viewBox="0 0 1280 420" role="img" aria-label="Suraksha Setu: a bridge to safety">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#07101F"/>
+      <stop offset="0.55" stop-color="#0E2240"/>
+      <stop offset="1" stop-color="#123A5C"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="0.72" cy="0.38" r="0.55">
+      <stop offset="0" stop-color="#38BDF8" stop-opacity="0.35"/>
+      <stop offset="1" stop-color="#38BDF8" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="eye" cx="0.5" cy="0.5" r="0.5">
+      <stop offset="0" stop-color="#FDE68A" stop-opacity="0.9"/>
+      <stop offset="0.25" stop-color="#F59E0B" stop-opacity="0.45"/>
+      <stop offset="1" stop-color="#F59E0B" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="arc" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#22C55E"/>
+      <stop offset="0.5" stop-color="#38BDF8"/>
+      <stop offset="1" stop-color="#22C55E"/>
+    </linearGradient>
+    <linearGradient id="water" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#1D4ED8" stop-opacity="0.55"/>
+      <stop offset="1" stop-color="#0B1220" stop-opacity="0"/>
+    </linearGradient>
+    <filter id="soft" x="-20%" y="-20%" width="140%" height="140%">
+      <feGaussianBlur stdDeviation="6"/>
+    </filter>
+    <pattern id="grid" width="32" height="32" patternUnits="userSpaceOnUse">
+      <path d="M32 0H0V32" fill="none" stroke="#FFFFFF" stroke-opacity="0.04" stroke-width="1"/>
+    </pattern>
+  </defs>
+
+  <rect width="1280" height="420" rx="24" fill="url(#bg)"/>
+  <rect width="1280" height="420" rx="24" fill="url(#grid)"/>
+  <rect width="1280" height="420" rx="24" fill="url(#glow)"/>
+
+  <!-- cyclone spiral, top right -->
+  <g transform="translate(1085 120)" opacity="0.9">
+    <circle r="110" fill="url(#eye)"/>
+    <g fill="none" stroke="#E2E8F0" stroke-linecap="round">
+      <path d="M0 -14 C 40 -40, 78 -6, 66 34" stroke-opacity="0.55" stroke-width="5"/>
+      <path d="M0 14 C -40 40, -78 6, -66 -34" stroke-opacity="0.55" stroke-width="5"/>
+      <path d="M8 -46 C 82 -70, 118 10, 84 70" stroke-opacity="0.28" stroke-width="4"/>
+      <path d="M-8 46 C -82 70, -118 -10, -84 -70" stroke-opacity="0.28" stroke-width="4"/>
+      <path d="M20 -84 C 120 -96, 150 30, 100 104" stroke-opacity="0.14" stroke-width="3"/>
+      <path d="M-20 84 C -120 96, -150 -30, -100 -104" stroke-opacity="0.14" stroke-width="3"/>
+    </g>
+    <circle r="7" fill="#0B1220" stroke="#FDE68A" stroke-width="2"/>
+  </g>
+
+  <!-- water -->
+  <rect x="0" y="330" width="1280" height="90" fill="url(#water)"/>
+  <g fill="none" stroke="#60A5FA" stroke-linecap="round">
+    <path d="M0 344 q 40 -10 80 0 t 80 0 t 80 0 t 80 0 t 80 0 t 80 0 t 80 0 t 80 0 t 80 0 t 80 0 t 80 0 t 80 0 t 80 0 t 80 0 t 80 0 t 80 0 t 80 0" stroke-opacity="0.35" stroke-width="2"/>
+    <path d="M-40 366 q 40 -10 80 0 t 80 0 t 80 0 t 80 0 t 80 0 t 80 0 t 80 0 t 80 0 t 80 0 t 80 0 t 80 0 t 80 0 t 80 0 t 80 0 t 80 0 t 80 0 t 80 0" stroke-opacity="0.18" stroke-width="2"/>
+  </g>
+
+  <!-- the bridge (setu) -->
+  <g transform="translate(760 0)">
+    <path d="M0 330 Q 230 150 460 330" fill="none" stroke="url(#arc)" stroke-width="10" stroke-linecap="round" filter="url(#soft)" opacity="0.6"/>
+    <path d="M0 330 Q 230 150 460 330" fill="none" stroke="url(#arc)" stroke-width="5" stroke-linecap="round"/>
+    <g stroke="#94A3B8" stroke-opacity="0.55" stroke-width="2">
+      <line x1="58" y1="285" x2="58" y2="330"/><line x1="115" y1="256" x2="115" y2="330"/>
+      <line x1="172" y1="241" x2="172" y2="330"/><line x1="230" y1="237" x2="230" y2="330"/>
+      <line x1="288" y1="241" x2="288" y2="330"/><line x1="345" y1="256" x2="345" y2="330"/>
+      <line x1="402" y1="285" x2="402" y2="330"/>
+    </g>
+    <line x1="-10" y1="330" x2="470" y2="330" stroke="#E2E8F0" stroke-width="4" stroke-linecap="round"/>
+    <!-- phone on the left bank, shelter on the right -->
+    <g transform="translate(-34 268)">
+      <rect width="40" height="62" rx="8" fill="#0B1220" stroke="#38BDF8" stroke-width="3"/>
+      <circle cx="20" cy="31" r="7" fill="#EF4444"/>
+      <path d="M44 14 a 18 18 0 0 1 0 22 M52 7 a 28 28 0 0 1 0 36" fill="none" stroke="#38BDF8" stroke-width="2.5" stroke-linecap="round"/>
+    </g>
+    <g transform="translate(452 280)">
+      <path d="M0 22 L26 0 L52 22 V50 H0 Z" fill="#16A34A"/>
+      <rect x="20" y="30" width="12" height="20" fill="#0B1220"/>
+    </g>
+    <!-- packets travelling across -->
+    <g fill="#FDE68A">
+      <circle cx="120" cy="252" r="5"/><circle cx="230" cy="236" r="5" opacity="0.8"/><circle cx="340" cy="252" r="5" opacity="0.6"/>
+    </g>
+  </g>
+
+  <!-- text -->
+  <g font-family="'Segoe UI', 'Inter', system-ui, -apple-system, 'Helvetica Neue', Arial, sans-serif">
+    <text x="72" y="94" fill="#38BDF8" font-size="18" font-weight="700" letter-spacing="4">SEVA FIRST INNOVATION CHALLENGE 2026 · SURAKSHIT BHARAT</text>
+    <text x="68" y="184" fill="#FFFFFF" font-size="88" font-weight="800" letter-spacing="-2">Suraksha Setu</text>
+    <text x="72" y="232" fill="#CBD5E1" font-size="27" font-weight="500">A bridge to safety for cyclones and floods.</text>
+    <text x="72" y="268" fill="#94A3B8" font-size="20">Warning to rescue on one platform. Keeps working when the network doesn't.</text>
+    <g font-size="15" font-weight="700" letter-spacing="1">
+      <rect x="72" y="298" width="176" height="34" rx="17" fill="#22C55E" fill-opacity="0.16" stroke="#22C55E" stroke-opacity="0.6"/>
+      <text x="160" y="320" fill="#86EFAC" text-anchor="middle">COMMAND CENTER</text>
+      <rect x="260" y="298" width="150" height="34" rx="17" fill="#38BDF8" fill-opacity="0.16" stroke="#38BDF8" stroke-opacity="0.6"/>
+      <text x="335" y="320" fill="#7DD3FC" text-anchor="middle">CITIZEN APP</text>
+      <rect x="422" y="298" width="150" height="34" rx="17" fill="#F59E0B" fill-opacity="0.16" stroke="#F59E0B" stroke-opacity="0.6"/>
+      <text x="497" y="320" fill="#FCD34D" text-anchor="middle">SMS GATEWAY</text>
+      <rect x="584" y="298" width="116" height="34" rx="17" fill="#A78BFA" fill-opacity="0.16" stroke="#A78BFA" stroke-opacity="0.6"/>
+      <text x="642" y="320" fill="#C4B5FD" text-anchor="middle">WIRE v1</text>
+    </g>
+  </g>
+</svg>
