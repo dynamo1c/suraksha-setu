@@ -15,6 +15,7 @@ class Settings(BaseSettings):
     sms_max_age_min: int = 30            # an outbox text older than this is never sent (stale alert / route)
     sensor_secret: str = "change-me"
     detector_interval_s: int = 60        # how often the stranded detector runs during an emergency
+    sms_cost_inr: float = 0.25            # rough cost of one SMS on a prepaid pack (broadcast preview only)
     location_retention_days: int = 30    # services/privacy.py: locations deleted this long after a declared emergency ends
     shelters_considered: int = 5         # nearest N shelters routed per group (keeps routing fast)
     cors_origins: str = "*"

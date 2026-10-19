@@ -180,7 +180,7 @@ export default function App() {
             {tab === 'evac' && <EvacuationTab emergency={em} locked={locked} {...common} />}
             {tab === 'roads' && <RoadsTab risk={data.risk} roads={data.roads} scenario={scenario} changes={data.changes}
                                           onRoute={setHighlight} highlight={highlight} {...common} />}
-            {tab === 'feed' && <FeedTab sensors={data.sensors} feed={data.feed} reports={data.reports} locked={locked} {...common} />}
+            {tab === 'feed' && <FeedTab sensors={data.sensors} feed={data.feed} reports={data.reports} hazards={data.hazards} shelters={shelters} emergency={em} locked={locked} {...common} />}
             {tab === 'intel' && (
               <>
                 {scenario && !scenario.tactical && <ScenarioCard s={scenario} refresh={refresh} onFly={fly} />}

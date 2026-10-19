@@ -330,7 +330,7 @@ def sms_outbox(secret: str, limit: int = 20, gw: str = "phone", db: Session = De
     stale = real - timedelta(seconds=CLAIM_S)
     rows = db.scalars(select(m.SmsOutbox).where(
         (m.SmsOutbox.status == "queued") | ((m.SmsOutbox.status == "sending") & (m.SmsOutbox.claimed_at < stale)))
-        .order_by(m.SmsOutbox.id).limit(200).with_for_update(skip_locked=True)).all()     # two gateways never get the same row
+        .order_by(m.SmsOutbox.priority.desc(), m.SmsOutbox.id).limit(200).with_for_update(skip_locked=True)).all()     # two gateways never get the same row
     for r in rows:
         if r.at is not None and (now - r.at).total_seconds() > settings.sms_max_age_min * 60:
             r.status = "expired"

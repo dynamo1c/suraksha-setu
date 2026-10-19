@@ -6,6 +6,7 @@ import { ACTIVE, TaskLifecycle, TeamsPanel } from './Rescue'
 import { PlanCard, RescueStats, WaitChip, useRedAlert } from './Dispatch'
 import { PrivacyPanel } from './Privacy'
 import { ShelterOpsCard } from './ShelterOps'
+import { BroadcastPanel } from './Broadcast'
 import { Badge, Bar, ConfirmButton, Empty, ErrorLine, Icon, Level, Section, useAction } from './ui'
 
 export function LockNote({ what }) {
@@ -456,7 +457,7 @@ function GatewayLine() {
   )
 }
 
-export function FeedTab({ sensors, feed, reports, locked, refresh, onSelect }) {
+export function FeedTab({ sensors, feed, reports, hazards, shelters, emergency, locked, refresh, onSelect }) {
   const { busy, error, run } = useAction(refresh)
   if (locked) return <LockNote what="incoming SMS and sensor controls" />
   const nodes = sensors || []
@@ -466,6 +467,7 @@ export function FeedTab({ sensors, feed, reports, locked, refresh, onSelect }) {
   return (
     <>
       <GatewayLine />
+      {emergency && <BroadcastPanel hazards={hazards} shelters={shelters} />}
       <Section title={`Citizen reports (${reps.length})`}>
         {reps.length === 0 && <Empty>No open reports. People report flooded roads, landslides, fallen trees and trapped people from the app (by data or SMS).</Empty>}
         {reps.map((r) => (

@@ -287,6 +287,8 @@ class SmsOutbox(Base):
     # With several gateway phones each text is claimed by one of them (real time, not the replay clock);
     # a claim with no "sent" / "failed" within 2 min is released for another gateway.
     claimed_by: Mapped[Optional[str]] = mapped_column(String(16))
+    priority: Mapped[int] = mapped_column(Integer, default=0)              # higher first; broadcasts -10 (rescue texts go first)
+    broadcast_id: Mapped[Optional[int]] = mapped_column(Integer, index=True)
     claimed_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
 
 
@@ -577,3 +579,28 @@ class ShelterRequest(Base):
     text: Mapped[str] = mapped_column(String(200), default="")
     status: Mapped[str] = mapped_column(String(6), default="open")        # open | done
     at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+# ---------- broadcasts (services/broadcast.py) ----------
+
+class Broadcast(Base):
+    __tablename__ = "broadcasts"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    emergency_id: Mapped[int] = mapped_column(ForeignKey("emergencies.id"), index=True)
+    target: Mapped[str] = mapped_column(String(12))                       # all | zone | area | shelter | teams | no_contact | no_shelter
+    target_ref: Mapped[Optional[int]] = mapped_column(Integer)            # zone / shelter id
+    text: Mapped[str] = mapped_column(String(480))
+    level: Mapped[str] = mapped_column(String(8), default="info")         # info | warning | urgent
+    at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    by: Mapped[str] = mapped_column(String(40), default="official")
+    recipients: Mapped[int] = mapped_column(Integer, default=0)
+    sms: Mapped[int] = mapped_column(Integer, default=0)
+
+
+class BroadcastRecipient(Base):
+    __tablename__ = "broadcast_recipients"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    broadcast_id: Mapped[int] = mapped_column(ForeignKey("broadcasts.id", ondelete="CASCADE"), index=True)
+    citizen_id: Mapped[int] = mapped_column(ForeignKey("citizens.id", ondelete="CASCADE"), index=True)
+    channel: Mapped[str] = mapped_column(String(4))                       # app | sms
+    seen_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))   # the app showed it

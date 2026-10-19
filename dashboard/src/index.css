@@ -521,3 +521,8 @@ kbd { font-family: var(--mono); font-size: 10.5px; padding: 1px 5px; border-radi
 .desk-card { background: #fff; border: 1px solid var(--line); border-radius: 12px; padding: 10px; display: grid; gap: 6px; }
 .desk-card.done { opacity: 0.55; }
 .desk .err { color: #B42318; margin: 0; }
+
+/* Broadcast (Broadcast.jsx) */
+.bc-preview { display: grid; gap: 4px; padding: 8px; border-radius: 8px; background: #F8FAFC; border: 1px solid var(--line); }
+.bc-row { border-top: 1px solid var(--line); padding-top: 4px; display: grid; gap: 2px; }
+textarea.input { resize: vertical; font: inherit; width: 100%; box-sizing: border-box; }
