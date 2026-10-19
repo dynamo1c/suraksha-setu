@@ -8,6 +8,11 @@ class Settings(BaseSettings):
     graphhopper_url: str = ""            # e.g. http://localhost:8989 ; empty = straight-line fallback
     sms_gateway_secret: str = "change-me"
     sms_gateway_number: str = ""        # the gateway phone's number, given to the app for SMS fallback
+    # Who the gateway phone may text. Comma-separated 10-digit numbers = only those (use this for
+    # demos: the simulated Michaung citizens have made-up numbers that may belong to real people).
+    # Empty = citizens who registered in the app (privacy consent) or who texted the gateway first.
+    sms_send_allow: str = ""
+    sms_max_age_min: int = 30            # an outbox text older than this is never sent (stale alert / route)
     sensor_secret: str = "change-me"
     detector_interval_s: int = 60        # how often the stranded detector runs during an emergency
     shelters_considered: int = 5         # nearest N shelters routed per group (keeps routing fast)

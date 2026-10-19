@@ -51,6 +51,20 @@ class Citizen(Base):
     sos_note: Mapped[Optional[str]] = mapped_column(Text)
     sos_handled_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))   # control room called back
     uplink_seq: Mapped[int] = mapped_column(Integer, default=0)   # last Wire v1 packet stored (drops resends over SMS)
+    # Registration details from the app (docs/APP_PLAN.md). Medical notes / blood group help rescue
+    # and shelter staff; home is optional, entered by the person, "used only to warn you".
+    age: Mapped[Optional[int]] = mapped_column(Integer)
+    gender: Mapped[Optional[str]] = mapped_column(String(12))            # female | male | other | undisclosed
+    blood_group: Mapped[Optional[str]] = mapped_column(String(4))
+    medical_notes: Mapped[Optional[str]] = mapped_column(String(200))
+    address: Mapped[Optional[str]] = mapped_column(String(200))
+    relation: Mapped[Optional[str]] = mapped_column(String(20))           # to the family's first member: self | spouse | child ...
+    emergency_contact_name: Mapped[Optional[str]] = mapped_column(String(80))
+    emergency_contact_phone: Mapped[Optional[str]] = mapped_column(String(15))
+    home_lat: Mapped[Optional[float]] = mapped_column(Float)
+    home_lon: Mapped[Optional[float]] = mapped_column(Float)
+    consent_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))   # agreed to the privacy promise in the app
+    added_by: Mapped[Optional[int]] = mapped_column(Integer)              # SMS-only member registered by this citizen
 
 
 class Ping(Base):
@@ -136,6 +150,10 @@ class Shelter(Base):
     contact_phone: Mapped[Optional[str]] = mapped_column(String(15))
     supplies: Mapped[dict] = mapped_column(JSON, default=dict)             # e.g. {"water_l": 2000, "food_packets": 500}
     facility_id: Mapped[Optional[int]] = mapped_column(ForeignKey("facilities.id"), index=True)  # activated from the facility list
+    # official = pre-identified fixed shelter (status standby until an emergency needs it),
+    # building = opened from the directory on the day, camp = temporary relief camp marked by an official.
+    kind: Mapped[str] = mapped_column(String(10), default="official")
+    emergency_id: Mapped[Optional[int]] = mapped_column(ForeignKey("emergencies.id"), index=True)  # opened for (building/camp)
 
 
 class Assignment(Base):
@@ -219,6 +237,24 @@ class RouteChange(Base):
     message: Mapped[str] = mapped_column(Text, default="")
 
 
+class CitizenReport(Base):
+    """A survivor report from the app (Wire v1 REPORT flag): "I see a flooded road / landslide ..." at
+    the reporter's last fix. Officials verify it, turn it into a road block, or dismiss it."""
+    __tablename__ = "citizen_reports"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    emergency_id: Mapped[Optional[int]] = mapped_column(ForeignKey("emergencies.id"), index=True)
+    citizen_id: Mapped[Optional[int]] = mapped_column(ForeignKey("citizens.id"), index=True)
+    kind: Mapped[str] = mapped_column(String(20))                          # wire.REPORT_KINDS value
+    people: Mapped[int] = mapped_column(Integer, default=0)
+    note: Mapped[str] = mapped_column(String(200), default="")
+    location = mapped_column(Geometry("POINT", srid=4326))
+    source: Mapped[str] = mapped_column(String(8), default="app")          # app | sms
+    status: Mapped[str] = mapped_column(String(10), default="new")         # new | verified | blocked | dismissed
+    road_block_id: Mapped[Optional[int]] = mapped_column(ForeignKey("road_blocks.id"))
+    at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
+    handled_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
+
+
 class SmsOutbox(Base):
     """SMS the gateway phone must send (route changes for phones without data)."""
     __tablename__ = "sms_outbox"
@@ -227,8 +263,12 @@ class SmsOutbox(Base):
     phone: Mapped[str] = mapped_column(String(15))
     body: Mapped[str] = mapped_column(String(320))
     citizen_id: Mapped[Optional[int]] = mapped_column(ForeignKey("citizens.id"))
-    status: Mapped[str] = mapped_column(String(8), default="queued")       # queued | sent
+    status: Mapped[str] = mapped_column(String(8), default="queued")       # queued | sending | sent | failed | expired | blocked
     sent_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
+    # With several gateway phones each text is claimed by one of them (real time, not the replay clock);
+    # a claim with no "sent" / "failed" within 2 min is released for another gateway.
+    claimed_by: Mapped[Optional[str]] = mapped_column(String(16))
+    claimed_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
 
 
 class SensorNode(Base):
@@ -266,6 +306,23 @@ class RescueTask(Base):
     notes: Mapped[str] = mapped_column(Text, default="")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    kind: Mapped[str] = mapped_column(String(8), default="cluster")        # cluster (people near each other) | zone (sweep a hazard zone)
+    hazard_zone_id: Mapped[Optional[int]] = mapped_column(Integer, index=True)   # kind zone: which zone
+    teams: Mapped[int] = mapped_column(Integer, default=1)                 # suggested number of teams
+
+
+class HazardPresence(Base):
+    """Who is (or was) inside which hazard zone: the tag the detector keeps per person. One row per
+    stay; left_at is set when the person's newest position is outside the zone again."""
+    __tablename__ = "hazard_presence"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    emergency_id: Mapped[int] = mapped_column(ForeignKey("emergencies.id"), index=True)
+    citizen_id: Mapped[int] = mapped_column(ForeignKey("citizens.id"), index=True)
+    hazard_zone_id: Mapped[int] = mapped_column(Integer, index=True)
+    severity: Mapped[float] = mapped_column(Float)                         # the zone's severity when last seen inside
+    entered_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    last_seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    left_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
 
 
 # ---------- official hazard data (Phase 1: before the disaster) ----------

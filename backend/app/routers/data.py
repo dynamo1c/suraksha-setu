@@ -290,8 +290,14 @@ def road_risks(db: Session, now: datetime) -> list[tuple[rr.Corridor, rr.RoadRis
     """(corridor, risk, nearest weather cell) for every key road, at replay-clock `now`."""
     cells = list(_weather_summary(db, now).values())
     readings = river_readings(db, now)
+    from shapely.geometry import LineString
+    from ..services import engine as _engine, scope as _scope
+    area = _scope.zone_shape(_engine.active_emergency(db))
     out = []
     for c in rr.CORRIDORS:
+        # An active emergency elsewhere (Bangalore) has nothing to do with these Chennai roads.
+        if area is not None and not area.intersects(LineString([(lon, lat) for lat, lon in c.points])):
+            continue
         cell = _nearest(c.middle, cells)
         if cell is None:                       # no weather grid (live mode): susceptibility only, rated LOW
             out.append((c, rr.assess(c, 0.0, 0.0, readings), None))

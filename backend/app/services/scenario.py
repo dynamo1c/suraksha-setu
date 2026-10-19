@@ -123,6 +123,12 @@ def select_scenario(db: Session, sid: str) -> dict:
         if target_em is None:
             target_em = _create_archive_emergency(db, s)
         target_em.active, target_em.ended_at = True, None
+        # A replay always runs with its area's official shelters open (a live emergency that ended
+        # nearby may have put them back to standby).
+        from . import scope
+        for sh in db.scalars(select(m.Shelter).where(m.Shelter.kind == "official", m.Shelter.status == "standby",
+                                                     scope.within(m.Shelter.location, target_em))).all():
+            sh.status = "open"
         saved = st["clocks"].get(sid)
         at = saved["at"] if saved else s.default_at
         clock.set_simulated(datetime.fromisoformat(at.replace("Z", "+00:00")), saved["speed"] if saved else 1.0)

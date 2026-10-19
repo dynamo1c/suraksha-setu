@@ -7,7 +7,7 @@ transport carry the same bytes: HTTP body, SMS text, later LoRa or BLE relays.
 
 Uplink packet (phone -> server), all integers are LEB128 varints, signed ones zigzag-encoded:
     u8      version (=1)
-    u8      flags   SOS=1, SAFE=2, AT_SHELTER=4, NOTE=8
+    u8      flags   SOS=1, SAFE=2, AT_SHELTER=4, NOTE=8, REPORT=16
     varint  seq          per-phone counter; the server drops anything <= the last seq it stored
     varint  state_v      the downlink state version the phone holds (0 = none): if the server's
                          differs, the reply carries the new state, so one round trip does both
@@ -17,6 +17,7 @@ Uplink packet (phone -> server), all integers are LEB128 varints, signed ones zi
     next fixes: varint dt, zigzag dlat, zigzag dlon   (deltas from the previous fix)
     [AT_SHELTER] varint shelter_id                 "I have reached the shelter"
     [NOTE]       varint len + UTF-8 bytes (<= 120)  SOS message
+    [REPORT]     u8 kind + varint people            "I see a flooded road / landslide / ..." at the last fix
 1e-5 degree = 1.1 m. A fix 15 min / 300 m after the previous one costs ~6 bytes.
 
 Downlink state (server -> phone) is compact JSON (gzip + ETag on HTTP, see http_cache.py):
@@ -24,7 +25,10 @@ route geometry as an encoded polyline (precision 5, the Google format, ~5x small
 GeoJSON). Over SMS it becomes one "S2R" text: shelter id, distance, a reason code and a route
 simplified until the whole text fits in 160 characters.
 
-Pure functions, no I/O: the Flutter app implements the same codec (test vectors in
+An emergency alert by SMS is one "S2E" text (emergency id, kind, name): the app switches to
+emergency mode with no data at all.
+
+Pure functions, no I/O: the Kotlin app (android/.../wire/Wire.kt) implements the same codec (test vectors in
 docs/WIRE_PROTOCOL.md and tests/test_wire.py keep both sides honest).
 """
 from __future__ import annotations
@@ -40,17 +44,30 @@ EPOCH = datetime(2020, 1, 1, tzinfo=timezone.utc)   # before every archive repla
 SCALE = 100_000                    # 1e-5 degree
 SMS_UP_PREFIX = "S2 "              # uplink packet in an SMS:  "S2 <base64url>"
 SMS_DOWN_PREFIX = "S2R "           # route update in an SMS:   "S2R <base64url>"
+SMS_EMERGENCY_PREFIX = "S2E "      # emergency declared:       "S2E <base64url>"
+SMS_ACK_PREFIX = "S2A "            # "your SMS packet arrived":  "S2A <base64url>"
 SMS_MAX = 160
 MAX_FIXES = 255
 MAX_NOTE = 120
 
-F_SOS, F_SAFE, F_AT_SHELTER, F_NOTE = 1, 2, 4, 8
+F_SOS, F_SAFE, F_AT_SHELTER, F_NOTE, F_REPORT = 1, 2, 4, 8, 16
+MAX_PEOPLE = 10_000
+MAX_EM_NAME = 40
 BATTERY_UNKNOWN = 127
 
 # Why a route changed, as one byte on the wire (the app shows the text in the local language).
 REASONS = {0: "update", 1: "road blocked", 2: "road flooded", 3: "shelter full", 4: "shelter closed",
            5: "zone closed", 6: "new shelter"}
 REASON_CODES = {v: k for k, v in REASONS.items()}
+
+# What a citizen reports seeing (REPORT flag), one byte on the wire.
+REPORT_KINDS = {1: "flooded_road", 2: "landslide", 3: "tree_obstacle", 4: "building_collapse", 5: "fire",
+                6: "live_wire", 7: "people_trapped", 8: "other"}
+REPORT_CODES = {v: k for k, v in REPORT_KINDS.items()}
+
+# Emergency kind in an "S2E" text.
+EMERGENCY_KINDS = {0: "other", 1: "cyclone", 2: "flood", 3: "landslide"}
+EMERGENCY_CODES = {v: k for k, v in EMERGENCY_KINDS.items()}
 
 
 class WireError(ValueError):
@@ -144,6 +161,8 @@ class Uplink:
     at_shelter: Optional[int] = None
     note: str = ""
     state_v: int = 0
+    report: Optional[int] = None        # REPORT_KINDS code (1..8): "I see ..." at the last fix
+    report_people: int = 0              # people affected / trapped (0 = not given)
 
 
 def _secs(t: datetime) -> int:
@@ -155,7 +174,7 @@ def _secs(t: datetime) -> int:
 def encode_uplink(u: Uplink) -> bytes:
     fixes = sorted(u.fixes, key=lambda f: f.at)[-MAX_FIXES:]
     note = u.note.encode("utf-8")[:MAX_NOTE] if u.note else b""
-    flags = (F_SOS if u.sos else 0) | (F_SAFE if u.safe else 0) | (F_AT_SHELTER if u.at_shelter else 0) | (F_NOTE if note else 0)
+    flags = (F_SOS if u.sos else 0) | (F_SAFE if u.safe else 0) | (F_AT_SHELTER if u.at_shelter else 0) | (F_NOTE if note else 0)         | (F_REPORT if u.report else 0)
     out = bytearray([VERSION, flags])
     put_varint(out, u.seq)
     put_varint(out, u.state_v)
@@ -178,6 +197,9 @@ def encode_uplink(u: Uplink) -> bytes:
     if note:
         put_varint(out, len(note))
         out += note
+    if u.report:
+        out.append(u.report & 0xFF)
+        put_varint(out, max(0, min(MAX_PEOPLE, int(u.report_people))))
     return bytes(out)
 
 
@@ -207,8 +229,14 @@ def decode_uplink(data: bytes) -> Uplink:
         if k > MAX_NOTE:
             raise WireError("note too long")
         note = r.take(k).decode("utf-8", errors="replace")
+    report, people = None, 0
+    if flags & F_REPORT:
+        report, people = r.u8(), r.varint()
+        if report == 0 or people > MAX_PEOPLE:
+            raise WireError("bad report")
     return Uplink(seq=seq, fixes=fixes, battery_pct=None if batt == BATTERY_UNKNOWN else min(batt, 100),
-                  sos=bool(flags & F_SOS), safe=bool(flags & F_SAFE), at_shelter=shelter, note=note, state_v=state_v)
+                  sos=bool(flags & F_SOS), safe=bool(flags & F_SAFE), at_shelter=shelter, note=note, state_v=state_v,
+                  report=report, report_people=people)
 
 
 def uplink_sms(u: Uplink) -> list[str]:
@@ -226,10 +254,11 @@ def uplink_sms(u: Uplink) -> list[str]:
 
 
 def _part(u: Uplink, fixes: list[Fix], seq: int, last: bool) -> Uplink:
-    # Flags and the note ride on the last text only (the newest state).
+    # Flags, the note and a report ride on the last text only (the newest state).
     return Uplink(seq=seq, fixes=fixes, battery_pct=u.battery_pct, state_v=u.state_v,
                   sos=u.sos and last, safe=u.safe and last, at_shelter=u.at_shelter if last else None,
-                  note=u.note if last else "")
+                  note=u.note if last else "", report=u.report if last else None,
+                  report_people=u.report_people if last else 0)
 
 
 # ---------- polyline (Google encoded polyline algorithm, precision 5) ----------
@@ -335,6 +364,73 @@ def parse_route_sms(text: str) -> RouteSms:
         raise WireError("unknown version")
     sid, dist, code = r.varint(), r.varint() * 10, r.u8()
     return RouteSms(sid, dist, REASONS.get(code, "update"), decode_polyline(r.take(len(r.data) - r.i).decode("ascii")))
+
+
+# ---------- emergency declared, by SMS ----------
+
+@dataclass
+class EmergencySms:
+    emergency_id: int
+    kind: str
+    name: str
+
+
+def emergency_sms(emergency_id: int, kind: str, name: str) -> str:
+    """'S2E <base64url>': u8 version, varint emergency id, u8 kind, ASCII name (<= 40 bytes)."""
+    out = bytearray([VERSION])
+    put_varint(out, emergency_id)
+    out.append(EMERGENCY_CODES.get(kind, 0))
+    out += ascii_name(name).encode("ascii")[:MAX_EM_NAME]
+    return SMS_EMERGENCY_PREFIX + b64e(bytes(out))
+
+
+_PUNCT = str.maketrans({"–": "-", "—": "-", "‘": "'", "’": "'", "“": '"', "”": '"', "…": "..."})
+
+
+def ascii_name(name: str) -> str:
+    """Names in an S2E SMS are 7-bit: dashes and quotes become their ASCII forms, accents are
+    dropped (e.g. "Wayanad landslides – Kerala" -> "Wayanad landslides - Kerala"), anything
+    else that has no ASCII form is left out instead of turning into "?"."""
+    import unicodedata
+    s = unicodedata.normalize("NFKD", name.translate(_PUNCT))
+    return "".join(ch for ch in s if ord(ch) < 128)
+
+
+def parse_emergency_sms(text: str) -> EmergencySms:
+    if not text.startswith(SMS_EMERGENCY_PREFIX):
+        raise WireError("not an emergency SMS")
+    r = Reader(b64d(text[len(SMS_EMERGENCY_PREFIX):]))
+    if r.u8() != VERSION:
+        raise WireError("unknown version")
+    eid, code = r.varint(), r.u8()
+    return EmergencySms(eid, EMERGENCY_KINDS.get(code, "other"), r.take(len(r.data) - r.i).decode("ascii", errors="replace"))
+
+
+# ---------- delivery receipt for an SMS uplink ----------
+
+@dataclass
+class AckSms:
+    seq: int
+    flags: int              # the flags of the packet that arrived (SOS / SAFE / AT_SHELTER / REPORT)
+
+
+def ack_sms(seq: int, flags: int) -> str:
+    """'S2A <base64url>': u8 version, varint seq, u8 flags. Sent back by the gateway when an SMS
+    packet carrying a flag (help, safe, arrived, report) reached the server, so the phone can show
+    "delivered" and stop worrying; plain location texts get no receipt (it would double the SMS)."""
+    out = bytearray([VERSION])
+    put_varint(out, seq)
+    out.append(flags & 0xFF)
+    return SMS_ACK_PREFIX + b64e(bytes(out))
+
+
+def parse_ack_sms(text: str) -> AckSms:
+    if not text.startswith(SMS_ACK_PREFIX):
+        raise WireError("not an ack SMS")
+    r = Reader(b64d(text[len(SMS_ACK_PREFIX):]))
+    if r.u8() != VERSION:
+        raise WireError("unknown version")
+    return AckSms(r.varint(), r.u8())
 
 
 # ---------- how often a phone should report ----------

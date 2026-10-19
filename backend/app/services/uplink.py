@@ -6,7 +6,7 @@ import json
 import zlib
 from typing import Optional
 
-from geoalchemy2.shape import to_shape
+from .geom import to_shape
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -14,8 +14,9 @@ from .. import models as m
 from ..core import stranded as st
 from ..core import wire
 from ..core.geo import point_in_polygon
-from . import clock, engine, live
-from .geom import to_latlon, to_ring
+from . import clock, engine, jobs, live
+from .geom import point_wkt, to_latlon, to_ring
+from .scope import SCOPE_M
 
 
 def sync_state(db: Session, c: m.Citizen, em: Optional[m.Emergency]) -> dict:
@@ -24,18 +25,27 @@ def sync_state(db: Session, c: m.Citizen, em: Optional[m.Emergency]) -> dict:
     s: dict = {"tr": em is not None}          # tracking on (only during a declared emergency)
     if em is not None:
         s["e"] = {"id": em.id, "n": em.name, "k": em.kind}
+        if em.zone is not None:
+            # The boundary, so the PHONE decides whether it is inside (its location never has to leave
+            # it for that): emergency mode inside or within "m" metres, a notice elsewhere.
+            ring = [[lon, lat] for lat, lon in to_ring(em.zone)]
+            s["e"]["z"] = wire.encode_polyline(wire.simplify(ring, 60) if len(ring) > 60 else ring)
+            s["e"]["m"] = SCOPE_M
         a = engine.assignment_for(db, em, c)
         if a and a.shelter_id:
             sh = db.get(m.Shelter, a.shelter_id)
             lat, lon = to_latlon(sh.location)
             s["sh"] = {"id": sh.id, "n": sh.name, "la": round(lat, 5), "lo": round(lon, 5), "ph": sh.contact_phone,
-                       "st": sh.status}
+                       "st": sh.status, "k": sh.kind}
         if a and a.route is not None:
             s["r"] = {"d": round(a.route_m or 0), "t": round(a.route_s or 0),
                       "p": wire.encode_polyline([[x, y] for x, y in to_shape(a.route).coords]),
                       "sn": (a.route_streets or [])[:6]}
         if a and a.notice:
             s["nt"] = {"t": a.notice, "at": a.notice_at.isoformat() if a.notice_at else None}
+        if c.group_id is not None:              # household statuses (only members, only during the emergency)
+            from .citizen_info import family_statuses
+            s["f"] = [{"n": x["name"], "s": x["s"], "sh": x["shelter"]} for x in family_statuses(db, c, em) if not x["me"]]
     s["v"] = zlib.crc32(json.dumps(s, sort_keys=True, separators=(",", ":")).encode()) & 0x7FFFFFFF
     return s
 
@@ -60,6 +70,7 @@ def handle(db: Session, c: m.Citizen, u: wire.Uplink, source: str) -> dict:
                 c.marked_safe_at = clock.now()
             if u.at_shelter and db.get(m.Shelter, u.at_shelter):
                 db.add(m.CheckIn(emergency_id=em.id, citizen_id=c.id, shelter_id=u.at_shelter, method="confirm", at=clock.now()))
+        report = _store_report(db, c, em, u, source) if u.report else None
         if u.seq:
             c.uplink_seq = u.seq
         db.add(c)
@@ -75,6 +86,11 @@ def handle(db: Session, c: m.Citizen, u: wire.Uplink, source: str) -> dict:
                 live.publish("checkin", {"citizen_id": c.id, "shelter_id": checkin.shelter_id if checkin else u.at_shelter})
             if stored:
                 live.publish("ping_wire", {"citizen_id": c.id, "fixes": stored})
+                # First fix of a household with no shelter decision yet: place it within seconds.
+                if engine.assignment_for(db, em, c) is None:
+                    jobs.rebalance_soon("new household reporting")
+        if report is not None:
+            live.publish("report", {"id": report.id, "kind": report.kind, "via": source})
 
     state = sync_state(db, c, em)
     out = {"a": u.seq, "n": _next_ping(db, em, c, u), "v": state["v"]}
@@ -83,6 +99,23 @@ def handle(db: Session, c: m.Citizen, u: wire.Uplink, source: str) -> dict:
     if u.state_v != state["v"]:
         out["s"] = state
     return out
+
+
+def _store_report(db: Session, c: m.Citizen, em: Optional[m.Emergency], u: wire.Uplink, source: str):
+    """REPORT flag: what the person sees, at their newest fix (this packet's, else the last stored ping)."""
+    if u.fixes:
+        lat, lon = u.fixes[-1].lat, u.fixes[-1].lon
+    else:
+        last = db.scalars(select(m.Ping).where(m.Ping.citizen_id == c.id).order_by(m.Ping.sent_at.desc())).first()
+        if last is None:
+            return None                                # nowhere to put it on the map
+        lat, lon = to_latlon(last.location)
+    r = m.CitizenReport(emergency_id=em.id if em else None, citizen_id=c.id,
+                        kind=wire.REPORT_KINDS.get(u.report, "other"), people=u.report_people,
+                        note=(u.note or "")[:200], location=point_wkt(lat, lon), source=source, at=clock.now())
+    db.add(r)
+    db.flush()                                         # id now; committed with the rest of the packet
+    return r
 
 
 def _next_ping(db: Session, em: Optional[m.Emergency], c: m.Citizen, u: wire.Uplink) -> int:

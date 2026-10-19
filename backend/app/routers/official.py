@@ -1,40 +1,60 @@
 """Official / rescue-team dashboard API: emergencies, hazards, shelters, roads, operations."""
 from __future__ import annotations
 
+import logging
 from datetime import datetime
 from typing import Optional
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Response
-from geoalchemy2.shape import to_shape
+from ..services.geom import to_shape
 from shapely.geometry import Polygon as ShapelyPolygon
 from pydantic import BaseModel, Field
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from .. import models as m
 from ..core import road_risk as rr
 from ..core import roadblock as rb
 from ..core import stranded as st
+from ..core import wire
+from ..core.geo import point_in_polygon
 from ..config import settings
 from ..db import get_db
-from ..services import clock, engine, live, memo, routing, scenario
+from ..services import citizen_info, clock, engine, live, memo, routing, scenario, scope
 from ..services.geom import circle_wkt, point_wkt, polygon_wkt, to_geojson_line, to_geojson_polygon, to_latlon
 from ..services.reroute import linestring_wkt
 from .common import OFFICIAL, detect_in_background, rebalance_in_background
+from .facilities import HOSPITAL_KINDS, SHELTER_KINDS, good_name, shelter_from
 from .data import road_risks, zone_severities
 
 router = APIRouter(prefix="/api", tags=["officials"])
+log = logging.getLogger(__name__)
 
 LatLonList = list[tuple[float, float]]   # [(lat, lon), ...]
 
 
 # ---------- emergencies & hazards ----------
 
+class CampIn(BaseModel):
+    name: str = Field(min_length=2, max_length=120)
+    lat: float
+    lon: float
+    capacity: int = Field(default=200, gt=0)
+
+
+class ShelterChoice(BaseModel):
+    """The shelter step of declaring: what opens the moment the emergency is declared."""
+    official: list[int] = []                 # fixed official shelters (standby -> open)
+    facilities: list[int] = []               # directory buildings to open for this emergency
+    camps: list[CampIn] = []                 # temporary relief camps
+
+
 class EmergencyIn(BaseModel):
     name: str
     kind: str = "cyclone"
     zone: LatLonList = Field(min_length=3)
     scenario: Optional[str] = None          # core/scenarios.py id; default = the current mode
+    shelters: Optional[ShelterChoice] = None
 
 
 class HazardIn(BaseModel):
@@ -55,9 +75,88 @@ def declare(body: EmergencyIn, db: Session = Depends(get_db)):
     em = m.Emergency(name=body.name, kind=body.kind, zone=polygon_wkt(body.zone), declared_at=clock.now(),
                      scenario=scenario.current())
     db.add(em)
+    db.flush()
+    opened = _open_chosen(db, em, body.shelters) if body.shelters else {"shelters": 0, "places": 0}
+    texts = citizen_info.queue_emergency_sms(db, em)     # "S2E" alert for phones with no data (gateway outbox)
     db.commit()
-    live.publish("emergency_declared", {"id": em.id, "name": em.name, "kind": em.kind})
-    return {"id": em.id}
+    # Shelters are decided BEFORE the declaration goes out: allocate now (people with a home pin inside
+    # the boundary), so a phone's first emergency update already carries its shelter and route.
+    summary = None
+    try:
+        summary = engine.run_allocation(db, em)
+    except Exception:
+        log.exception("allocation at declaration failed")
+        db.rollback()
+    live.publish("emergency_declared", {"id": em.id, "name": em.name, "kind": em.kind, "sms": texts})
+    if summary is not None:
+        live.publish("allocation", {**summary, "reason": "emergency declared"})
+    return {"id": em.id, "sms_queued": texts, "shelters_opened": opened["shelters"], "places": opened["places"],
+            "households_placed": (summary["units"] - summary["unassigned"]) if summary else 0,
+            "households_unplaced": summary["unassigned"] if summary else 0}
+
+
+def _open_chosen(db: Session, em: m.Emergency, choice: ShelterChoice) -> dict:
+    """Open what the official picked in the shelter step (one transaction with the declaration)."""
+    rows: list[m.Shelter] = []
+    for s in db.scalars(select(m.Shelter).where(m.Shelter.id.in_(choice.official or [-1]))).all():
+        if s.kind == "official":
+            s.status = "open"
+            rows.append(s)
+    linked = {s.facility_id: s for s in db.scalars(select(m.Shelter).where(m.Shelter.facility_id.in_(choice.facilities or [-1]))).all()}
+    for f in db.scalars(select(m.Facility).where(m.Facility.id.in_(choice.facilities or [-1]))).all():
+        if f.kind in HOSPITAL_KINDS:
+            continue                                   # hospitals are kept for patients, never shelters
+        s = linked.get(f.id)
+        if s is not None:                              # opened in an earlier emergency: reuse the row
+            s.status = "open"
+            if s.kind != "official":
+                s.emergency_id = em.id
+        else:
+            s = shelter_from(f, em)
+            db.add(s)
+        rows.append(s)
+    for c in choice.camps:
+        s = m.Shelter(name=c.name, address=c.name, location=point_wkt(c.lat, c.lon), capacity=c.capacity,
+                      supplies={}, kind="camp", status="open", emergency_id=em.id)
+        db.add(s)
+        rows.append(s)
+    db.flush()
+    return {"shelters": len(rows), "places": sum(s.capacity for s in rows)}
+
+
+class PlanPreviewIn(BaseModel):
+    zone: LatLonList = Field(min_length=3)
+
+
+@router.post("/ops/shelter-plan/preview", dependencies=OFFICIAL)
+def shelter_plan_preview(body: PlanPreviewIn, db: Session = Depends(get_db)):
+    """The shelter step of declaring, before anything is saved: for a DRAWN boundary, the official
+    shelters within scope, the best buildings inside it, and who is registered there (home pin)."""
+    geom = func.ST_GeomFromEWKT(polygon_wkt(body.zone))
+    near = func.ST_DWithin(func.Geography(m.Shelter.location), func.Geography(geom), scope.SCOPE_M)
+    official = []
+    for s in db.scalars(select(m.Shelter).where(m.Shelter.kind == "official", m.Shelter.status != "closed", near)
+                        .order_by(m.Shelter.capacity.desc())).all():
+        la, lo = to_latlon(s.location)
+        official.append({"id": s.id, "name": s.name, "capacity": s.capacity, "status": s.status, "pincode": s.pincode,
+                         "lat": round(la, 5), "lon": round(lo, 5)})
+    taken = {fid for fid, st_ in db.execute(select(m.Shelter.facility_id, m.Shelter.status)
+                                            .where(m.Shelter.facility_id.is_not(None))).all() if st_ != "closed"}
+    candidates = []
+    for f in db.scalars(select(m.Facility).where(func.ST_Within(m.Facility.location, geom), m.Facility.kind.in_(SHELTER_KINDS))
+                        .order_by(m.Facility.designated.desc(), m.Facility.capacity.desc().nulls_last()).limit(400)).all():
+        if f.id in taken:
+            continue
+        la, lo = to_latlon(f.location)
+        candidates.append({"id": f.id, "name": f.name, "kind": f.kind, "capacity": max(f.capacity or 200, 20),
+                           "designated": f.designated, "lat": round(la, 5), "lon": round(lo, 5),
+                           "suggested": f.designated or good_name(f.name)})
+    candidates.sort(key=lambda c: (not c["suggested"], -c["capacity"]))
+    ring = [(lat, lon) for lat, lon in body.zone]
+    homes = [c for c in db.scalars(select(m.Citizen).where(m.Citizen.consent_at.is_not(None), m.Citizen.home_lat.is_not(None))).all()
+             if point_in_polygon((c.home_lat, c.home_lon), ring)]
+    return {"area_km2": round(_area_km2(body.zone), 2), "official": official, "candidates": candidates,
+            "registered": {"people": len(homes), "households": len({engine.unit_key(c) for c in homes})}}
 
 
 @router.post("/emergencies/{eid}/end", dependencies=OFFICIAL)
@@ -66,9 +165,29 @@ def end_emergency(eid: int, db: Session = Depends(get_db)):
     if not em:
         raise HTTPException(404)
     em.active, em.ended_at = False, clock.now()
+    # Alerts for this emergency that the gateway has not sent yet must never go out after it ended.
+    expired = 0
+    for o in db.scalars(select(m.SmsOutbox).where(m.SmsOutbox.status.in_(("queued", "sending")))).all():
+        if o.body.startswith(wire.SMS_EMERGENCY_PREFIX):
+            try:
+                stale = wire.parse_emergency_sms(o.body).emergency_id == eid
+            except wire.WireError:
+                stale = False
+        else:
+            stale = o.body.startswith("EMERGENCY: ") and em.name in o.body
+        if stale:
+            o.status = "expired"
+            expired += 1
+    # A real (live) emergency is over: fixed shelters go back to standby, buildings and camps close.
+    # Archive replays are only paused by switching scenarios, never ended this way.
+    reset = 0
+    if em.scenario in (None, "live") and em.zone is not None:
+        for s in db.scalars(select(m.Shelter).where(m.Shelter.status == "open", scope.within(m.Shelter.location, em))).all():
+            s.status = "standby" if s.kind == "official" else "closed"
+            reset += 1
     db.commit()
     live.publish("emergency_ended", {"id": eid})
-    return {"ok": True}
+    return {"ok": True, "sms_expired": expired, "shelters_reset": reset}
 
 
 @router.get("/emergencies/active")
@@ -91,6 +210,7 @@ def add_hazard(body: HazardIn, bg: BackgroundTasks, db: Session = Depends(get_db
     db.commit()
     live.publish("hazard", {"id": z.id})
     bg.add_task(rebalance_in_background, "hazard zone added")
+    bg.add_task(detect_in_background)          # zone sweeps + who is inside, now
     return {"id": z.id}
 
 
@@ -99,8 +219,11 @@ def list_hazards(db: Session = Depends(get_db)):
     em = engine.active_emergency(db)
     if not em:
         return []
+    # people_inside: open stays in hazard_presence (kept by the detector run, every few minutes)
+    inside = dict(db.execute(select(m.HazardPresence.hazard_zone_id, func.count()).where(
+        m.HazardPresence.emergency_id == em.id, m.HazardPresence.left_at.is_(None)).group_by(m.HazardPresence.hazard_zone_id)).all())
     return [{"id": z.id, "name": z.name, "kind": z.kind, "severity": z.severity, "source": z.source,
-             "blocks_routes": z.blocks_routes, "area": to_geojson_polygon(z.area)}
+             "blocks_routes": z.blocks_routes, "area": to_geojson_polygon(z.area), "people_inside": inside.get(z.id, 0)}
             for z in db.scalars(select(m.HazardZone).where(m.HazardZone.emergency_id == em.id)).all()]
 
 
@@ -112,6 +235,7 @@ def delete_hazard(hid: int, bg: BackgroundTasks, db: Session = Depends(get_db)):
         db.commit()
         live.publish("hazard", {"id": hid, "deleted": True})
         bg.add_task(rebalance_in_background, "hazard zone removed")
+        bg.add_task(detect_in_background)          # zone sweeps + who is inside, now
     return {"ok": True}
 
 
@@ -221,6 +345,11 @@ class ShelterIn(BaseModel):
     pincode: Optional[str] = None
     contact_phone: Optional[str] = None
     supplies: dict = {}
+    # A shelter added on the map during an emergency is a temporary relief camp unless said otherwise;
+    # an official (fixed, pre-identified) shelter waits in standby until an emergency needs it.
+    kind: str = Field(default="camp", pattern="^(official|building|camp)$")
+    status: str = Field(default="open", pattern="^(open|standby|closed)$")
+    facility_id: Optional[int] = None
 
 
 SUPPLY_LEVEL = "^(ok|low|out|unknown)$"
@@ -236,9 +365,10 @@ class Supplies(BaseModel):
 
 
 class ShelterPatch(BaseModel):
-    status: Optional[str] = Field(default=None, pattern="^(open|closed)$")
+    status: Optional[str] = Field(default=None, pattern="^(open|standby|closed)$")
     capacity: Optional[int] = Field(default=None, gt=0)
     supplies: Optional[Supplies] = None
+    name: Optional[str] = Field(default=None, min_length=2, max_length=120)
 
 
 NEEDS = ("elderly", "disabled", "pregnant")
@@ -282,12 +412,15 @@ def list_shelters(db: Session = Depends(get_db)):
             for n in members:
                 _add_needs(needs_assigned.setdefault(a.shelter_id, {}), n)
     out = []
+    in_scope = scope.shelter_ids(db, em)              # None = no emergency boundary: everything counts
     for s in db.scalars(select(m.Shelter).order_by(m.Shelter.id)).all():
         lat, lon = to_latlon(s.location)
         z = st.hazard_at((lat, lon), zones)
         empty = dict.fromkeys(NEEDS, 0)
         out.append({"id": s.id, "name": s.name, "address": s.address, "pincode": s.pincode, "lat": lat, "lon": lon,
                     "capacity": s.capacity, "status": s.status, "contact_phone": s.contact_phone,
+                    "kind": s.kind, "emergency_id": s.emergency_id, "facility_id": s.facility_id,
+                    "in_scope": in_scope is None or s.id in in_scope,
                     "supplies": s.supplies or {}, "checked_in": inside.get(s.id, 0), "assigned": assigned.get(s.id, 0),
                     "hazard": round(z.severity, 2) if z else 0.0,
                     "needs": {"assigned": {**empty, **needs_assigned.get(s.id, {})},
@@ -297,14 +430,84 @@ def list_shelters(db: Session = Depends(get_db)):
 
 @router.post("/shelters", dependencies=OFFICIAL)
 def create_shelter(body: ShelterIn, bg: BackgroundTasks, db: Session = Depends(get_db)):
+    em = engine.active_emergency(db)
     s = m.Shelter(name=body.name, location=point_wkt(body.lat, body.lon), capacity=body.capacity,
                   address=body.address, pincode=body.pincode, contact_phone=body.contact_phone,
-                  supplies=body.supplies)
+                  supplies=body.supplies, kind=body.kind, status=body.status, facility_id=body.facility_id,
+                  emergency_id=em.id if em is not None and body.kind != "official" else None)
     db.add(s)
     db.commit()
     live.publish("shelter", {"id": s.id})
-    bg.add_task(rebalance_in_background, f"shelter {s.name} added")
-    return {"id": s.id}
+    if s.status == "open":
+        bg.add_task(rebalance_in_background, f"shelter {s.name} added")
+    return {"id": s.id, "kind": s.kind, "status": s.status}
+
+
+@router.delete("/shelters/{sid}", dependencies=OFFICIAL)
+def delete_shelter(sid: int, bg: BackgroundTasks, db: Session = Depends(get_db)):
+    """Undo a building or camp opened by mistake. Refused once anyone has checked in there, and for
+    official shelters (those go back to standby instead)."""
+    s = db.get(m.Shelter, sid)
+    if not s:
+        raise HTTPException(404)
+    if s.kind == "official":
+        raise HTTPException(409, "official shelters are not deleted: set them to standby")
+    if db.scalar(select(func.count()).select_from(m.CheckIn).where(m.CheckIn.shelter_id == sid)):
+        raise HTTPException(409, "people have checked in here: close it instead")
+    for a in db.scalars(select(m.Assignment).where(m.Assignment.shelter_id == sid)).all():
+        a.shelter_id = None                    # re-placed by the rebalance below
+    db.flush()
+    db.delete(s)
+    db.commit()
+    live.publish("shelter", {"id": sid, "deleted": True})
+    bg.add_task(rebalance_in_background, f"shelter {sid} removed")
+    return {"ok": True}
+
+
+@router.post("/shelters/open-official", dependencies=OFFICIAL)
+def open_official(bg: BackgroundTasks, db: Session = Depends(get_db)):
+    """One click: open every standby official shelter inside the active emergency's area."""
+    em = _need_emergency(db)
+    rows = db.scalars(select(m.Shelter).where(m.Shelter.kind == "official", m.Shelter.status == "standby",
+                                              scope.within(m.Shelter.location, em))).all()
+    for s in rows:
+        s.status = "open"
+    db.commit()
+    if rows:
+        live.publish("shelter", {"opened": len(rows)})
+        bg.add_task(rebalance_in_background, f"{len(rows)} official shelters opened")
+    return {"opened": len(rows), "places": sum(s.capacity for s in rows)}
+
+
+@router.get("/ops/shelter-plan")
+def shelter_plan(db: Session = Depends(get_db)):
+    """The shelter step after declaring: official shelters in the area (with their switch state) and
+    coverage: people tracked, placed, not placed and farther than 2 km from their shelter."""
+    em = _need_emergency(db)
+    rows = db.scalars(select(m.Shelter).where(scope.within(m.Shelter.location, em)).order_by(m.Shelter.kind, m.Shelter.name)).all()
+    official = []
+    for s in rows:
+        if s.kind != "official":
+            continue
+        la, lo = to_latlon(s.location)
+        official.append({"id": s.id, "name": s.name, "capacity": s.capacity, "status": s.status,
+                         "lat": round(la, 5), "lon": round(lo, 5), "pincode": s.pincode})
+    open_rows = [s for s in rows if s.status == "open"]
+    by_kind = {k: sum(1 for s in open_rows if s.kind == k) for k in ("official", "building", "camp")}
+    people, _ = engine.assessments_now(db, em)
+    tracked = sum(1 for p in people if p.last_location is not None)
+    placed = unplaced = far = 0
+    for a in db.scalars(select(m.Assignment).where(m.Assignment.emergency_id == em.id)).all():
+        if a.shelter_id is None:
+            unplaced += 1
+        else:
+            placed += 1
+            if (a.route_m or a.distance_m or 0) > 2000:
+                far += 1
+    return {"emergency_id": em.id, "official": official,
+            "open": {"shelters": len(open_rows), "places": sum(s.capacity for s in open_rows), "by_kind": by_kind},
+            "people": {"tracked": tracked, "households_placed": placed, "households_unplaced": unplaced,
+                       "households_far_2km": far}}
 
 
 @router.patch("/shelters/{sid}", dependencies=OFFICIAL)
@@ -357,7 +560,8 @@ class StretchIn(BaseModel):
 
 @router.get("/roads")
 def list_roads(include_cleared: bool = False, db: Session = Depends(get_db)):
-    q = select(m.RoadBlock)
+    # Only the active emergency's area: Chennai's blocks do not belong on a Bangalore map.
+    q = select(m.RoadBlock).where(scope.within(m.RoadBlock.area, engine.active_emergency(db)))
     if not include_cleared:
         q = q.where(m.RoadBlock.status != "cleared")
     return [{"id": r.id, "status": r.status, "source": r.source, "note": r.note, "updated_at": r.updated_at,
@@ -565,7 +769,8 @@ def rescue_tasks(include_done: bool = False, db: Session = Depends(get_db)):
                     "people": [{"id": c, "name": info.get(c, (None,))[0], "phone": info.get(c, (None, None))[1]}
                                for c in t.citizen_ids],
                     "outage_area": t.outage_area, "reasons": t.reasons, "status": t.status, "team": t.team,
-                    "notes": t.notes, "updated_at": t.updated_at})
+                    "notes": t.notes, "updated_at": t.updated_at,
+                    "kind": t.kind, "hazard_zone_id": t.hazard_zone_id, "teams": t.teams})
     return out
 
 
@@ -619,6 +824,85 @@ def callback_handled(cid: int, db: Session = Depends(get_db)):
     return {"ok": True}
 
 
+# ---------- citizen reports (Wire v1 REPORT flag: "I see a flooded road ...") ----------
+
+REPORT_CAUSE = {"flooded_road": "flooding", "landslide": "landslide", "tree_obstacle": "tree_fall",
+                "building_collapse": "debris", "fire": "other", "live_wire": "other", "people_trapped": "other",
+                "other": "other"}
+
+
+def _report_dict(x: m.CitizenReport, c: Optional[m.Citizen]) -> dict:
+    lat, lon = to_latlon(x.location)
+    return {"id": x.id, "at": x.at, "kind": x.kind, "people": x.people, "note": x.note, "lat": lat, "lon": lon,
+            "source": x.source, "status": x.status, "road_block_id": x.road_block_id, "citizen_id": x.citizen_id,
+            "name": c.name if c else None, "phone": c.phone if c else None}
+
+
+@router.get("/ops/reports", dependencies=OFFICIAL)
+def list_reports(include_closed: bool = False, limit: int = Query(200, le=1000), db: Session = Depends(get_db)):
+    q = select(m.CitizenReport).where(m.CitizenReport.at <= clock.now())
+    if not include_closed:
+        q = q.where(m.CitizenReport.status.in_(("new", "verified")))
+    rows = db.scalars(q.order_by(m.CitizenReport.at.desc()).limit(limit)).all()
+    people = {c.id: c for c in db.scalars(select(m.Citizen).where(m.Citizen.id.in_({r.citizen_id for r in rows}))).all()}
+    return [_report_dict(r, people.get(r.citizen_id)) for r in rows]
+
+
+def _report_or_404(db: Session, rid: int) -> m.CitizenReport:
+    x = db.get(m.CitizenReport, rid)
+    if x is None:
+        raise HTTPException(404, "unknown report")
+    return x
+
+
+@router.post("/ops/reports/{rid}/verify", dependencies=OFFICIAL)
+def verify_report(rid: int, db: Session = Depends(get_db)):
+    """Confirmed by an official: shown to citizens on their map."""
+    x = _report_or_404(db, rid)
+    x.status, x.handled_at = "verified", clock.now()
+    db.commit()
+    live.publish("report", {"id": x.id, "status": x.status})
+    return {"ok": True}
+
+
+@router.post("/ops/reports/{rid}/dismiss", dependencies=OFFICIAL)
+def dismiss_report(rid: int, db: Session = Depends(get_db)):
+    x = _report_or_404(db, rid)
+    x.status, x.handled_at = "dismissed", clock.now()
+    db.commit()
+    live.publish("report", {"id": x.id, "status": x.status})
+    return {"ok": True}
+
+
+class ReportBlockIn(BaseModel):
+    radius_m: float = Field(default=60, ge=15, le=500)
+    status: str = Field(default="flooded", pattern="^(blocked|flooded|risky)$")
+
+
+@router.post("/ops/reports/{rid}/block", dependencies=OFFICIAL)
+def report_to_block(rid: int, bg: BackgroundTasks, body: Optional[ReportBlockIn] = None, db: Session = Depends(get_db)):
+    """"Make road block": a circle around the reported spot becomes a road block (source "report");
+    routing avoids it and households whose route crossed it are rerouted with the reason."""
+    body = body or ReportBlockIn()
+    x = _report_or_404(db, rid)
+    if x.road_block_id:
+        return {"id": x.road_block_id, "already": True}
+    lat, lon = to_latlon(x.location)
+    status = "risky" if body.status == "risky" else ("flooded" if x.kind == "flooded_road" else "blocked")
+    note = f"Citizen report: {x.kind.replace('_', ' ')}" + (f" ({x.note})" if x.note else "")
+    r = m.RoadBlock(area=circle_wkt(lat, lon, body.radius_m), status=status, source="report",
+                    cause=REPORT_CAUSE.get(x.kind, "other"), note=note[:200], ref=f"report:{x.id}",
+                    created_at=clock.now(), updated_at=clock.now())
+    db.add(r)
+    db.flush()
+    x.status, x.road_block_id, x.handled_at = "blocked", r.id, clock.now()
+    db.commit()
+    live.publish("road", {"id": r.id, "status": r.status, "source": "report"})
+    if r.status in ("blocked", "flooded"):
+        bg.add_task(rebalance_in_background, f"citizen report: {x.kind}")
+    return {"id": r.id, "already": False}
+
+
 @router.get("/ops/feed", dependencies=OFFICIAL)
 def live_feed(limit: int = Query(40, ge=1, le=200), db: Session = Depends(get_db)):
     """Latest incoming SMS (feature phones, no-data pings) and field-sensor readings, newest first."""
@@ -636,6 +920,12 @@ def live_feed(limit: int = Query(40, ge=1, le=200), db: Session = Depends(get_db
                       "name": n.name if n else "", "water_cm": x.water_cm, "battery_v": x.battery_v, "rssi": x.rssi,
                       "threshold_cm": n.flood_threshold_cm if n else None,
                       "over": bool(n and x.water_cm >= n.flood_threshold_cm)})
+    for x in db.scalars(select(m.CitizenReport).where(m.CitizenReport.at <= now)
+                        .order_by(m.CitizenReport.at.desc()).limit(limit)).all():
+        lat, lon = to_latlon(x.location)
+        items.append({"type": "report", "id": f"rep{x.id}", "report_id": x.id, "at": x.at, "kind": x.kind,
+                      "people": x.people, "note": x.note, "lat": lat, "lon": lon, "status": x.status,
+                      "source": x.source, "citizen_id": x.citizen_id})
     items.sort(key=lambda i: i["at"], reverse=True)
     return items[:limit]
 
@@ -681,14 +971,21 @@ def route_changes(limit: int = Query(50, ge=1, le=500), db: Session = Depends(ge
     em = _need_emergency(db)
     units = _unit_people(db)
     names = dict(db.execute(select(m.Shelter.id, m.Shelter.name)).all())
+    codes = dict(db.execute(select(m.Group.id, m.Group.code)).all())
+    rows = db.scalars(select(m.RouteChange).where(m.RouteChange.emergency_id == em.id, m.RouteChange.at <= clock.now())
+                      .order_by(m.RouteChange.at.desc(), m.RouteChange.id.desc()).limit(limit)).all()
+    keys = {c.unit_key for c in rows}
+    routes = {a.unit_key: a for a in db.scalars(select(m.Assignment).where(          # one query, not one per row
+        m.Assignment.emergency_id == em.id, m.Assignment.unit_key.in_(keys or {""}))).all()}
     out = []
-    for c in db.scalars(select(m.RouteChange).where(m.RouteChange.emergency_id == em.id, m.RouteChange.at <= clock.now())
-                        .order_by(m.RouteChange.at.desc(), m.RouteChange.id.desc()).limit(limit)).all():
+    for c in rows:
         members = units.get(c.unit_key, [])
-        a = db.scalars(select(m.Assignment).where(m.Assignment.emergency_id == em.id, m.Assignment.unit_key == c.unit_key)).first()
+        a = routes.get(c.unit_key)
+        gid = members[0].group_id if members else None
         out.append({"id": c.id, "at": c.at, "kind": c.kind, "reason": c.reason, "message": c.message, "people": c.people,
                     "unit_key": c.unit_key, "names": [x.name for x in members][:6],
                     "phones": [x.phone for x in members if not x.smartphone],
+                    "all_phones": [x.phone for x in members][:6], "family_code": codes.get(gid) if gid else None,
                     "road_block_id": c.road_block_id, "old_shelter": names.get(c.old_shelter_id),
                     "new_shelter": names.get(c.new_shelter_id), "old_m": c.old_m, "new_m": c.new_m,
                     "route": {"type": "LineString", "coordinates": [list(p) for p in to_shape(a.route).coords]}

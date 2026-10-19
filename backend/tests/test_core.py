@@ -113,6 +113,47 @@ class AllocatorTests(unittest.TestCase):
         self.assertEqual(r.assignments["u"].shelter_id, "S-dry")
         self.assertEqual(r.changed, ["u"])
 
+    def test_rebalance_moves_to_much_closer_new_shelter(self):
+        far = al.Shelter("far", (13.010, 80.250), 50)                 # ~4.5 km away
+        units = [al.Unit("u", VELACHERY, 2)]
+        nearby = al.Shelter("nearby", (12.981, 80.222), 50)          # opened later, ~250 m away
+        r = al.rebalance(units, [far, nearby], {"u": "far"})
+        self.assertEqual(r.assignments["u"].shelter_id, "nearby")
+        self.assertIn("closer", r.assignments["u"].reason)
+
+    def test_rebalance_keeps_shelter_when_new_one_only_slightly_closer(self):
+        a = al.Shelter("a", (12.990, 80.230), 50)                     # ~1.5 km
+        b = al.Shelter("b", (12.986, 80.228), 50)                     # ~1.0 km: closer, but < 40 % and < 500 m
+        r = al.rebalance([al.Unit("u", VELACHERY, 2)], [a, b], {"u": "a"})
+        self.assertEqual(r.assignments["u"].shelter_id, "a")
+
+    def test_rebalance_no_move_when_closer_shelter_is_full_of_kept_people(self):
+        far = al.Shelter("far", (13.010, 80.250), 50)
+        nearby = al.Shelter("nearby", (12.981, 80.222), 4)
+        units = [al.Unit("kept", VELACHERY, 4), al.Unit("u", VELACHERY, 2)]
+        r = al.rebalance(units, [far, nearby], {"kept": "nearby", "u": "far"})
+        self.assertEqual(r.assignments["u"].shelter_id, "far")
+        self.assertEqual(r.assignments["kept"].shelter_id, "nearby")
+
+
+class ZoneSweepTests(unittest.TestCase):
+    def test_people_inside_severe_zone_get_one_sweep(self):
+        people = [person(f"p{i}") for i in range(30)] + [person("home", checked_in=True), person("out", loc=(13.08, 80.27))]
+        sw = st.zone_sweeps(people, [FLOOD], {"Z1": "Velachery"})
+        self.assertEqual(len(sw), 1)
+        self.assertEqual(len(sw[0].person_ids), 30)            # sheltered and outside people not counted
+        self.assertEqual(sw[0].teams, 2)                        # 30 people / 25 per team
+        self.assertIn("Velachery", sw[0].reasons[0])
+
+    def test_mild_zone_gets_no_sweep_and_severity_ranks(self):
+        mild = st.HazardZone("Z2", FLOOD.polygon, 0.2)
+        self.assertEqual(st.zone_sweeps([person("a")], [mild]), [])
+        far = (13.10, 80.27)
+        high = st.HazardZone("Z3", [(13.09, 80.26), (13.09, 80.28), (13.11, 80.28), (13.11, 80.26)], 0.45)
+        sw = st.zone_sweeps([person("a"), person("b", loc=far), person("c", loc=far)], [FLOOD, high])
+        self.assertEqual([s.zone_id for s in sw], ["Z1", "Z3"])  # 0.9 x 1 person = 0.45 x 2 people: tie, zone id order
+        self.assertEqual(sw[0].priority, sw[1].priority)
+
 
 def person(pid, loc=VELACHERY, ago_min=0, pings=10, battery=80, **kw):
     return st.PersonStatus(pid, loc, NOW - timedelta(minutes=ago_min), ping_count=pings,

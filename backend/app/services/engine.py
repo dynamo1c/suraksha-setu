@@ -15,9 +15,9 @@ from sqlalchemy.orm import Session
 from .. import models as m
 from ..core import allocator as al
 from ..core import stranded as st
-from ..core.geo import LatLon, centroid, haversine_m
+from ..core.geo import LatLon, centroid, haversine_m, point_in_polygon
 from ..core.reconciliation import reconcile
-from . import clock, memo, reroute, routing
+from . import clock, memo, reroute, routing, scope
 from .geom import point_wkt, to_latlon, to_ring
 
 CHECKIN_RADIUS_M = 75.0
@@ -56,7 +56,11 @@ class ZoneBlock:
     def __init__(self, z: m.HazardZone):
         self.id = None                    # not a road_blocks row
         self.area, self.status = z.area, "blocked"
-        self.road_name = z.name or "A hazard zone on your route"
+        # Reads as "<this> is flooded": a zone's own name is often a short label ("f", "Zone 2").
+        label = (z.name or "").strip()
+        self.road_name = f"The {z.kind} danger zone {label}".rstrip() if len(label) < 4 else label
+        if not label:
+            self.road_name = "A danger zone on your route"
         self.cause = self.ZONE_CAUSE.get(z.kind, "other")
 
 
@@ -163,16 +167,29 @@ def run_allocation(db: Session, em: m.Emergency) -> dict:
     people = {p.id: p for p in person_statuses(db, em, zones)}
     inside = checked_in(db, em)
 
+    # Where each person is: their newest fix, else (no fix yet, e.g. the moment the emergency is
+    # declared) the home pin they gave at registration with consent, if it is inside the boundary.
+    # Tracking itself still starts only now; the home pin is what the citizen typed in themselves.
+    ring = to_ring(em.zone) if em.zone is not None else None
     members: dict[str, list[st.PersonStatus]] = defaultdict(list)
+    where: dict[str, list] = defaultdict(list)
     for c in db.scalars(select(m.Citizen)).all():
         p = people.get(str(c.id))
-        if p is None or c.id in inside or p.marked_safe or p.last_location is None:
+        if p is None or c.id in inside or p.marked_safe:
+            continue
+        loc = p.last_location
+        if loc is None and c.consent_at is not None and c.home_lat is not None and c.home_lon is not None \
+                and ring is not None and point_in_polygon((c.home_lat, c.home_lon), ring):
+            loc = (c.home_lat, c.home_lon)
+        if loc is None:
             continue
         members[unit_key(c)].append(p)
+        where[unit_key(c)].append((loc, p.last_location is not None))
 
     units = []
     for key, ps in members.items():
-        loc = centroid(p.last_location for p in ps)
+        real = [x for x, fix in where[key] if fix]       # a member's real fix beats the others' home pins
+        loc = centroid(real or [x for x, _ in where[key]])
         z = st.hazard_at(loc, zones)
         units.append(al.Unit(key, loc, len(ps), z.severity if z else 0.0))
 
@@ -180,7 +197,8 @@ def run_allocation(db: Session, em: m.Emergency) -> dict:
     for _, sid in inside.items():
         occupied[sid] += 1
     shelters = []
-    for s in db.scalars(select(m.Shelter)).all():
+    # Only shelters of THIS emergency's area (boundary + 3 km): Chennai's never take Bangalore's people.
+    for s in db.scalars(select(m.Shelter).where(scope.within(m.Shelter.location, em))).all():
         loc = to_latlon(s.location)
         z = st.hazard_at(loc, zones)
         shelters.append(al.Shelter(str(s.id), loc, s.capacity, occupied[s.id], s.status == "open",
@@ -260,7 +278,7 @@ def run_detector(db: Session, em: m.Emergency) -> dict:
     # People already in a task a team has picked up are not re-clustered.
     taken = set()
     for t in db.scalars(select(m.RescueTask).where(
-            m.RescueTask.emergency_id == em.id,
+            m.RescueTask.emergency_id == em.id, m.RescueTask.kind == "cluster",
             m.RescueTask.status.in_(("assigned", "en_route")))).all():
         taken.update(str(x) for x in t.citizen_ids)
 
@@ -268,7 +286,7 @@ def run_detector(db: Session, em: m.Emergency) -> dict:
     # mostly the same people keeps its id, so the dashboard never loses a task under the
     # official's cursor. Open tasks that no longer match anything are removed.
     open_rows = {t.id: t for t in db.scalars(select(m.RescueTask).where(
-        m.RescueTask.emergency_id == em.id, m.RescueTask.status == "open")).all()}
+        m.RescueTask.emergency_id == em.id, m.RescueTask.kind == "cluster", m.RescueTask.status == "open")).all()}
 
     pool = [p for p in people if p.id not in taken]
     tasks = st.cluster(pool, assessments)
@@ -284,12 +302,63 @@ def run_detector(db: Session, em: m.Emergency) -> dict:
         db.add(row)
     for row in open_rows.values():
         db.delete(row)
+    _tag_presence(db, em, people, zones, now)
+    sweeps = _zone_sweeps(db, em, people, zones, now)
     db.commit()
 
     counts = defaultdict(int)
     for a in assessments.values():
         counts[a.status] += 1
-    return {"at": now.isoformat(), "tasks": len(tasks), "statuses": dict(counts)}
+    return {"at": now.isoformat(), "tasks": len(tasks), "zone_sweeps": sweeps, "statuses": dict(counts)}
+
+
+def _tag_presence(db: Session, em: m.Emergency, people: list[st.PersonStatus], zones: list[st.HazardZone], now) -> None:
+    """Keep hazard_presence current: open a stay when a person's newest position is inside a zone,
+    close it when it is not any more (the most severe zone counts)."""
+    open_stays = {(p.citizen_id, p.hazard_zone_id): p for p in db.scalars(select(m.HazardPresence).where(
+        m.HazardPresence.emergency_id == em.id, m.HazardPresence.left_at.is_(None))).all()}
+    seen = set()
+    for p in people:
+        if p.last_location is None:
+            continue
+        z = st.hazard_at(p.last_location, zones)
+        if z is None:
+            continue
+        key = (int(p.id), int(z.id))
+        seen.add(key)
+        row = open_stays.get(key)
+        if row is None:
+            db.add(m.HazardPresence(emergency_id=em.id, citizen_id=key[0], hazard_zone_id=key[1], severity=z.severity,
+                                    entered_at=p.last_ping_at or now, last_seen_at=p.last_ping_at or now))
+        else:
+            row.severity, row.last_seen_at = z.severity, p.last_ping_at or now
+    for key, row in open_stays.items():
+        if key not in seen:
+            row.left_at = now
+
+
+def _zone_sweeps(db: Session, em: m.Emergency, people: list[st.PersonStatus], zones: list[st.HazardZone], now) -> int:
+    """One rescue task per HIGH / SEVERE zone with people still inside (kind "zone"). A sweep a team
+    already took keeps its people; an open one is refreshed, and removed once the zone is empty."""
+    names = {str(z.id): (z.name if len(z.name.strip()) >= 4 else f'zone "{z.name.strip()}"' if z.name.strip() else "")
+             for z in db.scalars(select(m.HazardZone).where(m.HazardZone.emergency_id == em.id)).all()}
+    rows = {t.hazard_zone_id: t for t in db.scalars(select(m.RescueTask).where(
+        m.RescueTask.emergency_id == em.id, m.RescueTask.kind == "zone",
+        m.RescueTask.status.in_(("open", "assigned", "en_route")))).all()}
+    found = st.zone_sweeps(people, zones, names)
+    for s in found:
+        row = rows.pop(int(s.zone_id), None)
+        if row is None:
+            row = m.RescueTask(emergency_id=em.id, kind="zone", hazard_zone_id=int(s.zone_id), status="open", created_at=now)
+        row.location = point_wkt(*s.location)
+        row.citizen_ids = [int(x) for x in s.person_ids]
+        row.priority, row.max_score, row.teams = s.priority, round(s.severity * 100), s.teams
+        row.outage_area, row.reasons, row.updated_at = False, s.reasons, now
+        db.add(row)
+    for row in rows.values():
+        if row.status == "open":
+            db.delete(row)                     # nobody inside any more
+    return len(found)
 
 
 def assessments_now(db: Session, em: m.Emergency) -> tuple[list[st.PersonStatus], dict[str, st.Assessment]]:

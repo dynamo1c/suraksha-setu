@@ -1,23 +1,25 @@
 """Citizen app API. All calls after registration send the X-Citizen-Token header."""
 from __future__ import annotations
 
+import asyncio
 import secrets
 import string
+import time
 from datetime import datetime
 from typing import Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel, Field
-from geoalchemy2.shape import to_shape
+from ..services.geom import to_shape
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from .. import models as m
 from ..core.geo import point_in_polygon
-from ..db import get_db
+from ..db import SessionLocal, get_db
 from ..core import wire
-from ..services import clock, engine, live, routing, uplink
+from ..services import citizen_info, clock, engine, live, routing, scope, uplink
 from ..services.geom import to_geojson_polygon, to_latlon, to_ring
 from ..config import settings
 from .common import EMERGENCY_CONTACTS, current_citizen
@@ -37,6 +39,28 @@ class RegisterIn(BaseModel):
     disabled: int = 0
     pregnant: int = 0
     smartphone: bool = True
+    # Personal details (docs/APP_PLAN.md). All optional so older app builds keep working.
+    age: Optional[int] = Field(default=None, ge=0, le=120)
+    gender: Optional[str] = Field(default=None, pattern=r"^(female|male|other|undisclosed)$")
+    blood_group: Optional[str] = Field(default=None, pattern=r"^(A|B|AB|O)[+-]$")
+    medical_notes: Optional[str] = Field(default=None, max_length=200)
+    address: Optional[str] = Field(default=None, max_length=200)
+    relation: Optional[str] = Field(default=None, max_length=20)
+    emergency_contact_name: Optional[str] = Field(default=None, max_length=80)
+    emergency_contact_phone: Optional[str] = Field(default=None, pattern=r"^[6-9]\d{9}$")
+    home_lat: Optional[float] = Field(default=None, ge=-90, le=90)
+    home_lon: Optional[float] = Field(default=None, ge=-180, le=180)
+    consent: bool = False                              # agreed to the in-app privacy promise
+
+
+class MemberIn(BaseModel):
+    """A household member without a smartphone (keypad phone): known by phone number for SMS."""
+    name: str = Field(min_length=1, max_length=80)
+    phone: str = Field(pattern=r"^[6-9]\d{9}$")
+    age: Optional[int] = Field(default=None, ge=0, le=120)
+    gender: Optional[str] = Field(default=None, pattern=r"^(female|male|other|undisclosed)$")
+    relation: Optional[str] = Field(default=None, max_length=20)
+    medical_notes: Optional[str] = Field(default=None, max_length=200)
 
 
 class PingIn(BaseModel):
@@ -66,8 +90,12 @@ def register(body: RegisterIn, db: Session = Depends(get_db)):
     c = db.scalars(select(m.Citizen).where(m.Citizen.phone == body.phone)).first()
     if c is None:
         c = m.Citizen(phone=body.phone, token=secrets.token_urlsafe(32))
-    for f in ("name", "language", "home_pincode", "elderly", "disabled", "pregnant", "smartphone"):
+    for f in ("name", "language", "home_pincode", "elderly", "disabled", "pregnant", "smartphone", "age", "gender",
+              "blood_group", "medical_notes", "address", "relation", "emergency_contact_name", "emergency_contact_phone",
+              "home_lat", "home_lon"):
         setattr(c, f, getattr(body, f))
+    if body.consent and c.consent_at is None:
+        c.consent_at = clock.now()
     if body.group_code:
         g = db.scalars(select(m.Group).where(m.Group.code == body.group_code.upper())).first()
         if not g:
@@ -82,6 +110,74 @@ def register(body: RegisterIn, db: Session = Depends(get_db)):
     db.commit()
     group = db.get(m.Group, c.group_id) if c.group_id else None
     return {"citizen_id": c.id, "token": c.token, "group_code": group.code if group else None}
+
+
+@router.get("/profile")
+def profile(c: m.Citizen = Depends(current_citizen), db: Session = Depends(get_db)):
+    g = db.get(m.Group, c.group_id) if c.group_id else None
+    return {"id": c.id, "name": c.name, "phone": c.phone, "age": c.age, "gender": c.gender, "blood_group": c.blood_group,
+            "medical_notes": c.medical_notes, "address": c.address, "home_pincode": c.home_pincode,
+            "home_lat": c.home_lat, "home_lon": c.home_lon, "emergency_contact_name": c.emergency_contact_name,
+            "emergency_contact_phone": c.emergency_contact_phone, "group_code": g.code if g else None,
+            "group_name": g.name if g else None}
+
+
+@router.get("/family")
+def family(c: m.Citizen = Depends(current_citizen), db: Session = Depends(get_db)):
+    """The household: members, and during an emergency each one's status (safe / at shelter / help / ...)."""
+    g = db.get(m.Group, c.group_id) if c.group_id else None
+    em = engine.active_emergency(db)
+    return {"code": g.code if g else None, "name": g.name if g else None,
+            "emergency": em is not None, "members": citizen_info.family_statuses(db, c, em)}
+
+
+@router.post("/family/members")
+def add_member(body: MemberIn, c: m.Citizen = Depends(current_citizen), db: Session = Depends(get_db)):
+    """Register a keypad-phone member in the caller's household, so allocation keeps them together and
+    their SMS (SAFE / HELP / SHELTER) is recognised. A phone already registered is refused."""
+    if db.scalars(select(m.Citizen).where(m.Citizen.phone == body.phone)).first():
+        raise HTTPException(409, "this phone number is already registered")
+    if c.group_id is None:
+        g = m.Group(code=_new_group_code(db), name=f"{c.name}'s family")
+        db.add(g)
+        db.flush()
+        c.group_id = g.id
+        db.add(c)
+    x = m.Citizen(phone=body.phone, token=secrets.token_urlsafe(32), name=body.name, age=body.age, gender=body.gender,
+                  relation=body.relation, medical_notes=body.medical_notes, smartphone=False, group_id=c.group_id,
+                  home_pincode=c.home_pincode, home_lat=c.home_lat, home_lon=c.home_lon, added_by=c.id,
+                  consent_at=clock.now() if c.consent_at else None)
+    db.add(x)
+    db.commit()
+    live.publish("family", {"group_id": c.group_id})
+    return {"id": x.id, "group_code": db.get(m.Group, c.group_id).code}
+
+
+@router.delete("/family/members/{mid}")
+def remove_member(mid: int, c: m.Citizen = Depends(current_citizen), db: Session = Depends(get_db)):
+    """Take a member out of the household (their record stays for the emergency log)."""
+    x = db.get(m.Citizen, mid)
+    if x is None or x.group_id is None or x.group_id != c.group_id or x.id == c.id:
+        raise HTTPException(404, "not a member of your family")
+    x.group_id = None
+    db.commit()
+    live.publish("family", {"group_id": c.group_id})
+    return {"ok": True}
+
+
+@router.get("/outlook")
+def outlook(lat: float = Query(ge=-90, le=90), lon: float = Query(ge=-180, le=180), db: Session = Depends(get_db)):
+    """Home screen in one call (~1-2 KB): weather now + 3 days, area risk, nearest rivers, cyclone watch,
+    alerts. Public (no personal data); the phone's position is used for this answer only, never stored."""
+    return citizen_info.outlook(db, round(lat, 2), round(lon, 2))
+
+
+@router.get("/area")
+def area(lat: float = Query(ge=-90, le=90), lon: float = Query(ge=-180, le=180), r_km: float = Query(15, gt=0, le=60),
+         db: Session = Depends(get_db)):
+    """Map layers around a place: hazard zones, road blocks, shelters with free places, flooded sensors,
+    verified citizen reports. Rounded position = cache-friendly and nothing personal to log."""
+    return citizen_info.area(db, round(lat, 2), round(lon, 2), r_km)
 
 
 @router.post("/group/join/{code}")
@@ -180,10 +276,33 @@ async def wire_up(request: Request, c: m.Citizen = Depends(current_citizen), db:
 
 
 @router.get("/sync")
-def wire_sync(c: m.Citizen = Depends(current_citizen), db: Session = Depends(get_db)):
-    """Compact state (shelter, route as an encoded polyline, notice). Send If-None-Match with the
-    last ETag: an unchanged state costs a bodiless 304."""
-    return uplink.sync_state(db, c, engine.active_emergency(db))
+async def wire_sync(request: Request, c: m.Citizen = Depends(current_citizen),
+                    wait: int = Query(0, ge=0, le=55), v: Optional[int] = None):
+    """Compact state (shelter, route as an encoded polyline, notice, family). Send If-None-Match with
+    the last ETag: an unchanged state costs a bodiless 304.
+
+    Long-poll (push without Firebase): with `wait=N&v=<state v the phone holds>` the answer is held
+    until the state differs from `v` (an emergency declared, a reroute ...) or N seconds pass."""
+    cid = c.id
+
+    def compute() -> dict:
+        with SessionLocal() as s:
+            me = s.get(m.Citizen, cid)
+            if me is None:                             # deleted while the phone was waiting (a DB reset)
+                raise HTTPException(401, "unknown device token")
+            return uplink.sync_state(s, me, engine.active_emergency(s))
+
+    state = await run_in_threadpool(compute)
+    if wait and v is not None and state["v"] == v:
+        deadline, seen = time.monotonic() + wait, live.version()
+        while time.monotonic() < deadline and not await request.is_disconnected():
+            await asyncio.sleep(0.5)
+            if live.version() != seen:                 # something changed somewhere: is it this phone's state?
+                seen = live.version()
+                state = await run_in_threadpool(compute)
+                if state["v"] != v:
+                    break
+    return state
 
 
 @router.post("/sos")
@@ -239,9 +358,12 @@ def my_route(lat: float, lon: float, c: m.Citizen = Depends(current_citizen), db
 def offline_pack(c: m.Citizen = Depends(current_citizen), db: Session = Depends(get_db)):
     """Everything emergency mode needs with zero network. The app downloads this when a warning is issued."""
     em = engine.active_emergency(db)
-    shelters = [_shelter_dict(s) for s in db.scalars(select(m.Shelter).where(m.Shelter.status == "open")).all()]
+    # Only this emergency's area (all of India's open shelters would be useless weight on the phone).
+    shelters = [_shelter_dict(s) | {"kind": s.kind} for s in db.scalars(select(m.Shelter).where(
+        m.Shelter.status == "open", scope.within(m.Shelter.location, em))).all()]
     blocked = [{"status": r.status, "area": to_geojson_polygon(r.area)}
-               for r in db.scalars(select(m.RoadBlock).where(m.RoadBlock.status.in_(("blocked", "flooded")))).all()]
+               for r in db.scalars(select(m.RoadBlock).where(m.RoadBlock.status.in_(("blocked", "flooded")),
+                                                              scope.within(m.RoadBlock.area, em))).all()]
     pack = {"generated_at": clock.now(), "contacts": EMERGENCY_CONTACTS, "shelters": shelters,
             "blocked": blocked, "sms_gateway": settings.sms_gateway_number or None, "emergency": None, "assigned_shelter_id": None,
             "hazards": []}

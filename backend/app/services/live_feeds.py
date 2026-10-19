@@ -134,7 +134,8 @@ def fetch_weather(spec: dict = hydro.INDIA_GRID) -> list[dict]:
         chunk = pts[i:i + 120]
         part = _get(FORECAST_URL, {
             "latitude": ",".join(str(p[0]) for p in chunk), "longitude": ",".join(str(p[1]) for p in chunk),
-            "current": "temperature_2m,wind_speed_10m,wind_direction_10m,wind_gusts_10m,pressure_msl",
+            "current": "temperature_2m,relative_humidity_2m,apparent_temperature,wind_speed_10m,wind_direction_10m,"
+                       "wind_gusts_10m,pressure_msl",
             "hourly": "precipitation", "past_days": 1, "forecast_days": 1,
             "wind_speed_unit": "kn", "timezone": "GMT",
         })
@@ -148,8 +149,51 @@ def fetch_weather(spec: dict = hydro.INDIA_GRID) -> list[dict]:
         out.append({"lat": la, "lon": lo, "at": cur["time"] + "Z",
                     "wind_kt": cur["wind_speed_10m"], "wind_dir_deg": cur["wind_direction_10m"],
                     "gust_kt": cur["wind_gusts_10m"], "pressure_hpa": cur["pressure_msl"], "temp_c": cur["temperature_2m"],
+                    "humidity_pct": cur.get("relative_humidity_2m"), "feels_c": cur.get("apparent_temperature"),
                     "rain_mm_h": round(h["precipitation"][upto[-1]] or 0, 2) if upto else 0.0,
                     "rain_24h_mm": round(sum(last24), 1)})
+    return out
+
+
+_point_cache: dict[tuple[float, float], tuple[float, dict]] = {}
+POINT_TTL_S = 1800
+
+
+def point_weather(lat: float, lon: float) -> Optional[dict]:
+    """Weather now + next 3 days at one place (the citizen app's Home screen), cached per ~10 km
+    cell for 30 min. None if Open-Meteo cannot be reached (the caller falls back to the grid)."""
+    key = (round(lat, 1), round(lon, 1))
+    hit = _point_cache.get(key)
+    if hit and time.time() - hit[0] < POINT_TTL_S:
+        return hit[1]
+    try:
+        d = _get(FORECAST_URL, {
+            "latitude": key[0], "longitude": key[1],
+            "current": "temperature_2m,relative_humidity_2m,apparent_temperature,precipitation,wind_speed_10m,"
+                       "wind_direction_10m,wind_gusts_10m,pressure_msl",
+            "hourly": "precipitation", "daily": "temperature_2m_max,temperature_2m_min,precipitation_sum,"
+                                                "wind_gusts_10m_max,precipitation_probability_max",
+            "past_days": 1, "forecast_days": 3, "wind_speed_unit": "kn", "timezone": "Asia/Kolkata",
+        }, attempts=1)
+    except Exception as e:                                  # noqa: BLE001 - any failure means "use the grid"
+        log.warning("point weather failed: %s", str(e)[:200])
+        return hit[1] if hit else None
+    cur, h, dl = d["current"], d["hourly"], d["daily"]
+    now_h = cur["time"][:13] + ":00"
+    upto = [i for i, t in enumerate(h["time"]) if t <= now_h]
+    out = {
+        "at": cur["time"], "source": "Open-Meteo forecast (live)",
+        "temp_c": cur.get("temperature_2m"), "feels_c": cur.get("apparent_temperature"),
+        "humidity_pct": cur.get("relative_humidity_2m"), "wind_kt": cur.get("wind_speed_10m"),
+        "wind_dir_deg": cur.get("wind_direction_10m"), "gust_kt": cur.get("wind_gusts_10m"),
+        "pressure_hpa": cur.get("pressure_msl"),
+        "rain_24h_mm": round(sum(h["precipitation"][i] or 0 for i in upto[-24:]), 1),
+        "rain_1h_max_3h_mm": round(max([h["precipitation"][i] or 0 for i in upto[-3:]] or [0]), 1),
+        "days": [{"date": dl["time"][i], "t_max": dl["temperature_2m_max"][i], "t_min": dl["temperature_2m_min"][i],
+                  "rain_mm": dl["precipitation_sum"][i], "rain_prob": dl["precipitation_probability_max"][i],
+                  "gust_kt": dl["wind_gusts_10m_max"][i]} for i in range(len(dl["time"]))][-3:],
+    }
+    _point_cache[key] = (time.time(), out)
     return out
 
 

@@ -14,7 +14,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from typing import Optional
 
-from geoalchemy2.shape import to_shape
+from .geom import to_shape
 from shapely.geometry import LineString, Polygon
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -22,12 +22,13 @@ from sqlalchemy.orm import Session
 from .. import models as m
 from ..core import roadblock as rb
 from ..core import wire
-from ..core.geo import LatLon
+from ..core.geo import LatLon, haversine_m
 from . import live, routing
 from .geom import to_latlon, to_ring
 
 log = logging.getLogger(__name__)
 WORKERS = 8
+MOVED_M = 400            # re-plan a route whose start is this far from the household's position
 
 
 def linestring_wkt(points: list[LatLon]) -> str:
@@ -61,7 +62,11 @@ def refresh(db: Session, em: m.Emergency, rows: dict[str, m.Assignment], prev_sh
             if before is not None:
                 todo.append((key, row, before, line, hits))
             continue
-        if row.route is None or before != row.shelter_id or hits:
+        # The household is far from where its route starts (planned from the home pin, then the
+        # phone's first fix came from elsewhere): plan it again from where they are, quietly.
+        start = (line.coords[0][1], line.coords[0][0]) if line is not None and len(line.coords) else None
+        moved = start is not None and key in unit_loc and haversine_m(start, unit_loc[key]) > MOVED_M
+        if row.route is None or before != row.shelter_id or hits or moved:
             todo.append((key, row, before, line, hits))
     if not todo:
         return {"routes": 0, "changes": 0}
@@ -87,8 +92,8 @@ def refresh(db: Session, em: m.Emergency, rows: dict[str, m.Assignment], prev_sh
         else:
             row.route, row.route_m, row.route_s, row.route_edges, row.route_streets = None, None, None, [], []
         row.route_updated_at = now
-        if before is None or (line is None and before == row.shelter_id):
-            continue                                  # a first shelter / first route: nothing to announce
+        if before is None or (before == row.shelter_id and (line is None or not hits)):
+            continue                                  # a first shelter / first route / new start point: nothing to announce
 
         # Why it changed, in words the household understands.
         block = hits[0] if hits else None
@@ -96,7 +101,9 @@ def refresh(db: Session, em: m.Emergency, rows: dict[str, m.Assignment], prev_sh
             reason = rb.block_reason(block.road_name, block.status, block.cause)
         elif before is not None and before != row.shelter_id:
             old = shelters.get(before)
-            if old is None or old.status == "closed":
+            if (row.reason or "").startswith("moved: closer"):
+                reason = "A closer shelter has opened"
+            elif old is None or old.status == "closed":
                 reason = f"{old.name if old else 'Your shelter'} is closed"
             elif hazard_of_shelter.get(before, 0) >= 0.4:
                 reason = f"{old.name} is now inside a hazard zone"

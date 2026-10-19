@@ -3,9 +3,19 @@ from __future__ import annotations
 
 from typing import Sequence
 
-from geoalchemy2.shape import to_shape
+from geoalchemy2.shape import to_shape as _geo_to_shape
+from shapely import wkt as _wkt
 
 from ..core.geo import LatLon
+
+
+def to_shape(geom):
+    """Shapely geometry from a PostGIS value OR from our own "SRID=4326;..." WKT string. A column set
+    in this request (e.g. a just-declared emergency's zone) still holds the string until it is
+    reloaded from the database; geoalchemy's to_shape would raise on it."""
+    if isinstance(geom, str):
+        return _wkt.loads(geom.split(";", 1)[1] if geom.upper().startswith("SRID=") else geom)
+    return _geo_to_shape(geom)
 
 
 def point_wkt(lat: float, lon: float) -> str:

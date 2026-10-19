@@ -310,3 +310,52 @@ def dwell_time_s(pings: Sequence[tuple[datetime, LatLon]], zones: Sequence[Hazar
             break
         start = ts
     return 0.0 if start is None else (end - start).total_seconds()
+
+
+# ---------- zone sweeps: a team for a whole hazard zone ----------
+
+SWEEP_MIN_SEVERITY = 0.4        # HIGH or worse
+SWEEP_PEOPLE_PER_TEAM = 25      # one team (or boat) per this many people still inside
+
+
+@dataclass
+class ZoneSweep:
+    zone_id: str
+    severity: float
+    person_ids: list[str]
+    location: LatLon                   # where the people inside are (their centroid)
+    priority: float
+    teams: int
+    reasons: list[str]
+
+
+def zone_sweeps(people: Sequence[PersonStatus], zones: Sequence[HazardZone],
+                names: Optional[dict[str, str]] = None) -> list[ZoneSweep]:
+    """People still inside each HIGH / SEVERE zone (not checked in, not marked safe), counted in the
+    most severe zone that contains them. A zone with anyone inside gets one sweep, priority =
+    severity x people, so a SEVERE zone with 40 people outranks a HIGH zone with 3."""
+    names = names or {}
+    inside: dict[str, list[PersonStatus]] = defaultdict(list)
+    by_id = {z.id: z for z in zones}
+    for p in people:
+        if p.last_location is None or p.checked_in or p.marked_safe:
+            continue
+        z = hazard_at(p.last_location, zones)
+        if z is not None and z.severity >= SWEEP_MIN_SEVERITY:
+            inside[z.id].append(p)
+    out = []
+    for zid, ps in inside.items():
+        z = by_id[zid]
+        n = len(ps)
+        lat = sum(p.last_location[0] for p in ps) / n
+        lon = sum(p.last_location[1] for p in ps) / n
+        sos = sum(1 for p in ps if p.sos)
+        teams = max(1, -(-n // SWEEP_PEOPLE_PER_TEAM))
+        level = "SEVERE" if z.severity >= 0.6 else "HIGH"
+        reasons = [f"{n} {'person' if n == 1 else 'people'} still inside {names.get(zid) or 'a hazard zone'} ({level} {round(z.severity * 100)} %)"]
+        if sos:
+            reasons.append(f"{sos} pressed SOS")
+        reasons.append(f"suggested: {teams} team{'s' if teams > 1 else ''}")
+        out.append(ZoneSweep(zid, z.severity, sorted(p.id for p in ps), (lat, lon),
+                             round(z.severity * n * 10 + sos * 25, 1), teams, reasons))
+    return sorted(out, key=lambda s: (-s.priority, s.zone_id))

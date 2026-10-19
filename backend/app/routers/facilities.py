@@ -155,6 +155,26 @@ def in_zone(limit: int = Query(800, le=5000), db: Session = Depends(get_db)):
             "activated": sum(1 for i in items if i["shelter_id"]), "facilities": items, "truncated": len(rows) == limit}
 
 
+# A building people can find and that is meant for crowds: a named school / college / hall, not a
+# campus sub-block or a hospital wing (scripts/seed_fixed_shelters.py uses the same rule).
+_WANT = ("school", "vidyalaya", "college", "hall", "kalyana", "bhavan", "mandapa", "community", "auditorium", "shelter", "relief")
+_AVOID = ("hospital", "dental", "medical", "block", "building", "hostel", "lab", "research", "cell", "clinic")
+
+
+def good_name(name: Optional[str]) -> bool:
+    n = (name or "").lower()
+    return len(n) >= 8 and any(w in n for w in _WANT) and not any(x in n for x in _AVOID)
+
+
+def shelter_from(f: m.Facility, em: m.Emergency) -> m.Shelter:
+    """An open shelter for a directory building: on an official list = a fixed (official) shelter,
+    otherwise a building opened for this emergency only."""
+    return m.Shelter(name=f.name or f.kind.replace("_", " ").title(), address=f.address or (f.district or ""),
+                     pincode=f.pincode, location=f.location, capacity=max(f.capacity or 200, 20), contact_phone=None,
+                     supplies={}, facility_id=f.id, status="open",
+                     kind="official" if f.designated else "building", emergency_id=None if f.designated else em.id)
+
+
 class ActivateIn(BaseModel):
     ids: list[int] = []
     designated: bool = False                       # every designated (official-list) facility inside the boundary
@@ -182,7 +202,7 @@ def activate(body: ActivateIn, bg: BackgroundTasks, db: Session = Depends(get_db
         picked += db.scalars(select(m.Facility).where(inside, m.Facility.kind.in_(body.kinds),
                                                       func.coalesce(m.Facility.capacity, 0) >= body.min_capacity)
                              .order_by(m.Facility.capacity.desc().nulls_last()).limit(body.limit * 2)).all()
-    made, skipped_hazard, reopened = [], 0, 0
+    made, skipped_hazard, reopened, touched = [], 0, 0, []
     for f in dict.fromkeys(picked):
         if f.kind in HOSPITAL_KINDS:
             continue
@@ -196,19 +216,19 @@ def activate(body: ActivateIn, bg: BackgroundTasks, db: Session = Depends(get_db
             if s.status != "open":
                 s.status = "open"
                 reopened += 1
+                touched.append(s)
             continue
         if body.kinds and body.limit and not body.ids and len(made) >= body.limit:
             break
-        s = m.Shelter(name=f.name or f.kind.replace("_", " ").title(), address=f.address or (f.district or ""),
-                      pincode=f.pincode, location=f.location, capacity=max(f.capacity or 200, 20), contact_phone=None,
-                      supplies={}, facility_id=f.id)
+        s = shelter_from(f, em)
         db.add(s)
         made.append(s)
     db.commit()
     if made or reopened:
         live.publish("shelter", {"activated": len(made)})
         bg.add_task(rebalance_in_background, f"{len(made)} shelters activated")
-    return {"activated": len(made), "reopened": reopened, "skipped_in_hazard": skipped_hazard}
+    return {"activated": len(made), "reopened": reopened, "skipped_in_hazard": skipped_hazard,
+            "shelter_ids": [s.id for s in made + touched]}
 
 
 class ManualIn(BaseModel):

@@ -12,7 +12,7 @@ from sqlalchemy.orm import Session
 from .. import models as m
 from ..config import settings
 from ..db import SessionLocal, get_db
-from ..services import engine, live
+from ..services import engine, jobs, live
 
 log = logging.getLogger(__name__)
 
@@ -47,18 +47,7 @@ def current_citizen(x_citizen_token: str = Header(...), db: Session = Depends(ge
 
 def rebalance_in_background(reason: str) -> None:
     """Re-run allocation after a change. Runs off the request so the dashboard stays snappy."""
-    db = SessionLocal()
-    try:
-        em = engine.active_emergency(db)
-        if not em:
-            return
-        summary = engine.run_allocation(db, em)
-        summary["reason"] = reason
-        live.publish("allocation", summary)
-    except Exception:
-        log.exception("rebalance failed")
-    finally:
-        db.close()
+    jobs.rebalance_now(reason)
 
 
 def detect_in_background() -> None:

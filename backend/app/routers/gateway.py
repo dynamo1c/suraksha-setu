@@ -3,12 +3,12 @@ from __future__ import annotations
 
 import re
 import secrets
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from typing import Optional
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException
 from pydantic import BaseModel, Field
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from .. import models as m
@@ -48,7 +48,17 @@ def sms_inbound(body: SmsIn, db: Session = Depends(get_db)):
     if not secrets.compare_digest(body.secret, settings.sms_gateway_secret):
         raise HTTPException(403)
     phone = _normalise(body.from_number)
-    if body.body.strip().startswith(wire.SMS_UP_PREFIX.strip()):
+    GATEWAY["inbound"] += 1
+    if body.body.strip().startswith(wire.SMS_UP_PREFIX):
+        # Two Wire texts that arrived together may be joined into one body: handle each.
+        # ("S2 " cannot occur inside a packet: base64url has no spaces.)
+        parts = ["S2 " + p.strip() for p in body.body.strip().split("S2 ") if p.strip()]
+        if len(parts) > 1:
+            outs = [_wire_sms(SmsIn(from_number=body.from_number, body=p, secret=body.secret), phone, db) for p in parts]
+            out = dict(outs[-1])
+            out["replies"] = [r for o in outs for r in o.get("replies", [])]
+            out["reply"] = out["replies"][0] if out["replies"] else None
+            return out
         return _wire_sms(body, phone, db)
     cmd = sms.parse(body.body)
     em = engine.active_emergency(db)
@@ -94,7 +104,7 @@ def sms_inbound(body: SmsIn, db: Session = Depends(get_db)):
                     reply=reply[:320] if reply else None, citizen_id=c.id if c else None))
     db.commit()
     live.publish("sms", {"kind": cmd.kind, "phone": phone})
-    return {"kind": cmd.kind, "reply": reply}
+    return {"kind": cmd.kind, "reply": reply, "replies": [reply] if reply else []}
 
 
 def _wire_sms(body: SmsIn, phone: str, db: Session) -> dict:
@@ -108,17 +118,32 @@ def _wire_sms(body: SmsIn, phone: str, db: Session) -> dict:
     else:
         kind, err = "WIRE", None
     out = uplink.handle(db, c, u, source="sms") if (u and c) else None
-    reply = None
+    replies = []
+    # A receipt for anything that matters (help, safe, arrived, report), also for a resent duplicate,
+    # so the phone can show "delivered". Plain location texts get none: it would double the SMS.
+    flags = (wire.F_SOS if u and u.sos else 0) | (wire.F_SAFE if u and u.safe else 0) \
+        | (wire.F_AT_SHELTER if u and u.at_shelter else 0) | (wire.F_REPORT if u and u.report else 0)
+    if out and flags:
+        replies.append(wire.ack_sms(u.seq, flags))
     if out and "s" in out and out["s"].get("sh") and out["s"].get("r"):
         st_, r = out["s"], out["s"]["r"]
-        reply = wire.route_sms(st_["sh"]["id"], r["d"], "update", wire.decode_polyline(r["p"]))
-    db.add(m.SmsLog(at=clock.now(), phone=phone, body=body.body[:320], kind=kind, reply=reply,
+        text = wire.route_sms(st_["sh"]["id"], r["d"], "update", wire.decode_polyline(r["p"]))
+        # A phone on SMS cannot tell the server it already has this route (its state_v only updates
+        # over data), so the same route would go back after every text: send it again only when it
+        # changed, or after an hour in case the earlier one was lost.
+        hour_ago = clock.now() - timedelta(hours=1)
+        same = db.scalar(select(m.SmsLog.id).where(m.SmsLog.citizen_id == c.id, m.SmsLog.at >= hour_ago,
+                                                   m.SmsLog.reply.contains(text)).limit(1))
+        if same is None:
+            replies.append(text)
+    db.add(m.SmsLog(at=clock.now(), phone=phone, body=body.body[:320], kind=kind, reply=" | ".join(replies)[:320] or None,
                     citizen_id=c.id if c else None))
     db.commit()
     live.publish("sms", {"kind": kind, "phone": phone})
     if c is None:
-        return {"kind": kind, "reply": None, "error": "unknown phone: register in the app first"}
-    return {"kind": kind, "reply": reply, "error": err, "ack": out["a"] if out else None}
+        return {"kind": kind, "reply": None, "replies": [], "error": "unknown phone: register in the app first"}
+    return {"kind": kind, "reply": replies[0] if replies else None, "replies": replies, "error": err,
+            "ack": out["a"] if out else None}
 
 
 # ---------- field sensors ----------
@@ -241,13 +266,49 @@ def demo_sensor(body: DemoSensorIn, bg: BackgroundTasks, db: Session = Depends(g
 
 # ---------- outgoing SMS (the gateway phone sends these) ----------
 
+GATEWAY = {"last_poll": None, "sent": 0, "failed": 0, "inbound": 0}      # in memory: shown on the dashboard
+
+
+def _allowed(db: Session, phone: str) -> bool:
+    """May the gateway phone text this number? See settings.sms_send_allow."""
+    allow = {_normalise(x) for x in settings.sms_send_allow.split(",") if x.strip()}
+    if allow:
+        return phone in allow
+    c = db.scalars(select(m.Citizen).where(m.Citizen.phone == phone)).first()
+    if c is not None and c.consent_at is not None:
+        return True
+    return db.scalar(select(m.SmsLog.id).where(m.SmsLog.phone == phone).limit(1)) is not None
+
+
+CLAIM_S = 120          # a gateway that took a text but never reported back: another may send it after this
+
+
 @router.get("/sms/outbox")
-def sms_outbox(secret: str, limit: int = 20, db: Session = Depends(get_db)):
-    """Queued messages for the gateway phone (route changes for phones without data), oldest first."""
+def sms_outbox(secret: str, limit: int = 20, gw: str = "phone", db: Session = Depends(get_db)):
+    """Queued messages for the gateway phone (route changes for phones without data), oldest first.
+    Texts older than sms_max_age_min are expired, texts to numbers that may not be texted are
+    blocked: neither is ever handed to the phone."""
     if not secrets.compare_digest(secret, settings.sms_gateway_secret):
         raise HTTPException(403)
-    rows = db.scalars(select(m.SmsOutbox).where(m.SmsOutbox.status == "queued").order_by(m.SmsOutbox.id).limit(limit)).all()
-    return [{"id": r.id, "phone": r.phone, "body": r.body, "at": r.at} for r in rows]
+    real = datetime.now(timezone.utc)
+    GATEWAY["last_poll"] = real
+    GATEWAY.setdefault("gateways", {})[gw[:16]] = real
+    now = clock.now()
+    out = []
+    stale = real - timedelta(seconds=CLAIM_S)
+    rows = db.scalars(select(m.SmsOutbox).where(
+        (m.SmsOutbox.status == "queued") | ((m.SmsOutbox.status == "sending") & (m.SmsOutbox.claimed_at < stale)))
+        .order_by(m.SmsOutbox.id).limit(200).with_for_update(skip_locked=True)).all()     # two gateways never get the same row
+    for r in rows:
+        if r.at is not None and (now - r.at).total_seconds() > settings.sms_max_age_min * 60:
+            r.status = "expired"
+        elif not _allowed(db, _normalise(r.phone)):
+            r.status = "blocked"
+        elif len(out) < limit:
+            r.status, r.claimed_by, r.claimed_at = "sending", gw[:16], real
+            out.append({"id": r.id, "phone": r.phone, "body": r.body, "at": r.at})
+    db.commit()
+    return out
 
 
 class SentIn(BaseModel):
@@ -263,7 +324,41 @@ def sms_sent(oid: int, body: SentIn, db: Session = Depends(get_db)):
         raise HTTPException(404)
     r.status, r.sent_at = "sent", clock.now()
     db.commit()
+    GATEWAY["sent"] += 1
+    live.publish("sms_out", {"id": oid})
     return {"ok": True}
+
+
+class FailedIn(BaseModel):
+    secret: str
+    error: str = Field(default="", max_length=80)
+
+
+@router.post("/sms/outbox/{oid}/failed")
+def sms_failed(oid: int, body: FailedIn, db: Session = Depends(get_db)):
+    """The phone could not send it (no signal, no balance, retries used up)."""
+    if not secrets.compare_digest(body.secret, settings.sms_gateway_secret):
+        raise HTTPException(403)
+    r = db.get(m.SmsOutbox, oid)
+    if r is None:
+        raise HTTPException(404)
+    r.status = "failed"
+    db.commit()
+    GATEWAY["failed"] += 1
+    return {"ok": True}
+
+
+@router.get("/ops/gateway-status", dependencies=OFFICIAL)
+def gateway_status(db: Session = Depends(get_db)):
+    """Is the SMS gateway phone polling? (It asks for the outbox every few seconds.)"""
+    last = GATEWAY["last_poll"]
+    age = (datetime.now(timezone.utc) - last).total_seconds() if last else None
+    queued = db.scalar(select(func.count()).select_from(m.SmsOutbox).where(m.SmsOutbox.status.in_(("queued", "sending"))))
+    now = datetime.now(timezone.utc)
+    gws = [k for k, t in GATEWAY.get("gateways", {}).items() if (now - t).total_seconds() < 30]
+    return {"online": age is not None and age < 30, "last_poll_s": round(age) if age is not None else None, "gateways_online": len(gws),
+            "sent": GATEWAY["sent"], "failed": GATEWAY["failed"], "inbound": GATEWAY["inbound"], "queued": queued,
+            "number": settings.sms_gateway_number, "allow_list": bool(settings.sms_send_allow.strip())}
 
 
 @router.get("/ops/sms-outbox", dependencies=OFFICIAL)

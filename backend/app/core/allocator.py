@@ -30,6 +30,8 @@ DETOUR_FACTOR = 1.3      # road distance is typically ~1.3x straight-line in Ind
 LOAD_WEIGHT = 0.5        # how strongly we prefer emptier shelters (0 = nearest only)
 UNSAFE_HAZARD = 0.4      # shelter inside a zone this severe (HIGH/SEVERE) = last resort only
 HAZARD_WEIGHT = 1.0      # milder zones: cost x (1 + weight * severity)
+MOVE_SAVING = 0.4        # rebalance moves a household to a new shelter only if it is >= 40 % closer ...
+MOVE_MIN_M = 500         # ... and at least 500 m closer (smaller gains are not worth the confusion)
 
 
 @dataclass(frozen=True)
@@ -120,6 +122,28 @@ def allocate(
                 result.load[prev] += u.size
                 result.assignments[u.id] = Assignment(u.id, prev, d, "kept")
 
+    # Pass 1b: a kept unit moves only when a safe shelter MUCH closer has room after everyone kept
+    # (e.g. one was opened next door after people were sent across town). The load-spreading cost
+    # never sends anyone more than 1.5x the nearest distance, so this cannot undo its own choices.
+    if preset:
+        for u in ordered:
+            a = result.assignments.get(u.id)
+            if a is None or a.reason != "kept" or a.distance_m is None:
+                continue
+            best = None
+            for s in by_id.values():
+                if s.id == a.shelter_id or s.unsafe or result.load[s.id] + u.size > s.free:
+                    continue
+                d = distance_fn(u.location, s.location)
+                if d is not None and d <= a.distance_m * (1 - MOVE_SAVING) and a.distance_m - d >= MOVE_MIN_M \
+                        and (best is None or (d, s.id) < (best[0], best[1].id)):
+                    best = (d, s)
+            if best is not None:
+                d, s = best
+                result.load[a.shelter_id] -= u.size
+                result.load[s.id] += u.size
+                result.assignments[u.id] = Assignment(u.id, s.id, d, "moved: closer shelter opened")
+
     for u in ordered:
         if u.id in result.assignments:
             continue
@@ -162,7 +186,8 @@ def rebalance(
     """Re-allocate after a change, keeping valid previous assignments in place.
 
     `previous` maps unit_id -> shelter_id (or None). Units are only moved when
-    their shelter closed, became unreachable, or no longer has room.
+    their shelter closed, became unreachable or unsafe, no longer has room, or a
+    shelter at least MOVE_SAVING and MOVE_MIN_M closer has room.
     """
     preset = {uid: sid for uid, sid in previous.items() if sid is not None}
     result = allocate(units, shelters, distance_fn, max_distance_m, _preset=preset)

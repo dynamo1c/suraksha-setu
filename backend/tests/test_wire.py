@@ -83,6 +83,50 @@ class UplinkTests(unittest.TestCase):
         self.assertEqual(len(got), 60)
 
 
+class ReportTests(unittest.TestCase):
+    """REPORT flag (16): a survivor report of what the person sees, at the last fix."""
+
+    def test_fixed_vectors(self):
+        u = w.Uplink(seq=9, fixes=fixes(2), battery_pct=63, report=1, report_people=3, note="Velachery main rd waist deep")
+        self.assertEqual(w.b64e(w.encode_uplink(u)),
+                         "ARgJAD8CsL-FO5CsngGUodMHhAeQA6sCHFZlbGFjaGVyeSBtYWluIHJkIHdhaXN0IGRlZXABAw")
+        self.assertEqual(w.b64e(w.encode_uplink(w.Uplink(seq=10, fixes=fixes(1), report=7))), "ARAKAH8BsL-FO5CsngGUodMHBwA")
+
+    def test_round_trip_with_sos(self):
+        d = w.decode_uplink(w.encode_uplink(w.Uplink(seq=9, fixes=fixes(2), report=2, report_people=12, sos=True, note="x")))
+        self.assertEqual((d.report, d.report_people, d.sos, d.note), (2, 12, True, "x"))
+        self.assertEqual(w.REPORT_KINDS[d.report], "landslide")
+
+    def test_report_rides_on_last_sms(self):
+        texts = w.uplink_sms(w.Uplink(seq=1, fixes=fixes(60), report=1, report_people=2))
+        decoded = [w.decode_uplink(w.b64d(t[len(w.SMS_UP_PREFIX):])) for t in texts]
+        self.assertEqual([d.report for d in decoded], [None] * (len(texts) - 1) + [1])
+
+    def test_bad_report_rejected(self):
+        with self.assertRaises(w.WireError):
+            w.decode_uplink(bytes([1, 16, 1, 0, 127, 0, 0, 0]))       # kind 0 is not a report
+
+
+class EmergencySmsTests(unittest.TestCase):
+    def test_fixed_vectors_and_round_trip(self):
+        t = w.emergency_sms(3, "cyclone", "Cyclone Michaung - Chennai (DEMO replay)")
+        self.assertEqual(t, "S2E AQMBQ3ljbG9uZSBNaWNoYXVuZyAtIENoZW5uYWkgKERFTU8gcmVwbGF5KQ")
+        self.assertLessEqual(len(t), w.SMS_MAX)
+        e = w.parse_emergency_sms(t)
+        self.assertEqual((e.emergency_id, e.kind, e.name), (3, "cyclone", "Cyclone Michaung - Chennai (DEMO replay)"))
+        # Non-ASCII becomes "?", the name is cut at 40 bytes.
+        self.assertEqual(w.emergency_sms(12, "flood", "Wayanad landslides — Kerala"), "S2E AQwCV2F5YW5hZCBsYW5kc2xpZGVzIC0gS2VyYWxh")
+        self.assertEqual(len(w.parse_emergency_sms(w.emergency_sms(1, "flood", "x" * 90)).name), w.MAX_EM_NAME)
+
+    def test_ack_sms_vectors(self):
+        self.assertEqual(w.ack_sms(6, w.F_SAFE), "S2A AQYC")
+        self.assertEqual(w.ack_sms(300, w.F_SOS | w.F_NOTE | w.F_REPORT), "S2A AawCGQ")
+        a = w.parse_ack_sms("S2A AawCGQ")
+        self.assertEqual((a.seq, a.flags), (300, 25))
+        with self.assertRaises(w.WireError):
+            w.parse_ack_sms("S2R AQYC")
+
+
 class DownlinkTests(unittest.TestCase):
     def test_route_sms_fits_and_keeps_ends(self):
         line = [[80.2209 + 0.0001 * i, 12.9716 + 0.00012 * i + 0.0003 * (i % 3)] for i in range(400)]
