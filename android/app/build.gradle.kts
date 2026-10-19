@@ -9,11 +9,25 @@ android {
     compileSdk = 37
 
     defaultConfig {
-        applicationId = "org.surakshasetu.app"
         minSdk = 26            // Android 8.0: java.util.Base64, notification channels, ~99 % of Indian phones
         targetSdk = 36
         versionCode = 1
         versionName = "0.1.0"
+    }
+
+    // Two apps from one codebase (docs/RESCUE_CONTRACT.md): src/main is shared (Wire v1, API client,
+    // SMS sender, map, theme), src/citizen = the citizen app + SMS gateway mode, src/rescue = the rescue
+    // team app. Separate package names, so both can be installed on one phone.
+    flavorDimensions += "app"
+    productFlavors {
+        create("citizen") {
+            dimension = "app"
+            applicationId = "org.surakshasetu.app"
+        }
+        create("rescue") {
+            dimension = "app"
+            applicationId = "org.surakshasetu.rescue"
+        }
     }
 
     buildTypes {

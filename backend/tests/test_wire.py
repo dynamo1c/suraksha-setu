@@ -118,6 +118,59 @@ class EmergencySmsTests(unittest.TestCase):
         self.assertEqual(w.emergency_sms(12, "flood", "Wayanad landslides — Kerala"), "S2E AQwCV2F5YW5hZCBsYW5kc2xpZGVzIC0gS2VyYWxh")
         self.assertEqual(len(w.parse_emergency_sms(w.emergency_sms(1, "flood", "x" * 90)).name), w.MAX_EM_NAME)
 
+    def test_rescue_uplink_vectors(self):
+        t = datetime(2026, 10, 19, 6, 0, tzinfo=timezone.utc)
+        cases = [
+            (w.Uplink(seq=7, fixes=[w.Fix(t, 12.96926, 77.507404)], battery_pct=64, reply=2, reply_reason=4, reply_people=3),
+             "S2 ASAHAEAB4KGnZryongGokbIHAgQDAA"),
+            (w.Uplink(seq=8, reply=1, reply_task=45), "S2 ASAIAH8AAQAALQ"),
+            (w.Uplink(seq=9, msg="We are on the roof of the blue house"),
+             "S2 AUAJAH8AJFdlIGFyZSBvbiB0aGUgcm9vZiBvZiB0aGUgYmx1ZSBob3VzZQA"),
+            (w.Uplink(seq=3, fixes=[w.Fix(t, 12.96, 77.51)], battery_pct=80, action=4, action_task=45, action_count=4, action_place=116),
+             "S2 AYADAFAB4KGnZoCangGwlbIHBC0EdAA"),
+            (w.Uplink(seq=4, action=6, action_task=45, action_reason=1, note="nobody at the house"),
+             "S2 AYgEAH8AE25vYm9keSBhdCB0aGUgaG91c2UGLQAAAQ"),
+            (w.Uplink(seq=5, msg="Need water for 20", msg_task=0), "S2 AUAFAH8AEU5lZWQgd2F0ZXIgZm9yIDIwAA"),
+        ]
+        for u, sms in cases:
+            self.assertEqual(w.uplink_sms(u), [sms])
+            d = w.decode_uplink(w.b64d(sms[3:]))
+            self.assertEqual(w.encode_uplink(d), w.encode_uplink(u))
+        d = w.decode_uplink(w.b64d("ASAHAEAB4KGnZryongGokbIHAgQDAA"))
+        self.assertEqual((d.reply, d.reply_reason, d.reply_people), (2, 4, 3))
+        d = w.decode_uplink(w.b64d("AYgEAH8AE25vYm9keSBhdCB0aGUgaG91c2UGLQAAAQ"))
+        self.assertEqual((d.action, d.action_task, d.action_reason, d.note), (6, 45, 1, "nobody at the house"))
+
+    def test_rescue_uplink_flags_ride_on_last_text(self):
+        t = datetime(2026, 10, 19, 6, 0, tzinfo=timezone.utc)
+        u = w.Uplink(seq=20, fixes=[w.Fix(t + timedelta(minutes=i), 12.9 + i * 0.001, 77.5) for i in range(60)],
+                     reply=4, reply_reason=1, msg="cannot see you", action=None)
+        texts = w.uplink_sms(u)
+        self.assertGreater(len(texts), 1)
+        last = w.decode_uplink(w.b64d(texts[-1][3:]))
+        self.assertEqual((last.reply, last.msg), (4, "cannot see you"))
+        self.assertIsNone(w.decode_uplink(w.b64d(texts[0][3:])).reply)
+
+    def test_rescue_downlink_vectors(self):
+        self.assertEqual(w.task_sms(45, "assigned", None, 640, "NDRF Boat 3"), "S2T AS0CAEBORFJGIEJvYXQgMw")
+        self.assertEqual(w.task_sms(45, "awaiting_confirm", "confirm", 0, "NDRF Boat 3"), "S2T AS0GAQBORFJGIEJvYXQgMw")
+        self.assertEqual(w.task_sms(1234, "searching", "see_team", 12345, "Team Alpha"), "S2T AdIJBQLSCVRlYW0gQWxwaGE")
+        t = w.parse_task_sms("S2T AdIJBQLSCVRlYW0gQWxwaGE")
+        self.assertEqual((t.task_id, t.status, t.question, t.team_distance_m, t.team), (1234, "searching", "see_team", 12340, "Team Alpha"))  # 1234.5 rounds half-even
+        self.assertEqual(w.msg_sms(45, 7, "team", "Boat 3", "We are 5 min away, stay on the roof"),
+                         "S2M AS0HAQZCb2F0IDNXZSBhcmUgNSBtaW4gYXdheSwgc3RheSBvbiB0aGUgcm9vZg")
+        long = w.msg_sms(45, 8, "cc", "Command", "x" * 300)
+        self.assertLessEqual(len(long), w.SMS_MAX)
+        m = w.parse_msg_sms(long)
+        self.assertEqual((m.task_id, m.msg_id, m.sender, m.name), (45, 8, "cc", "Command"))
+        self.assertEqual(m.text, "x" * 105)
+        ta = w.msg_sms(45, 9, "citizen", "தன்", "கூரை" * 40)
+        self.assertLessEqual(len(ta), w.SMS_MAX)
+        self.assertNotIn("�", w.parse_msg_sms(ta).text)          # never cut inside a character
+        self.assertEqual(w.assign_sms(45, "cluster", 125, 12.96926, 77.507404, 3, "tanmay +2"), "S2K AS0AfbyongGokbIHA3Rhbm1heSArMg")
+        a = w.parse_assign_sms("S2K AS0AfbyongGokbIHA3Rhbm1heSArMg")
+        self.assertEqual((a.task_id, a.kind, a.priority, a.lat, a.lon, a.people, a.label), (45, "cluster", 125, 12.96926, 77.5074, 3, "tanmay +2"))  # 1e-5 degree = 1.1 m
+
     def test_ack_sms_vectors(self):
         self.assertEqual(w.ack_sms(6, w.F_SAFE), "S2A AQYC")
         self.assertEqual(w.ack_sms(300, w.F_SOS | w.F_NOTE | w.F_REPORT), "S2A AawCGQ")

@@ -46,11 +46,16 @@ SMS_UP_PREFIX = "S2 "              # uplink packet in an SMS:  "S2 <base64url>"
 SMS_DOWN_PREFIX = "S2R "           # route update in an SMS:   "S2R <base64url>"
 SMS_EMERGENCY_PREFIX = "S2E "      # emergency declared:       "S2E <base64url>"
 SMS_ACK_PREFIX = "S2A "            # "your SMS packet arrived":  "S2A <base64url>"
+SMS_TASK_PREFIX = "S2T "           # rescue task status:       "S2T <base64url>"  (citizen)
+SMS_MSG_PREFIX = "S2M "            # a message in a thread:    "S2M <base64url>"  (citizen or team)
+SMS_ASSIGN_PREFIX = "S2K "         # a task for a team:        "S2K <base64url>"  (team)
 SMS_MAX = 160
 MAX_FIXES = 255
 MAX_NOTE = 120
 
 F_SOS, F_SAFE, F_AT_SHELTER, F_NOTE, F_REPORT = 1, 2, 4, 8, 16
+F_REPLY, F_MSG, F_ACTION = 32, 64, 128   # rescue: citizen reply, message, team action (docs/RESCUE_CONTRACT.md)
+MAX_MSG = 120
 MAX_PEOPLE = 10_000
 MAX_EM_NAME = 40
 BATTERY_UNKNOWN = 127
@@ -64,6 +69,28 @@ REASON_CODES = {v: k for k, v in REASONS.items()}
 REPORT_KINDS = {1: "flooded_road", 2: "landslide", 3: "tree_obstacle", 4: "building_collapse", 5: "fire",
                 6: "live_wire", 7: "people_trapped", 8: "other"}
 REPORT_CODES = {v: k for k, v in REPORT_KINDS.items()}
+
+# Rescue (docs/RESCUE_CONTRACT.md). A citizen's REPLY ...
+REPLY_KINDS = {1: "rescued_yes", 2: "rescued_no", 3: "see_team_yes", 4: "see_team_no", 5: "cancel_sos"}
+REPLY_CODES = {v: k for k, v in REPLY_KINDS.items()}
+# ... and why it said no.
+REPLY_REASONS = {0: "", 1: "cant_see_team", 2: "wrong_place", 3: "stuck_water", 4: "stuck_roof", 5: "trapped_inside",
+                 6: "others_need_help", 7: "medical", 8: "other"}
+REPLY_REASON_CODES = {v: k for k, v in REPLY_REASONS.items()}
+# A rescue team's ACTION.
+ACTIONS = {1: "accept", 2: "en_route", 3: "on_scene", 4: "rescued", 5: "not_found", 6: "dismiss", 7: "cant_reach",
+           8: "need_backup", 9: "team_sos", 10: "available", 11: "off_duty"}
+ACTION_CODES = {v: k for k, v in ACTIONS.items()}
+DISMISS_REASONS = {1: "nobody_no_reply", 2: "safe_elsewhere", 3: "duplicate", 4: "false_alarm", 8: "other"}
+CANT_REACH_REASONS = {1: "road_blocked", 2: "water_too_deep", 3: "vehicle_problem", 8: "other"}
+# Task status and question in an "S2T" text.
+TASK_STATUSES = {1: "open", 2: "assigned", 3: "en_route", 4: "on_scene", 5: "searching", 6: "awaiting_confirm",
+                 7: "closed", 8: "dismissed", 9: "cancelled"}
+TASK_STATUS_CODES = {v: k for k, v in TASK_STATUSES.items()}
+QUESTIONS = {0: None, 1: "confirm", 2: "see_team"}
+QUESTION_CODES = {v: k for k, v in QUESTIONS.items()}
+MSG_FROM = {1: "team", 2: "cc", 3: "citizen"}
+MSG_FROM_CODES = {v: k for k, v in MSG_FROM.items()}
 
 # Emergency kind in an "S2E" text.
 EMERGENCY_KINDS = {0: "other", 1: "cyclone", 2: "flood", 3: "landslide"}
@@ -163,6 +190,17 @@ class Uplink:
     state_v: int = 0
     report: Optional[int] = None        # REPORT_KINDS code (1..8): "I see ..." at the last fix
     report_people: int = 0              # people affected / trapped (0 = not given)
+    reply: Optional[int] = None         # REPLY_KINDS code: a citizen's answer about their rescue
+    reply_reason: int = 0               # REPLY_REASONS code
+    reply_people: int = 0               # people still there (0 = not given)
+    reply_task: int = 0                 # 0 = my active task
+    msg: str = ""                       # a message for a thread (MSG flag)
+    msg_task: int = 0                   # citizen: 0 = my active task; team: 0 = the team channel
+    action: Optional[int] = None        # ACTIONS code (team app)
+    action_task: int = 0
+    action_count: int = 0               # rescued: how many people
+    action_place: int = 0               # rescued: drop-off shelter id (0 = none)
+    action_reason: int = 0              # dismiss / can't reach reason code
 
 
 def _secs(t: datetime) -> int:
@@ -174,7 +212,9 @@ def _secs(t: datetime) -> int:
 def encode_uplink(u: Uplink) -> bytes:
     fixes = sorted(u.fixes, key=lambda f: f.at)[-MAX_FIXES:]
     note = u.note.encode("utf-8")[:MAX_NOTE] if u.note else b""
-    flags = (F_SOS if u.sos else 0) | (F_SAFE if u.safe else 0) | (F_AT_SHELTER if u.at_shelter else 0) | (F_NOTE if note else 0)         | (F_REPORT if u.report else 0)
+    msg = u.msg.encode("utf-8")[:MAX_MSG] if u.msg else b""
+    flags = (F_SOS if u.sos else 0) | (F_SAFE if u.safe else 0) | (F_AT_SHELTER if u.at_shelter else 0) | (F_NOTE if note else 0) \
+        | (F_REPORT if u.report else 0) | (F_REPLY if u.reply else 0) | (F_MSG if msg else 0) | (F_ACTION if u.action else 0)
     out = bytearray([VERSION, flags])
     put_varint(out, u.seq)
     put_varint(out, u.state_v)
@@ -200,6 +240,20 @@ def encode_uplink(u: Uplink) -> bytes:
     if u.report:
         out.append(u.report & 0xFF)
         put_varint(out, max(0, min(MAX_PEOPLE, int(u.report_people))))
+    if u.reply:
+        out += bytes([u.reply & 0xFF, u.reply_reason & 0xFF])
+        put_varint(out, max(0, min(MAX_PEOPLE, int(u.reply_people))))
+        put_varint(out, max(0, int(u.reply_task)))
+    if msg:
+        put_varint(out, len(msg))
+        out += msg
+        put_varint(out, max(0, int(u.msg_task)))
+    if u.action:
+        out.append(u.action & 0xFF)
+        put_varint(out, max(0, int(u.action_task)))
+        put_varint(out, max(0, min(MAX_PEOPLE, int(u.action_count))))
+        put_varint(out, max(0, int(u.action_place)))
+        out.append(u.action_reason & 0xFF)
     return bytes(out)
 
 
@@ -234,9 +288,23 @@ def decode_uplink(data: bytes) -> Uplink:
         report, people = r.u8(), r.varint()
         if report == 0 or people > MAX_PEOPLE:
             raise WireError("bad report")
-    return Uplink(seq=seq, fixes=fixes, battery_pct=None if batt == BATTERY_UNKNOWN else min(batt, 100),
-                  sos=bool(flags & F_SOS), safe=bool(flags & F_SAFE), at_shelter=shelter, note=note, state_v=state_v,
-                  report=report, report_people=people)
+    u = Uplink(seq=seq, fixes=fixes, battery_pct=None if batt == BATTERY_UNKNOWN else min(batt, 100),
+               sos=bool(flags & F_SOS), safe=bool(flags & F_SAFE), at_shelter=shelter, note=note, state_v=state_v,
+               report=report, report_people=people)
+    if flags & F_REPLY:
+        u.reply, u.reply_reason, u.reply_people, u.reply_task = r.u8(), r.u8(), r.varint(), r.varint()
+        if u.reply not in REPLY_KINDS or u.reply_people > MAX_PEOPLE:
+            raise WireError("bad reply")
+    if flags & F_MSG:
+        k = r.varint()
+        if k > MAX_MSG:
+            raise WireError("message too long")
+        u.msg, u.msg_task = r.take(k).decode("utf-8", errors="replace"), r.varint()
+    if flags & F_ACTION:
+        u.action, u.action_task, u.action_count, u.action_place, u.action_reason = r.u8(), r.varint(), r.varint(), r.varint(), r.u8()
+        if u.action not in ACTIONS or u.action_count > MAX_PEOPLE:
+            raise WireError("bad action")
+    return u
 
 
 def uplink_sms(u: Uplink) -> list[str]:
@@ -258,7 +326,11 @@ def _part(u: Uplink, fixes: list[Fix], seq: int, last: bool) -> Uplink:
     return Uplink(seq=seq, fixes=fixes, battery_pct=u.battery_pct, state_v=u.state_v,
                   sos=u.sos and last, safe=u.safe and last, at_shelter=u.at_shelter if last else None,
                   note=u.note if last else "", report=u.report if last else None,
-                  report_people=u.report_people if last else 0)
+                  report_people=u.report_people if last else 0,
+                  reply=u.reply if last else None, reply_reason=u.reply_reason, reply_people=u.reply_people, reply_task=u.reply_task,
+                  msg=u.msg if last else "", msg_task=u.msg_task,
+                  action=u.action if last else None, action_task=u.action_task, action_count=u.action_count,
+                  action_place=u.action_place, action_reason=u.action_reason)
 
 
 # ---------- polyline (Google encoded polyline algorithm, precision 5) ----------
@@ -431,6 +503,117 @@ def parse_ack_sms(text: str) -> AckSms:
     if r.u8() != VERSION:
         raise WireError("unknown version")
     return AckSms(r.varint(), r.u8())
+
+
+# ---------- rescue downlink texts (docs/RESCUE_CONTRACT.md) ----------
+
+def _cut_utf8(b: bytes, n: int) -> bytes:
+    """At most n bytes, never ending inside a UTF-8 character."""
+    if len(b) <= n:
+        return b
+    b = b[:n]
+    while b and (b[-1] & 0xC0) == 0x80:
+        b = b[:-1]
+    if b and b[-1] >= 0xC0:
+        b = b[:-1]
+    return b
+
+
+def _fit(prefix: str, head: bytes, tail: bytes) -> str:
+    """prefix + base64url(head + tail) in one SMS: tail is shortened (UTF-8 safe) until it fits."""
+    room = (SMS_MAX - len(prefix)) * 3 // 4 - len(head)
+    return prefix + b64e(head + _cut_utf8(tail, max(room, 0)))
+
+
+@dataclass
+class TaskSms:
+    task_id: int
+    status: str
+    question: Optional[str]
+    team_distance_m: int
+    team: str
+
+
+def task_sms(task_id: int, status: str, question: Optional[str], team_distance_m: Optional[float], team: str) -> str:
+    head = bytearray([VERSION])
+    put_varint(head, task_id)
+    head += bytes([TASK_STATUS_CODES[status], QUESTION_CODES.get(question, 0)])
+    put_varint(head, max(0, round((team_distance_m or 0) / 10)))
+    return _fit(SMS_TASK_PREFIX, bytes(head), _cut_utf8((team or "").encode("utf-8"), 24))
+
+
+def parse_task_sms(text: str) -> TaskSms:
+    if not text.startswith(SMS_TASK_PREFIX):
+        raise WireError("not a task SMS")
+    r = Reader(b64d(text[len(SMS_TASK_PREFIX):]))
+    if r.u8() != VERSION:
+        raise WireError("unknown version")
+    tid, st, q, d = r.varint(), r.u8(), r.u8(), r.varint()
+    if st not in TASK_STATUSES:
+        raise WireError("bad status")
+    return TaskSms(tid, TASK_STATUSES[st], QUESTIONS.get(q), d * 10, r.take(len(r.data) - r.i).decode("utf-8", errors="replace"))
+
+
+@dataclass
+class MsgSms:
+    task_id: int
+    msg_id: int
+    sender: str
+    name: str
+    text: str
+
+
+def msg_sms(task_id: int, msg_id: int, sender: str, name: str, text: str) -> str:
+    nm = _cut_utf8((name or "").encode("utf-8"), 20)
+    head = bytearray([VERSION])
+    put_varint(head, task_id)
+    put_varint(head, msg_id)
+    head += bytes([MSG_FROM_CODES[sender], len(nm)]) + nm
+    return _fit(SMS_MSG_PREFIX, bytes(head), (text or "").encode("utf-8"))
+
+
+def parse_msg_sms(text: str) -> MsgSms:
+    if not text.startswith(SMS_MSG_PREFIX):
+        raise WireError("not a message SMS")
+    r = Reader(b64d(text[len(SMS_MSG_PREFIX):]))
+    if r.u8() != VERSION:
+        raise WireError("unknown version")
+    tid, mid, frm, k = r.varint(), r.varint(), r.u8(), r.u8()
+    name = r.take(k).decode("utf-8", errors="replace")
+    return MsgSms(tid, mid, MSG_FROM.get(frm, "cc"), name, r.take(len(r.data) - r.i).decode("utf-8", errors="replace"))
+
+
+@dataclass
+class AssignSms:
+    task_id: int
+    kind: str
+    priority: int
+    lat: float
+    lon: float
+    people: int
+    label: str
+
+
+def assign_sms(task_id: int, kind: str, priority: float, lat: float, lon: float, people: int, label: str) -> str:
+    head = bytearray([VERSION])
+    put_varint(head, task_id)
+    head += bytes([1 if kind == "zone" else 0, max(0, min(255, round(priority)))])
+    put_varint(head, zigzag(round(lat * SCALE)))
+    put_varint(head, zigzag(round(lon * SCALE)))
+    put_varint(head, max(0, min(MAX_PEOPLE, int(people))))
+    return _fit(SMS_ASSIGN_PREFIX, bytes(head), _cut_utf8((label or "").encode("utf-8"), 30))
+
+
+def parse_assign_sms(text: str) -> AssignSms:
+    if not text.startswith(SMS_ASSIGN_PREFIX):
+        raise WireError("not an assignment SMS")
+    r = Reader(b64d(text[len(SMS_ASSIGN_PREFIX):]))
+    if r.u8() != VERSION:
+        raise WireError("unknown version")
+    tid, kind, prio = r.varint(), r.u8(), r.u8()
+    lat, lon, people = r.svarint() / SCALE, r.svarint() / SCALE, r.varint()
+    return AssignSms(tid, "zone" if kind == 1 else "cluster", prio, lat, lon, people,
+                     r.take(len(r.data) - r.i).decode("utf-8", errors="replace"))
 
 
 # ---------- how often a phone should report ----------

@@ -143,6 +143,48 @@ class WireTest {
         assertEquals(List(texts.size - 1) { null } + 1, texts.map { Wire.decodeUplink(Wire.b64d(it.substring(3))).report })
     }
 
+    // ---------- rescue (Python vectors, 19 Oct) ----------
+
+    @Test fun rescueUplinkMatchesPython() {
+        val t = java.time.Instant.parse("2026-10-19T06:00:00Z").toEpochMilli()
+        val cases = listOf(
+            Uplink(seq = 7, fixes = listOf(Fix(t, 12.96926, 77.507404)), batteryPct = 64, reply = 2, replyReason = 4, replyPeople = 3) to
+                "S2 ASAHAEAB4KGnZryongGokbIHAgQDAA",
+            Uplink(seq = 8, reply = 1, replyTask = 45) to "S2 ASAIAH8AAQAALQ",
+            Uplink(seq = 9, msg = "We are on the roof of the blue house") to "S2 AUAJAH8AJFdlIGFyZSBvbiB0aGUgcm9vZiBvZiB0aGUgYmx1ZSBob3VzZQA",
+            Uplink(seq = 3, fixes = listOf(Fix(t, 12.96, 77.51)), batteryPct = 80, action = 4, actionTask = 45, actionCount = 4, actionPlace = 116) to
+                "S2 AYADAFAB4KGnZoCangGwlbIHBC0EdAA",
+            Uplink(seq = 4, action = 6, actionTask = 45, actionReason = 1, note = "nobody at the house") to
+                "S2 AYgEAH8AE25vYm9keSBhdCB0aGUgaG91c2UGLQAAAQ",
+            Uplink(seq = 5, msg = "Need water for 20", msgTask = 0) to "S2 AUAFAH8AEU5lZWQgd2F0ZXIgZm9yIDIwAA",
+        )
+        for ((u, sms) in cases) {
+            assertEquals(listOf(sms), Wire.uplinkSms(u))
+            val d = Wire.decodeUplink(Wire.b64d(sms.substring(3)))
+            assertEquals(Wire.b64e(Wire.encodeUplink(u)), Wire.b64e(Wire.encodeUplink(d)))
+        }
+        val d = Wire.decodeUplink(Wire.b64d("AYgEAH8AE25vYm9keSBhdCB0aGUgaG91c2UGLQAAAQ"))
+        assertEquals(6, d.action); assertEquals(45L, d.actionTask); assertEquals(1, d.actionReason); assertEquals("nobody at the house", d.note)
+    }
+
+    @Test fun rescueDownlinkMatchesPython() {
+        assertEquals("S2T AS0CAEBORFJGIEJvYXQgMw", Wire.taskSms(45, "assigned", null, 640.0, "NDRF Boat 3"))
+        assertEquals("S2T AS0GAQBORFJGIEJvYXQgMw", Wire.taskSms(45, "awaiting_confirm", "confirm", 0.0, "NDRF Boat 3"))
+        assertEquals("S2T AdIJBQLSCVRlYW0gQWxwaGE", Wire.taskSms(1234, "searching", "see_team", 12345.0, "Team Alpha"))
+        val t = Wire.parseTaskSms("S2T AdIJBQLSCVRlYW0gQWxwaGE")
+        assertEquals(TaskSms(1234, "searching", "see_team", 12340, "Team Alpha"), t)      // 1234.5 rounds half-even
+        assertEquals("S2M AS0HAQZCb2F0IDNXZSBhcmUgNSBtaW4gYXdheSwgc3RheSBvbiB0aGUgcm9vZg",
+            Wire.msgSms(45, 7, "team", "Boat 3", "We are 5 min away, stay on the roof"))
+        val long = Wire.msgSms(45, 8, "cc", "Command", "x".repeat(300))
+        assertTrue(long.length <= Wire.SMS_MAX)
+        assertEquals(MsgSms(45, 8, "cc", "Command", "x".repeat(105)), Wire.parseMsgSms(long))
+        val ta = Wire.msgSms(45, 9, "citizen", "\u0ba4\u0ba9\u0bcd", "\u0b95\u0bc2\u0bb0\u0bc8".repeat(40))
+        assertTrue(ta.length <= Wire.SMS_MAX)
+        assertTrue('\uFFFD' !in Wire.parseMsgSms(ta).text)
+        assertEquals("S2K AS0AfbyongGokbIHA3Rhbm1heSArMg", Wire.assignSms(45, "cluster", 125.0, 12.96926, 77.507404, 3, "tanmay +2"))
+        assertEquals(AssignSms(45, "cluster", 125, 12.96926, 77.5074, 3, "tanmay +2"), Wire.parseAssignSms("S2K AS0AfbyongGokbIHA3Rhbm1heSArMg"))
+    }
+
     @Test fun ackSmsMatchesPython() {
         assertEquals("S2A AQYC", Wire.ackSms(6, Wire.F_SAFE))
         assertEquals("S2A AawCGQ", Wire.ackSms(300, Wire.F_SOS or Wire.F_NOTE or Wire.F_REPORT))

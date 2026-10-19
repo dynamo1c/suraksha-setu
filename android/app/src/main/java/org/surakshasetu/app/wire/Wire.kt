@@ -25,6 +25,9 @@ object Wire {
     const val SMS_DOWN_PREFIX = "S2R "            // route update in an SMS:   "S2R <base64url>"
     const val SMS_EMERGENCY_PREFIX = "S2E "       // emergency declared:       "S2E <base64url>"
     const val SMS_ACK_PREFIX = "S2A "             // receipt for an SMS packet: "S2A <base64url>"
+    const val SMS_TASK_PREFIX = "S2T "            // rescue task status (citizen)
+    const val SMS_MSG_PREFIX = "S2M "             // a message in a rescue thread (citizen or team)
+    const val SMS_ASSIGN_PREFIX = "S2K "          // a task for a rescue team
     const val SMS_MAX = 160
     const val MAX_FIXES = 255
     const val MAX_NOTE = 120
@@ -34,6 +37,10 @@ object Wire {
     const val F_AT_SHELTER = 4
     const val F_NOTE = 8
     const val F_REPORT = 16
+    const val F_REPLY = 32                        // rescue: a citizen's answer (docs/RESCUE_CONTRACT.md)
+    const val F_MSG = 64                          // rescue: a message for a thread
+    const val F_ACTION = 128                      // rescue: a team's action
+    const val MAX_MSG = 120
     const val BATTERY_UNKNOWN = 127
     const val MAX_PEOPLE = 10_000
     const val MAX_EM_NAME = 40
@@ -50,6 +57,22 @@ object Wire {
         1 to "flooded_road", 2 to "landslide", 3 to "tree_obstacle", 4 to "building_collapse",
         5 to "fire", 6 to "live_wire", 7 to "people_trapped", 8 to "other",
     )
+
+    /** Rescue codes, mirrors of core/wire.py (docs/RESCUE_CONTRACT.md). */
+    val REPLY_KINDS = mapOf(1 to "rescued_yes", 2 to "rescued_no", 3 to "see_team_yes", 4 to "see_team_no", 5 to "cancel_sos")
+    val REPLY_REASONS = mapOf(0 to "", 1 to "cant_see_team", 2 to "wrong_place", 3 to "stuck_water", 4 to "stuck_roof",
+        5 to "trapped_inside", 6 to "others_need_help", 7 to "medical", 8 to "other")
+    val ACTIONS = mapOf(1 to "accept", 2 to "en_route", 3 to "on_scene", 4 to "rescued", 5 to "not_found", 6 to "dismiss",
+        7 to "cant_reach", 8 to "need_backup", 9 to "team_sos", 10 to "available", 11 to "off_duty")
+    val DISMISS_REASONS = mapOf(1 to "nobody_no_reply", 2 to "safe_elsewhere", 3 to "duplicate", 4 to "false_alarm", 8 to "other")
+    val CANT_REACH_REASONS = mapOf(1 to "road_blocked", 2 to "water_too_deep", 3 to "vehicle_problem", 8 to "other")
+    val TASK_STATUSES = mapOf(1 to "open", 2 to "assigned", 3 to "en_route", 4 to "on_scene", 5 to "searching",
+        6 to "awaiting_confirm", 7 to "closed", 8 to "dismissed", 9 to "cancelled")
+    val TASK_STATUS_CODES = TASK_STATUSES.entries.associate { (k, v) -> v to k }
+    val QUESTIONS = mapOf(1 to "confirm", 2 to "see_team")
+    val QUESTION_CODES = QUESTIONS.entries.associate { (k, v) -> v to k }
+    val MSG_FROM = mapOf(1 to "team", 2 to "cc", 3 to "citizen")
+    val MSG_FROM_CODES = MSG_FROM.entries.associate { (k, v) -> v to k }
 
     /** Emergency kind in an "S2E" text. */
     val EMERGENCY_KINDS = mapOf(0 to "other", 1 to "cyclone", 2 to "flood", 3 to "landslide")
@@ -91,9 +114,14 @@ object Wire {
         val noteAll = u.note.toByteArray(Charsets.UTF_8)
         val note = if (noteAll.size > MAX_NOTE) noteAll.copyOf(MAX_NOTE) else noteAll
         val atShelter = u.atShelter?.takeIf { it != 0L }
+        val msgAll = u.msg.toByteArray(Charsets.UTF_8)
+        val msg = if (msgAll.size > MAX_MSG) msgAll.copyOf(MAX_MSG) else msgAll
+        val reply = u.reply?.takeIf { it != 0 }
+        val action = u.action?.takeIf { it != 0 }
         val flags = (if (u.sos) F_SOS else 0) or (if (u.safe) F_SAFE else 0) or
             (if (atShelter != null) F_AT_SHELTER else 0) or (if (note.isNotEmpty()) F_NOTE else 0) or
-            (if (u.report != null && u.report != 0) F_REPORT else 0)
+            (if (u.report != null && u.report != 0) F_REPORT else 0) or (if (reply != null) F_REPLY else 0) or
+            (if (msg.isNotEmpty()) F_MSG else 0) or (if (action != null) F_ACTION else 0)
         val out = ByteBuf()
         out.add(VERSION)
         out.add(flags)
@@ -121,6 +149,23 @@ object Wire {
         if (u.report != null && u.report != 0) {
             out.add(u.report)
             putVarint(out, u.reportPeople.coerceIn(0, MAX_PEOPLE).toLong())
+        }
+        if (reply != null) {
+            out.add(reply); out.add(u.replyReason)
+            putVarint(out, u.replyPeople.coerceIn(0, MAX_PEOPLE).toLong())
+            putVarint(out, max(0L, u.replyTask))
+        }
+        if (msg.isNotEmpty()) {
+            putVarint(out, msg.size.toLong())
+            out.addAll(msg)
+            putVarint(out, max(0L, u.msgTask))
+        }
+        if (action != null) {
+            out.add(action)
+            putVarint(out, max(0L, u.actionTask))
+            putVarint(out, u.actionCount.coerceIn(0, MAX_PEOPLE).toLong())
+            putVarint(out, max(0L, u.actionPlace))
+            out.add(u.actionReason)
         }
         return out.toByteArray()
     }
@@ -153,11 +198,31 @@ object Wire {
             if (report == 0 || p > MAX_PEOPLE) throw WireException("bad report")
             people = p.toInt()
         }
+        var reply: Int? = null; var reason = 0; var rPeople = 0; var rTask = 0L
+        if (flags and F_REPLY != 0) {
+            reply = r.u8(); reason = r.u8(); val p = r.varint(); rTask = r.varint()
+            if (reply !in REPLY_KINDS || p > MAX_PEOPLE) throw WireException("bad reply")
+            rPeople = p.toInt()
+        }
+        var msg = ""; var msgTask = 0L
+        if (flags and F_MSG != 0) {
+            val k = r.varint()
+            if (k > MAX_MSG) throw WireException("message too long")
+            msg = String(r.take(k.toInt()), Charsets.UTF_8); msgTask = r.varint()
+        }
+        var action: Int? = null; var aTask = 0L; var aCount = 0; var aPlace = 0L; var aReason = 0
+        if (flags and F_ACTION != 0) {
+            action = r.u8(); aTask = r.varint(); val c = r.varint(); aPlace = r.varint(); aReason = r.u8()
+            if (action !in ACTIONS || c > MAX_PEOPLE) throw WireException("bad action")
+            aCount = c.toInt()
+        }
         return Uplink(
             seq = seq, fixes = fixes,
             batteryPct = if (batt == BATTERY_UNKNOWN.toLong()) null else min(batt, 100L).toInt(),
             sos = flags and F_SOS != 0, safe = flags and F_SAFE != 0,
             atShelter = shelter, note = note, stateV = stateV, report = report, reportPeople = people,
+            reply = reply, replyReason = reason, replyPeople = rPeople, replyTask = rTask, msg = msg, msgTask = msgTask,
+            action = action, actionTask = aTask, actionCount = aCount, actionPlace = aPlace, actionReason = aReason,
         )
     }
 
@@ -185,6 +250,10 @@ object Wire {
         sos = u.sos && last, safe = u.safe && last,
         atShelter = if (last) u.atShelter else null, note = if (last) u.note else "",
         report = if (last) u.report else null, reportPeople = if (last) u.reportPeople else 0,
+        reply = if (last) u.reply else null, replyReason = u.replyReason, replyPeople = u.replyPeople, replyTask = u.replyTask,
+        msg = if (last) u.msg else "", msgTask = u.msgTask,
+        action = if (last) u.action else null, actionTask = u.actionTask, actionCount = u.actionCount,
+        actionPlace = u.actionPlace, actionReason = u.actionReason,
     )
 
     // ---------- polyline (Google encoded polyline, precision 5) ----------
@@ -354,6 +423,74 @@ object Wire {
         return AckSms(r.varint(), r.u8())
     }
 
+    // ---------- rescue downlink texts (S2T / S2M / S2K, mirrors of core/wire.py) ----------
+
+    /** At most [n] bytes, never ending inside a UTF-8 character. */
+    fun cutUtf8(b: ByteArray, n: Int): ByteArray {
+        if (b.size <= n) return b
+        var k = max(n, 0)
+        while (k > 0 && (b[k - 1].toInt() and 0xC0) == 0x80) k--
+        if (k > 0 && (b[k - 1].toInt() and 0xFF) >= 0xC0) k--
+        return b.copyOf(k)
+    }
+
+    private fun fit(prefix: String, head: ByteArray, tail: ByteArray): String {
+        val room = (SMS_MAX - prefix.length) * 3 / 4 - head.size
+        return prefix + b64e(head + cutUtf8(tail, max(room, 0)))
+    }
+
+    fun taskSms(taskId: Long, status: String, question: String?, teamDistanceM: Double?, team: String): String {
+        val h = ByteBuf()
+        h.add(VERSION); putVarint(h, taskId)
+        h.add(TASK_STATUS_CODES.getValue(status)); h.add(question?.let { QUESTION_CODES[it] } ?: 0)
+        putVarint(h, max(0L, pyRound((teamDistanceM ?: 0.0) / 10.0)))
+        return fit(SMS_TASK_PREFIX, h.toByteArray(), cutUtf8(team.toByteArray(Charsets.UTF_8), 24))
+    }
+
+    fun parseTaskSms(text: String): TaskSms {
+        if (!text.startsWith(SMS_TASK_PREFIX)) throw WireException("not a task SMS")
+        val r = Reader(b64d(text.substring(SMS_TASK_PREFIX.length)))
+        if (r.u8() != VERSION) throw WireException("unknown version")
+        val id = r.varint(); val st = r.u8(); val q = r.u8(); val d = r.varint()
+        val status = TASK_STATUSES[st] ?: throw WireException("bad status")
+        return TaskSms(id, status, QUESTIONS[q], d * 10, String(r.take(r.remaining()), Charsets.UTF_8))
+    }
+
+    fun msgSms(taskId: Long, msgId: Long, sender: String, name: String, text: String): String {
+        val nm = cutUtf8(name.toByteArray(Charsets.UTF_8), 20)
+        val h = ByteBuf()
+        h.add(VERSION); putVarint(h, taskId); putVarint(h, msgId)
+        h.add(MSG_FROM_CODES.getValue(sender)); h.add(nm.size); h.addAll(nm)
+        return fit(SMS_MSG_PREFIX, h.toByteArray(), text.toByteArray(Charsets.UTF_8))
+    }
+
+    fun parseMsgSms(text: String): MsgSms {
+        if (!text.startsWith(SMS_MSG_PREFIX)) throw WireException("not a message SMS")
+        val r = Reader(b64d(text.substring(SMS_MSG_PREFIX.length)))
+        if (r.u8() != VERSION) throw WireException("unknown version")
+        val tid = r.varint(); val mid = r.varint(); val from = r.u8(); val k = r.u8()
+        val name = String(r.take(k), Charsets.UTF_8)
+        return MsgSms(tid, mid, MSG_FROM[from] ?: "cc", name, String(r.take(r.remaining()), Charsets.UTF_8))
+    }
+
+    fun assignSms(taskId: Long, kind: String, priority: Double, lat: Double, lon: Double, people: Int, label: String): String {
+        val h = ByteBuf()
+        h.add(VERSION); putVarint(h, taskId)
+        h.add(if (kind == "zone") 1 else 0); h.add(pyRound(priority).coerceIn(0, 255).toInt())
+        putVarint(h, zigzag(pyRound(lat * SCALE))); putVarint(h, zigzag(pyRound(lon * SCALE)))
+        putVarint(h, people.coerceIn(0, MAX_PEOPLE).toLong())
+        return fit(SMS_ASSIGN_PREFIX, h.toByteArray(), cutUtf8(label.toByteArray(Charsets.UTF_8), 30))
+    }
+
+    fun parseAssignSms(text: String): AssignSms {
+        if (!text.startsWith(SMS_ASSIGN_PREFIX)) throw WireException("not an assignment SMS")
+        val r = Reader(b64d(text.substring(SMS_ASSIGN_PREFIX.length)))
+        if (r.u8() != VERSION) throw WireException("unknown version")
+        val id = r.varint(); val kind = r.u8(); val prio = r.u8()
+        val lat = r.svarint() / SCALE; val lon = r.svarint() / SCALE; val people = r.varint()
+        return AssignSms(id, if (kind == 1) "zone" else "cluster", prio, lat, lon, people.toInt(), String(r.take(r.remaining()), Charsets.UTF_8))
+    }
+
     // ---------- how often a phone should report ----------
 
     /** Mirror of the server's wire.next_ping_s (the server's `n` in a reply always wins). */
@@ -386,7 +523,22 @@ data class Uplink(
     val stateV: Long = 0,
     val report: Int? = null,           // REPORT_KINDS code: "I see a flooded road ..." at the last fix
     val reportPeople: Int = 0,
+    val reply: Int? = null,            // REPLY_KINDS code: a citizen's answer about their rescue
+    val replyReason: Int = 0,          // REPLY_REASONS code
+    val replyPeople: Int = 0,          // people still there
+    val replyTask: Long = 0,           // 0 = my active task
+    val msg: String = "",              // a message for a thread
+    val msgTask: Long = 0,             // citizen: 0 = my active task; team: 0 = the team channel
+    val action: Int? = null,           // ACTIONS code (rescue team app)
+    val actionTask: Long = 0,
+    val actionCount: Int = 0,
+    val actionPlace: Long = 0,
+    val actionReason: Int = 0,
 )
+
+data class TaskSms(val taskId: Long, val status: String, val question: String?, val teamDistanceM: Long, val team: String)
+data class MsgSms(val taskId: Long, val msgId: Long, val sender: String, val name: String, val text: String)
+data class AssignSms(val taskId: Long, val kind: String, val priority: Int, val lat: Double, val lon: Double, val people: Int, val label: String)
 
 data class EmergencySms(val emergencyId: Long, val kind: String, val name: String)
 
