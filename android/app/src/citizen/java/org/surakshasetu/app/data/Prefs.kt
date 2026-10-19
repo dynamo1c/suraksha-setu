@@ -176,6 +176,20 @@ class Prefs(context: Context) {
         get() = p.getLong("rescue_msg_notified", 0)
         set(v) = p.edit { putLong("rescue_msg_notified", v) }
 
+    /** Evacuation order / broadcasts already notified or closed on this phone. */
+    var evacNotified: String
+        get() = p.getString("evac_notified", "")!!
+        set(v) = p.edit { putString("evac_notified", v) }
+    var broadcastNotified: Long
+        get() = p.getLong("broadcast_notified", 0)
+        set(v) = p.edit { putLong("broadcast_notified", v) }
+    var broadcastDismissed: Long
+        get() = p.getLong("broadcast_dismissed", 0)
+        set(v) = p.edit { putLong("broadcast_dismissed", v) }
+    var roleNotified: Long
+        get() = p.getLong("role_notified", 0)
+        set(v) = p.edit { putLong("role_notified", v) }
+
     /** Map legend expanded (normal-mode map); collapsed by default. */
     var legendOpen: Boolean
         get() = p.getBoolean("legend_open", false)

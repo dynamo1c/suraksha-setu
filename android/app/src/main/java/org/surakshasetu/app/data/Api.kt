@@ -24,6 +24,9 @@ class Api(private val baseUrl: () -> String, private val token: () -> String?,
     fun postJson(path: String, json: String): Response =
         call("POST", path, json.toByteArray(), "application/json", null)
 
+    fun putJson(path: String, json: String): Response =
+        call("PUT", path, json.toByteArray(), "application/json", null)
+
     fun postBytes(path: String, bytes: ByteArray): Response =
         call("POST", path, bytes, "application/octet-stream", null)
 

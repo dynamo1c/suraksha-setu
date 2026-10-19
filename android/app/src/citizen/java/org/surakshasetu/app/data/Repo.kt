@@ -139,6 +139,81 @@ class Repo(private val ctx: Context) {
         }
     }
 
+    // ---------- evacuation orders, broadcasts, shelter jobs (need data; SMS copies come as plain texts) ----------
+
+    private fun notifyOrders(s: SyncState) {
+        s.evac?.let { e ->
+            val key = "${e.id}:${e.level}"
+            if (key != prefs.evacNotified) {
+                prefs.evacNotified = key
+                Notifier.evacuation(ctx, if (e.evacuate) "EVACUATE: ${e.zone}" else "PREPARE TO LEAVE: ${e.zone}", e.message)
+            }
+        }
+        s.broadcasts.firstOrNull()?.let { b ->
+            if (b.id > prefs.broadcastNotified) {
+                prefs.broadcastNotified = b.id
+                Notifier.broadcast(ctx, b.level, b.text)
+            }
+        }
+        s.roles.firstOrNull { it.asked }?.let { r ->
+            if (r.id > prefs.roleNotified) {
+                prefs.roleNotified = r.id
+                Notifier.shelterJob(ctx, r.label)
+            }
+        }
+    }
+
+    /** The server's own words ("already declined") from an error answer. */
+    private fun detail(e: Api.HttpError): String =
+        runCatching { JSONObject(e.message!!.substringAfter(": ")).optString("detail") }.getOrNull()?.takeIf { it.isNotBlank() } ?: (e.message ?: "Failed")
+
+    /** The app showed this broadcast: the command center counts it as seen. */
+    suspend fun broadcastSeen(id: Long) = withContext(Dispatchers.IO) {
+        runCatching { api.postJson("/api/citizens/broadcasts/$id/seen", "{}") }.isSuccess
+    }
+
+    /** Answer the shelter desk: will I do this job? Returns an error text or null. */
+    suspend fun answerRole(id: Long, accept: Boolean): String? = withContext(Dispatchers.IO) {
+        try { api.postJson("/api/citizens/roles/$id", JSONObject().put("accept", accept).toString()); sync(); null }
+        catch (e: Api.HttpError) { detail(e) } catch (e: IOException) { "No network: tell the desk instead." }
+    }
+
+    suspend fun checkout(): String? = withContext(Dispatchers.IO) {
+        try { api.postJson("/api/citizens/checkout", "{}"); prefs.reachedShelter = 0; sync(); null }
+        catch (e: Api.HttpError) { detail(e) } catch (e: IOException) { "No network: tell the desk you are leaving." }
+    }
+
+    suspend fun shelterRequest(kind: String, text: String): String? = withContext(Dispatchers.IO) {
+        try { api.postJson("/api/citizens/shelter-requests", JSONObject().put("kind", kind).put("text", text.trim()).toString()); null }
+        catch (e: Api.HttpError) { detail(e) } catch (e: IOException) { "No network: tell the desk instead." }
+    }
+
+    /** My skills (null when the server cannot be reached). */
+    suspend fun mySkills(): Pair<List<String>, Boolean>? = withContext(Dispatchers.IO) {
+        runCatching {
+            val o = JSONObject(api.get("/api/citizens/skills").body)
+            o.optJSONArray("skills").strings() to o.optBoolean("volunteer")
+        }.getOrNull()
+    }
+
+    suspend fun saveSkills(skills: List<String>, volunteer: Boolean): Boolean = withContext(Dispatchers.IO) {
+        runCatching { api.putJson("/api/citizens/skills", JSONObject().put("skills", JSONArray(skills)).put("volunteer", volunteer).toString()) }.isSuccess
+    }
+
+    /** What the server holds about me (raw JSON for the Settings screen), null offline. */
+    suspend fun myData(): JSONObject? = withContext(Dispatchers.IO) { runCatching { JSONObject(api.get("/api/citizens/my-data").body) }.getOrNull() }
+
+    /** Right to erasure: delete my account and all its data on the server, then this phone's copy. */
+    suspend fun deleteMe(): String? = withContext(Dispatchers.IO) {
+        try {
+            api.delete("/api/citizens/me")
+            queue.clear(); prefs.forgetRegistration(); prefs.token = null
+            listOf("outlook.json", "area.json", "family.json", "offline_pack.json").forEach { runCatching { file(it).delete() } }
+            _registered.value = false; _onboarded.value = false
+            null
+        } catch (e: Api.HttpError) { detail(e) } catch (e: IOException) { "No network: try again when you are online." }
+    }
+
     /** Answer the team's question / cancel the help request. Wire REPLY over data, else SMS. */
     suspend fun rescueReply(kind: Int, reason: Int = 0, people: Int = 0, note: String = ""): String {
         val r = _rescue.value
@@ -171,6 +246,7 @@ class Repo(private val ctx: Context) {
         val contactName: String, val contactPhone: String,
         val homeLat: Double?, val homeLon: Double?,
         val elderly: Int = 0, val disabled: Int = 0, val pregnant: Int = 0,
+        val skills: List<String> = emptyList(), val volunteer: Boolean = false,
     )
 
     suspend fun register(f: RegisterForm): String? = withContext(Dispatchers.IO) {
@@ -188,6 +264,8 @@ class Repo(private val ctx: Context) {
         f.contactName.trim().takeIf { it.isNotEmpty() }?.let { body.put("emergency_contact_name", it) }
         f.contactPhone.trim().takeIf { it.length == 10 }?.let { body.put("emergency_contact_phone", it) }
         if (f.homeLat != null && f.homeLon != null) body.put("home_lat", f.homeLat).put("home_lon", f.homeLon)
+        if (f.skills.isNotEmpty()) body.put("skills", JSONArray(f.skills))
+        body.put("volunteer", f.volunteer)
         try {
             val r = JSONObject(api.postJson("/api/citizens/register", body.toString()).body)
             if (prefs.phone != f.phone) { prefs.forgetRegistration(); queue.clear() }
@@ -384,6 +462,7 @@ class Repo(private val ctx: Context) {
         val old = _state.value
         prefs.stateJson = json
         _state.value = new
+        notifyOrders(new)
         // The server's state is the truth: SMS status / messages are in it now; my messages it shows are delivered.
         val now = serverNowMs()
         setOverlay(overlay.copy(task = null, smsMsgs = emptyList(), mine = overlay.mine.filter { m ->

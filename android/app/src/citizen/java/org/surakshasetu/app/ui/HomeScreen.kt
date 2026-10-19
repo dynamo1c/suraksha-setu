@@ -123,6 +123,8 @@ fun HomeScreen(vm: MainViewModel, inArea: Boolean = false, onOpenPrepare: () -> 
                 style = MaterialTheme.typography.bodyMedium, color = P.muted,
             )
         }
+        if (state.atShelter == null) state.evac?.let { e -> EvacBanner(e, { vm.repo.serverNowMs() }, onOpenEmergency) }
+        if (state.tracking) BroadcastBanner(state.broadcasts, vm.broadcastDismissed, { vm.broadcastSeen(it) }, { vm.dismissBroadcast(it) })
         if (o == null) {
             AppCard {
                 if (vm.repo.place() == null) EmptyState(Icons.Outlined.LocationOff, "Where are you?",

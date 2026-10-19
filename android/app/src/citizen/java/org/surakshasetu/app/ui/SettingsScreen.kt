@@ -47,6 +47,7 @@ import org.surakshasetu.app.BuildConfig
 import org.surakshasetu.app.ui.theme.AppCard
 import org.surakshasetu.app.ui.theme.Eyebrow
 import org.surakshasetu.app.ui.theme.ListRow
+import kotlinx.coroutines.launch
 import org.surakshasetu.app.ui.theme.P
 import org.surakshasetu.app.ui.theme.PrimaryButton
 import org.surakshasetu.app.ui.theme.SecondaryButton
@@ -111,6 +112,8 @@ fun SettingsScreen(vm: MainViewModel, onBack: () -> Unit) {
                 Text("The command center's SMS gateway (switches at once)")
             }
         }
+        SkillsCard(vm)
+        PrivacyCard(vm)
         AppCard {
             Eyebrow("Registered as")
             Text("${p.name} · ${p.phone} · citizen #${p.citizenId}", style = MaterialTheme.typography.bodyMedium, color = P.ink)
@@ -123,4 +126,63 @@ fun SettingsScreen(vm: MainViewModel, onBack: () -> Unit) {
             style = MaterialTheme.typography.labelSmall, color = P.faint)
         Spacer(Modifier.height(24.dp))
     }
+}
+
+
+/** My skills and "willing to volunteer", saved on the command center. */
+@Composable
+private fun SkillsCard(vm: MainViewModel) {
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
+    var loaded by remember { mutableStateOf<Pair<List<String>, Boolean>?>(null) }
+    var skills by remember { mutableStateOf(setOf<String>()) }
+    var volunteer by remember { mutableStateOf(false) }
+    var saved by remember { mutableStateOf<String?>(null) }
+    androidx.compose.runtime.LaunchedEffect(Unit) {
+        vm.repo.mySkills()?.let { loaded = it; skills = it.first.toSet(); volunteer = it.second }
+    }
+    AppCard {
+        Eyebrow("Skills you can offer")
+        if (loaded == null) Text("Needs the network to load.", style = MaterialTheme.typography.bodySmall, color = P.muted)
+        else {
+            SkillsPicker(skills, volunteer, { k -> skills = if (k in skills) skills - k else skills + k; saved = null }, { volunteer = it; saved = null })
+            Spacer(Modifier.height(6.dp))
+            PrimaryButton(saved ?: "Save skills", {
+                scope.launch { saved = if (vm.repo.saveSkills(skills.toList(), volunteer)) "Saved" else "Not saved: no network" }
+            }, Modifier.fillMaxWidth())
+        }
+    }
+}
+
+/** What the server holds about me, and "Delete my data" (right to erasure). */
+@Composable
+private fun PrivacyCard(vm: MainViewModel) {
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
+    var data by remember { mutableStateOf<org.json.JSONObject?>(null) }
+    var confirm by remember { mutableStateOf(false) }
+    AppCard {
+        Eyebrow("Your data")
+        Text("Your location is stored only during a declared emergency and deleted automatically 30 days after it ends.",
+            style = MaterialTheme.typography.bodySmall, color = P.ink2)
+        Spacer(Modifier.height(6.dp))
+        data?.let { d ->
+            val loc = d.optJSONObject("locations")
+            val prof = d.optJSONObject("profile")
+            Text(buildString {
+                append("Profile: ").append(prof?.keys()?.asSequence()?.joinToString(", ") ?: "-").append("\n")
+                append("Locations stored: ").append(loc?.optInt("count") ?: 0).append("\n")
+                append("Shelter check-ins: ").append(d.optInt("checkins")).append(" · reports: ").append(d.optInt("reports"))
+            }, style = MaterialTheme.typography.bodySmall, color = P.ink)
+            Spacer(Modifier.height(6.dp))
+        }
+        SecondaryButton("What is stored about me", { scope.launch { data = vm.repo.myData() } }, Modifier.fillMaxWidth())
+        Spacer(Modifier.height(6.dp))
+        SecondaryButton("Delete my data", { confirm = true }, Modifier.fillMaxWidth())
+    }
+    if (confirm) androidx.compose.material3.AlertDialog(
+        onDismissRequest = { confirm = false },
+        title = { Text("Delete all your data?") },
+        text = { Text("Your account, locations, check-ins and skills are deleted from the command center. Rescue teams will no longer find you through this app.") },
+        confirmButton = { androidx.compose.material3.TextButton(onClick = { confirm = false; vm.deleteMe { android.os.Process.killProcess(android.os.Process.myPid()) } }) { Text("Delete", color = P.red) } },
+        dismissButton = { androidx.compose.material3.TextButton(onClick = { confirm = false }) { Text("Keep") } },
+    )
 }

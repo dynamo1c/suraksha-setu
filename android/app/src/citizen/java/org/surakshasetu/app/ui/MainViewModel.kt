@@ -236,6 +236,34 @@ class MainViewModel : ViewModel() {
         else if (v == "sms") say("Message sent by SMS.")
     }
 
+    // ---------- broadcasts, shelter jobs, privacy ----------
+
+    var broadcastDismissed by mutableStateOf(repo.prefs.broadcastDismissed)
+        private set
+
+    fun dismissBroadcast(id: Long) { broadcastDismissed = id; repo.prefs.broadcastDismissed = id }
+    fun broadcastSeen(id: Long) = viewModelScope.launch { repo.broadcastSeen(id) }
+
+    fun answerRole(id: Long, accept: Boolean) = viewModelScope.launch {
+        val err = repo.answerRole(id, accept)
+        say(err ?: if (accept) "Thank you. The desk knows you will help." else "OK, the desk will ask someone else.", error = err != null)
+    }
+
+    fun checkout() = viewModelScope.launch {
+        val err = repo.checkout()
+        say(err ?: "You have left the shelter. Your location is shared again until you are safe.", error = err != null)
+    }
+
+    fun shelterRequest(kind: String, text: String) = viewModelScope.launch {
+        val err = repo.shelterRequest(kind, text)
+        say(err ?: "Sent to the shelter desk.", error = err != null)
+    }
+
+    fun deleteMe(done: () -> Unit) = viewModelScope.launch {
+        val err = repo.deleteMe()
+        if (err != null) say(err, error = true) else done()
+    }
+
     fun report(kind: Int, people: Int, note: String) = viewModelScope.launch {
         say(via(repo.report(kind, people, note), R.string.msg_report_data, R.string.msg_report_sms, R.string.msg_report_queued))
     }

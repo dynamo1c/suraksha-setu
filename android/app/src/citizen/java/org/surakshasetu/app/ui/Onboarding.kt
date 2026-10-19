@@ -170,6 +170,8 @@ private fun Details(vm: MainViewModel, next: () -> Unit) {
     var homeLat by rememberSaveable { mutableStateOf<Double?>(null) }
     var homeLon by rememberSaveable { mutableStateOf<Double?>(null) }
     var showServer by rememberSaveable { mutableStateOf(false) }
+    var skills by rememberSaveable { mutableStateOf(setOf<String>()) }
+    var volunteer by rememberSaveable { mutableStateOf(false) }
     val askLoc = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
         currentLatLon(ctx)?.let { (a, o) -> homeLat = a; homeLon = o }
     }
@@ -185,7 +187,7 @@ private fun Details(vm: MainViewModel, next: () -> Unit) {
             PrimaryButton(if (vm.busy) "Saving..." else "Continue", {
                 prefs.serverUrl = server
                 vm.register(Repo.RegisterForm(name, phone, age.toIntOrNull(), gender, blood, medical, address, pin.ifBlank { null },
-                    cName, cPhone, homeLat, homeLon), next)
+                    cName, cPhone, homeLat, homeLon, skills = skills.toList(), volunteer = volunteer), next)
             }, Modifier.fillMaxWidth(), enabled = valid && !vm.busy)
         },
     ) {
@@ -224,6 +226,8 @@ private fun Details(vm: MainViewModel, next: () -> Unit) {
             }
         }
         Field(medical, { medical = it.take(200) }, "Medical needs (e.g. diabetic, wheelchair, asthma)")
+        Eyebrow("Skills you can offer in an emergency (optional)")
+        SkillsPicker(skills, volunteer, { k -> skills = if (k in skills) skills - k else skills + k }, { volunteer = it })
         Eyebrow("Emergency contact (optional)")
         Field(cName, { cName = it.take(80) }, "Name")
         Field(cPhone, { cPhone = it.filter(Char::isDigit).take(10) }, "Phone", KeyboardType.Phone)

@@ -24,6 +24,9 @@ object Notifier {
     private const val ID_REACHED = 4
     private const val ID_RESCUE = 6
     private const val ID_RESCUE_MSG = 7
+    private const val ID_EVAC = 8
+    private const val ID_BROADCAST = 9
+    private const val ID_JOB = 10
 
     fun createChannels(ctx: Context) {
         val nm = ctx.getSystemService(NotificationManager::class.java)
@@ -51,6 +54,14 @@ object Notifier {
     fun rescue(ctx: Context, title: String, text: String) = show(ctx, ID_RESCUE, title, text)
 
     fun rescueMessage(ctx: Context, from: String, text: String) = show(ctx, ID_RESCUE_MSG, "Message from $from", text)
+
+    fun evacuation(ctx: Context, title: String, text: String) = show(ctx, ID_EVAC, title, text)
+
+    fun broadcast(ctx: Context, level: String, text: String) =
+        show(ctx, ID_BROADCAST, if (level == "urgent") "URGENT from the command center" else "Message from the command center", text)
+
+    fun shelterJob(ctx: Context, label: String) =
+        show(ctx, ID_JOB, "Your shelter needs your help", "$label. Open the app to say yes or no.")
 
     private fun show(ctx: Context, id: Int, title: String, text: String) {
         if (ContextCompat.checkSelfPermission(ctx, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED &&

@@ -334,6 +334,12 @@ fun EmergencyScreen(vm: MainViewModel, onNormal: () -> Unit) {
                     contentAlignment = Alignment.Center) {
                     Box(Modifier.width(40.dp).height(4.dp).clip(RoundedCornerShape(2.dp)).background(P.faint))
                 }
+                // Inside a shelter the order is done for this person: the shelter card takes over.
+                if (state.atShelter == null) state.evac?.let { e -> EvacBanner(e, { vm.repo.serverNowMs() }) { camera = "route"; cameraTick++; go(Stop.PEEK) } }
+                BroadcastBanner(state.broadcasts, vm.broadcastDismissed, { vm.broadcastSeen(it) }, { vm.dismissBroadcast(it) })
+                state.atShelter?.let { at ->
+                    AtShelterCard(at, state.roles, { id, yes -> vm.answerRole(id, yes) }, { k, t -> vm.shelterRequest(k, t) }, { vm.checkout() })
+                }
                 RescueCard(rescue, vm.helpActive, vm.repo.prefs.helpSentAt, vm.repo.prefs.helpSupersedes, link.receiptAt,
                     onReply = { k, reason, people, note -> vm.rescueReply(k, reason, people, note) },
                     onOpenThread = { showThread = true })
@@ -357,8 +363,8 @@ fun EmergencyScreen(vm: MainViewModel, onNormal: () -> Unit) {
                     BigAction("I'M SAFE", P.green, Icons.Outlined.CheckCircle, Modifier.weight(1f)) { vm.safe() }
                     BigAction("NEED HELP", P.red, Icons.Outlined.Warning, Modifier.weight(1f)) { dialog = "help" }
                 }
-                // One-line summary (always visible at peek)
-                Row(Modifier.fillMaxWidth().clickable { go(Stop.HALF) }, verticalAlignment = Alignment.CenterVertically) {
+                // One-line summary (always visible at peek); not needed once checked in somewhere
+                if (state.atShelter == null) Row(Modifier.fillMaxWidth().clickable { go(Stop.HALF) }, verticalAlignment = Alignment.CenterVertically) {
                     Icon(Icons.Outlined.NearMe, null, tint = P.green, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(8.dp))
                     Text(
@@ -371,7 +377,7 @@ fun EmergencyScreen(vm: MainViewModel, onNormal: () -> Unit) {
                         style = MaterialTheme.typography.titleSmall, color = P.ink, maxLines = 1, overflow = TextOverflow.Ellipsis,
                     )
                 }
-                ShelterPanel(shelterName, shelterKind, routeM, if (sr == null) state.route?.timeS else null, free,
+                if (state.atShelter == null) ShelterPanel(shelterName, shelterKind, routeM, if (sr == null) state.route?.timeS else null, free,
                     state.route?.streets?.takeIf { sr == null } ?: emptyList(), state.shelter?.phone,
                     reached, onReached = { shelterId?.let { vm.reached(it) } })
                 SheetButton(Icons.Outlined.ReportProblem, "Report what you see", "Flooded road, landslide, fallen tree, people trapped...") { dialog = "report" }
@@ -408,7 +414,7 @@ fun EmergencyScreen(vm: MainViewModel, onNormal: () -> Unit) {
     }
 
     // "Have you reached the shelter?" within 150 m and not confirmed yet.
-    if (near && !reached && shelterId != null && reachedDismissed != shelterId) {
+    if (near && !reached && state.atShelter == null && shelterId != null && reachedDismissed != shelterId) {
         AlertDialog(
             onDismissRequest = { reachedDismissed = shelterId },
             title = { Text("Have you reached the shelter?") },

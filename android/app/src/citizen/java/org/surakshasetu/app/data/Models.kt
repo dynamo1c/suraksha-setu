@@ -15,6 +15,10 @@ data class SyncState(
     val v: Long,                           // CRC32 version, sent back as state_v
     val fromSms: Boolean = false,          // built from an "S2E" text, not from the server yet
     val rescue: Rescue? = null,            // "t": my rescue task (data/Rescue.kt)
+    val evac: Evac? = null,                // "ev": an evacuation order for my household (data/Orders.kt)
+    val broadcasts: List<Broadcast> = emptyList(),   // "bc": messages from the command center, newest first
+    val atShelter: AtShelter? = null,      // "in": checked in at this shelter
+    val roles: List<RoleRequest> = emptyList(),      // "sr": jobs the shelter desk asked me to do
 ) {
     companion object {
         val EMPTY = SyncState(false, null, null, null, null, emptyList(), 0)
@@ -44,6 +48,10 @@ data class SyncState(
                 family = o.optJSONArray("f").objects().map { FamilyStatus(it.optString("n"), it.optString("s"), it.str("sh")?.let(::shelterName)) },
                 v = o.optLong("v", 0),
                 rescue = runCatching { Rescue.parse(o.optJSONObject("t")) }.getOrNull(),
+                evac = runCatching { Evac.parse(o.optJSONObject("ev")) }.getOrNull(),
+                broadcasts = runCatching { parseBroadcasts(o) }.getOrDefault(emptyList()),
+                atShelter = o.optJSONObject("in")?.let { AtShelter(it.getLong("id"), shelterName(it.optString("n"))) },
+                roles = runCatching { parseRoles(o) }.getOrDefault(emptyList()),
             )
         }
     }
