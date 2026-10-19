@@ -98,7 +98,7 @@ fun TeamScreen(vm: RescueViewModel) {
             Row(Modifier.fillMaxWidth().padding(vertical = 5.dp), verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
                     val what = if (i.kind == TeamOutbox.KIND_MSG) "Message: ${i.text}" else TeamLogic.actionLabel(i.action) +
-                        (if (i.task > 0) " · task ${i.task}" else "") + (if (i.count > 0) " · ${i.count} people" else "")
+                        (if (i.task > 0) " · task ${i.task}" else "") + (if (i.count > 0) " · ${i.count} ${if (i.count == 1) "person" else "people"}" else "")
                     Text(what, color = P.ink, fontSize = 15.sp, maxLines = 1)
                     Text("${itemState(i)}${if (i.seq > 0) " · #${i.seq}" else ""} · ${phoneAgo(i.doneAt.takeIf { it > 0 } ?: i.createdAt)}",
                         color = itemColor(i), fontSize = 13.sp)

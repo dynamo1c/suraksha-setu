@@ -135,7 +135,7 @@ private fun Bubble(l: Line, onResend: (() -> Unit)?) {
     Row(Modifier.fillMaxWidth(), horizontalArrangement = if (l.mine) Arrangement.End else Arrangement.Start) {
         Column(Modifier.widthIn(max = 320.dp).clip(RoundedCornerShape(14.dp)).background(bg).padding(12.dp)) {
             Text(listOf(l.name.ifBlank { role }, if (l.name.isNotBlank() && !l.mine && l.name != role) role else null).filterNotNull().joinToString(" · "),
-                color = if (l.from == "cc") P.violet else if (l.from == "citizen") P.amber else P.blue, fontWeight = FontWeight.Bold, fontSize = 13.sp,
+                color = when { l.mine -> P.blue; l.from == "cc" -> P.violet; l.from == "citizen" -> P.amber; else -> P.muted }, fontWeight = FontWeight.Bold, fontSize = 13.sp,
                 maxLines = 1, overflow = TextOverflow.Ellipsis)
             Text(l.text, color = P.ink, fontSize = 17.sp)
             val meta = listOf(if (l.item == null) clockTime(l.atMs) else "", l.state).filter { it.isNotBlank() }.joinToString(" · ")

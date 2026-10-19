@@ -274,8 +274,16 @@ class TeamRepo(private val ctx: Context) {
             if (prefs.token == null) { refreshAll(); return@withLock "queued" }
             if (outbox.releaseUnreceipted()) Log.w(TAG, "packet released without an SMS receipt")
             var via = "nothing"
+            var dataDown = false
+            // After a packet left by SMS: go on with the next one, unless this one waits for its receipt.
+            fun smsStop(p: TeamOutbox.Packet, s: String): Boolean = s != "sms" || outbox.inflight()?.seq == p.seq
             repeat(MAX_PACKETS_PER_FLUSH) {
                 val p = outbox.next() ?: run { refreshAll(); return@withLock via }
+                if (dataDown) {                                       // data failed a moment ago: straight to SMS
+                    val s = trySms(urgent)
+                    if (smsStop(p, s)) { refreshAll(); return@withLock if (s == "sms" || via == "nothing") s else via }
+                    via = "sms"; return@repeat
+                }
                 val u = outbox.uplink(p, synced.v, battery())
                 val before = outbox.markAttempt()
                 try {
@@ -298,10 +306,18 @@ class TeamRepo(private val ctx: Context) {
                     when {
                         e.code == 401 -> { lostLogin(); refreshAll(); return@withLock "queued" }
                         e.code in 400..499 -> outbox.rejected(p.seq, "refused by the server (${e.code})")
-                        else -> { val s = trySms(urgent); refreshAll(); return@withLock s }
+                        else -> {                                     // 5xx: server trouble, SMS takes it
+                            dataDown = true
+                            val s = trySms(urgent)
+                            if (smsStop(p, s)) { refreshAll(); return@withLock s }
+                            via = "sms"
+                        }
                     }
                 } catch (e: IOException) {
-                    val s = trySms(urgent); refreshAll(); return@withLock s
+                    dataDown = true
+                    val s = trySms(urgent)
+                    if (smsStop(p, s)) { refreshAll(); return@withLock s }
+                    via = "sms"
                 } catch (e: org.json.JSONException) {
                     outbox.delivered(p.seq, "data")          // 200 with an odd body: it arrived
                 }
@@ -373,6 +389,9 @@ class TeamRepo(private val ctx: Context) {
                 val now = System.currentTimeMillis()
                 inbox = inbox.copy(stubs = inbox.stubs.filter { it.first.id != a.taskId } + (TeamLogic.stubTask(a, now) to now))
                 writeFile(INBOX_FILE, inbox.toJson())
+                // Always announce an assignment text (also a re-assignment of a task already in the list).
+                Notify.text(ctx, "Rescue task assigned (SMS)", "${a.label.ifBlank { "Task ${a.taskId}" }} · ${a.people} ${if (a.people == 1) "person" else "people"} · priority ${a.priority}", a.taskId)
+                prefs.notified = prefs.notified + "task:${a.taskId}"
                 publish()
             }
             t.startsWith(Wire.SMS_MSG_PREFIX) -> {

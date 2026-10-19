@@ -82,13 +82,17 @@ object TeamLogic {
     fun merge(state: TeamState, syncedAtMs: Long, inbox: SmsInbox): TeamState {
         val known = state.tasks.map { it.id }.toSet()
         val stubs = inbox.stubs.filter { (t, at) -> t.id !in known && at > syncedAtMs }.map { it.first }
+        // An assignment text newer than the synced state for a task we already hold: it was (re)assigned since,
+        // so it starts again from "assigned" (the old question no longer applies).
+        val reassigned = inbox.stubs.filter { (t, at) -> t.id in known && at > syncedAtMs }.map { it.first.id }.toSet()
         fun withSms(taskId: Long, msgs: List<Msg>): List<Msg> {
             val ids = msgs.map { it.id }.toSet()
             val extra = inbox.msgs.filter { it.first == taskId && it.second.id !in ids }.map { it.second }
             return if (extra.isEmpty()) msgs else (msgs + extra).sortedBy { it.atMs }
         }
         return state.copy(
-            tasks = (state.tasks + stubs).map { t -> t.copy(messages = withSms(t.id, t.messages)) },
+            tasks = (state.tasks.map { if (it.id in reassigned) it.copy(status = "assigned", question = null, dismissAllowed = false) else it } + stubs)
+                .map { t -> t.copy(messages = withSms(t.id, t.messages)) },
             channel = withSms(0, state.channel),
         )
     }
@@ -141,7 +145,7 @@ object TeamLogic {
                     if (r.negative) "${t.label}: STILL NEEDS HELP" else "${t.label}: reply", replyText(r), t.id)
             }
             for (m in t.messages) if (m.from != "team" && m.from != "system") out += Event("msg:${t.id}:${m.id}", "msg",
-                "${m.name.ifBlank { fromLabel(m.from) }} · ${t.label}", m.text, t.id)
+                m.name.ifBlank { fromLabel(m.from) }.let { n -> if (n == t.label) n else "$n · ${t.label}" }, m.text, t.id)
         }
         for (m in new.channel) if (m.from != "team" && m.from != "system") out += Event("msg:0:${m.id}", "alert", "Command center", m.text, 0)
         return out

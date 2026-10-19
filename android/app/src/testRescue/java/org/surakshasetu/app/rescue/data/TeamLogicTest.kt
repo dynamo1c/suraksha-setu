@@ -72,7 +72,11 @@ class TeamLogicTest {
         assertEquals(listOf(17L), TeamLogic.merge(synced, 6_000L, inbox).tasks.map { it.id })
         // A sync that has the task: the real one wins, no duplicate.
         val withIt = synced.copy(tasks = synced.tasks + task(21, "en_route"))
-        assertEquals(listOf("assigned", "en_route"), TeamLogic.merge(withIt, 4_000L, inbox).tasks.map { it.status })
+        assertEquals(listOf("assigned", "en_route"), TeamLogic.merge(withIt, 6_000L, inbox).tasks.map { it.status })
+        // ... but an S2K newer than the sync means it was re-assigned since: back to "assigned", old question gone.
+        val searching = synced.copy(tasks = synced.tasks + task(21, "searching").copy(question = Question("see_team", 1, 2)))
+        val r = TeamLogic.merge(searching, 4_000L, inbox).tasks.first { it.id == 21L }
+        assertEquals("assigned", r.status); assertNull(r.question); assertEquals(2, TeamLogic.merge(searching, 4_000L, inbox).tasks.size)
     }
 
     @Test fun smsMessagesJoinTheirThreadOnce() {

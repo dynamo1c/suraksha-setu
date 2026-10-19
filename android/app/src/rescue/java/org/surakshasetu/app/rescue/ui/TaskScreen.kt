@@ -121,7 +121,7 @@ fun TaskScreen(vm: RescueViewModel, taskId: Long, onBack: () -> Unit, onThread: 
                 it.state == org.surakshasetu.app.rescue.data.TeamOutbox.DELIVERED }
             Centered(when (last?.action) {
                 TeamLogic.A_DISMISS -> "You dismissed this SOS. The task is closed and logged for the officials."
-                TeamLogic.A_RESCUED -> "Rescue reported. The task is finished and no longer in your list."
+                TeamLogic.A_RESCUED -> "Rescue reported and the task is finished (the person confirmed it, or the command center closed it)."
                 TeamLogic.A_CANT_REACH -> "Handed back to the command center: another team is being found."
                 else -> "This task is no longer with your team (finished, reassigned or removed by the command center)."
             })
@@ -182,7 +182,11 @@ fun TaskScreen(vm: RescueViewModel, taskId: Long, onBack: () -> Unit, onThread: 
 
             // The person's reply comes first: it changes what the team does next.
             task.reply?.let { r ->
-                if (r.negative) Banner("STILL NEEDS HELP", TeamLogic.replyText(r) + " · ${clockTime(r.atMs)} (${ago(r.atMs, now)})" +
+                // A reply from before the current question (e.g. "can't see the team", then the team rescued them
+                // and asked "have you been rescued?") is history: one grey line, not the red banner.
+                if (task.question != null && r.atMs < task.question.askedAtMs) {
+                    Text("Earlier reply: ${TeamLogic.replyText(r)} · ${clockTime(r.atMs)}", color = P.muted, fontSize = 14.sp); Gap(10)
+                } else if (r.negative) Banner("STILL NEEDS HELP", TeamLogic.replyText(r) + " · ${clockTime(r.atMs)} (${ago(r.atMs, now)})" +
                     "\nCheck the newest location on the map.", P.red, P.redSoft, Icons.Outlined.Warning)
                 else Banner("Reply from the person", TeamLogic.replyText(r) + " · ${ago(r.atMs, now)}", P.green, P.greenSoft, Icons.Outlined.ThumbUp)
                 Gap(12)
@@ -192,7 +196,8 @@ fun TaskScreen(vm: RescueViewModel, taskId: Long, onBack: () -> Unit, onThread: 
             if (status == "searching") { SearchCard(task, pending != null, now, canDismiss); Gap(12) }
             // The last action came back "not done": say why, right where the buttons are.
             items.lastOrNull { it.task == task.id && it.kind == org.surakshasetu.app.rescue.data.TeamOutbox.KIND_ACTION }
-                ?.takeIf { it.state == org.surakshasetu.app.rescue.data.TeamOutbox.REFUSED }?.let { r ->
+                ?.takeIf { it.state == org.surakshasetu.app.rescue.data.TeamOutbox.REFUSED &&
+                    System.currentTimeMillis() - it.doneAt < 5 * 60_000L }?.let { r ->       // fresh news only
                     Banner("${TeamLogic.actionLabel(r.action)}: not done", r.error ?: "", P.red, P.redSoft, Icons.Outlined.Warning); Gap(12)
                 }
             if (task.fromSms) { Banner("Assigned by SMS", "People, route and messages arrive with the next data sync.", P.amber, P.amberSoft, Icons.Outlined.Sms); Gap(12) }
