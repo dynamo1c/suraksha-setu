@@ -101,9 +101,10 @@ const SOURCES = {
   recon: '/api/ops/reconciliation',
   callbacks: '/api/ops/sos-callbacks',
   reports: '/api/ops/reports',          // citizen reports from the app (Wire v1 REPORT flag)
+  teams: '/api/teams',                  // rescue teams (docs/RESCUE_CONTRACT.md)
 }
 // Asked for only once unlocked: without the passcode they answer 401 on every poll.
-const PRIVATE = new Set(['feed', 'changes', 'tasks', 'people', 'callbacks', 'reports'])
+const PRIVATE = new Set(['feed', 'changes', 'tasks', 'people', 'callbacks', 'reports', 'teams'])
 
 /** What a citizen reported seeing (core/wire.py REPORT_KINDS). */
 export const REPORT_LABEL = {

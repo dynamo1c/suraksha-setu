@@ -99,6 +99,16 @@ const SOURCES = {
   })))],
   tasks: [(d) => [d.tasks], (d) => fc((d.tasks || []).map((t) => pt(t.lon, t.lat, { id: t.id, people: t.people.length, status: t.status })))],
   reports: [(d) => [d.reports], (d) => fc((d.reports || []).map((r) => pt(r.lon, r.lat, { id: r.id, kind: r.kind, status: r.status })))],
+  // Rescue teams where their phones last reported, and a dashed line to each task they are working on.
+  teams: [(d) => [d.teams], (d) => fc((d.teams || []).filter((t) => t.lat !== null).map((t) => pt(t.lon, t.lat, {
+    id: t.id, name: t.name, kind: t.kind, status: t.status })))],
+  teamLinks: [(d) => [d.teams, d.tasks], (d) => {
+    const tasks = Object.fromEntries((d.tasks || []).map((t) => [t.id, t]))
+    return fc((d.teams || []).filter((t) => t.lat !== null).flatMap((t) => t.tasks.filter((id) => tasks[id]).map((id) => ({
+      type: 'Feature', properties: { team: t.id, task: id },
+      geometry: { type: 'LineString', coordinates: [[t.lon, t.lat], [tasks[id].lon, tasks[id].lat]] },
+    }))))
+  }],
 }
 const sameInputs = (a, b) => a && b && a.length === b.length && a.every((x, i) => x === b[i])
 
@@ -135,7 +145,7 @@ const roadColor = ['match', ['get', 'status'], 'flooded', C.blue, 'risky', C.amb
 
 function addLayers(map) {
   ;['cells', 'zone', 'hazards', 'roads', 'risk', 'route', 'track', 'trackPoints', 'shelters', 'sensors', 'people',
-    'tasks', 'draft', 'roadDots', 'selected', 'blockLines', 'routenet', 'highlight', 'pick', 'facilities', 'reports'].forEach((id) => map.addSource(id, { type: 'geojson', data: fc([]) }))
+    'tasks', 'draft', 'roadDots', 'selected', 'blockLines', 'routenet', 'highlight', 'pick', 'facilities', 'reports', 'teams', 'teamLinks'].forEach((id) => map.addSource(id, { type: 'geojson', data: fc([]) }))
   // The routing graph's own roads (GraphHopper vector tiles via the API): what officials click to block.
   map.addSource('ghroads', {
     type: 'vector', tiles: [`${location.origin}/api/roads/tiles/{z}/{x}/{y}.mvt`], minzoom: 12, maxzoom: 16,
@@ -289,6 +299,18 @@ function addLayers(map) {
   })
 
   map.addLayer({
+    id: 'team-links', type: 'line', source: 'teamLinks',
+    paint: { 'line-color': C.violet, 'line-width': 2, 'line-dasharray': [2, 1.5], 'line-opacity': 0.8 },
+  })
+  map.addLayer({
+    id: 'teams', type: 'circle', source: 'teams',
+    paint: {
+      'circle-radius': 8, 'circle-stroke-color': '#fff', 'circle-stroke-width': 3,
+      'circle-color': ['match', ['get', 'status'], 'sos', C.red, 'backup', C.amber, 'available', C.green, 'off_duty', '#94A3B8', C.violet],
+    },
+  })
+
+  map.addLayer({
     id: 'draft-fill', type: 'fill', source: 'draft', filter: ['==', ['geometry-type'], 'Polygon'],
     paint: { 'fill-color': C.blue, 'fill-opacity': 0.1 },
   })
@@ -336,7 +358,7 @@ const POPUPS = {
 const SELECTABLE = { reports: 'reports', facilities: 'facilities', tasks: 'tasks', sensors: 'sensors', shelters: 'shelters', 'road-dots': 'roads', roads: 'roads', 'block-lines': 'roads', risk: 'risk', 'risk-blocked': 'risk', hazards: 'hazards' }
 // What a hover card is shown for (most specific first). In "Add shelter" mode only buildings.
 // Hazard zones answer on their border only: their fill covers whole districts and would never go quiet.
-const HOVER_ORDER = ['tasks', 'reports', 'sensors', 'shelters', 'facilities', 'road-dots', 'block-lines', 'people', 'track-points', 'roads',
+const HOVER_ORDER = ['teams', 'tasks', 'reports', 'sensors', 'shelters', 'facilities', 'road-dots', 'block-lines', 'people', 'track-points', 'roads',
   'risk', 'risk-blocked', 'routenet', 'hazards-line']
 const HOVER_IN_SHELTER_TOOL = ['shelters', 'facilities']
 const CLICK_ORDER = ['tasks', 'reports', 'sensors', 'shelters', 'road-dots', 'block-lines', 'people', 'track-points', 'roads', 'risk', 'risk-blocked', 'facilities', 'hazards', 'cells']
@@ -403,7 +425,7 @@ export const LAYER_GROUPS = {
   grid: ['cells', 'cells-line'],
   hazards: ['hazards', 'hazards-line'],
   shelters: ['shelters'],
-  tasks: ['tasks'],
+  tasks: ['tasks', 'teams', 'team-links'],
   people: ['people'],
   roads: ['roads', 'road-dots', 'block-lines', 'block-lines-casing'],
   routes: ['routenet'],
