@@ -125,6 +125,7 @@ def apply(db: Session, t: m.RescueTask, o: rr.Outcome, actor: str, actor_id: Opt
         event(db, t, actor, actor_id, f"refused:{o.event}"[:20], error=o.error)
         return o.error
     now = clock.now()
+    old_team = t.team_id
     t.status = o.status
     if not o.keep_question:
         t.question = o.question
@@ -150,6 +151,8 @@ def apply(db: Session, t: m.RescueTask, o: rr.Outcome, actor: str, actor_id: Opt
                     c.marked_safe_at = now
     event(db, t, actor, actor_id, o.event, **{k: v for k, v in data.items() if k != "by"})
     _team_status(db, t.team_id)
+    if old_team != t.team_id:
+        _team_status(db, old_team)
     db.flush()
     notify(db, t, o.notify, o.event)
     live.publish("rescue_task", {"id": t.id, "status": t.status, "event": o.event, "team_id": t.team_id})
@@ -163,6 +166,7 @@ def _team_status(db: Session, team_id: Optional[int]) -> None:
     team = db.get(m.Team, team_id)
     if team is None or team.status in ("sos", "off_duty", "backup"):
         return
+    db.flush()                                           # sessions do not autoflush: count the task's new status
     active = db.scalar(select(func.count()).select_from(m.RescueTask).where(
         m.RescueTask.team_id == team_id, m.RescueTask.status.in_(rr.WITH_TEAM)))
     team.status = "busy" if active else "available"
@@ -227,6 +231,10 @@ def post_message(db: Session, sender: str, sender_id: Optional[int], name: str, 
     return msg
 
 
+def _people_text(n: int) -> str:
+    return f"{n} {'person' if n == 1 else 'people'}"
+
+
 def _from(sender: str) -> str:
     return {"team": "team", "citizen": "citizen"}.get(sender, "cc")
 
@@ -241,6 +249,15 @@ def _text_citizen(db: Session, c: m.Citizen, body: str, force: bool = False) -> 
     """An SMS for a citizen whose phone is on SMS (or a keypad phone, force). Apps on data get the state."""
     if not c.phone or not (force or c.last_via == "sms"):
         return
+    if body.startswith(wire.SMS_TASK_PREFIX):
+        # Several steps in a few seconds (an official acting for a team by radio): only the newest status
+        # goes out. Older ones for the same task not yet claimed by a gateway phone are dropped.
+        task_id = wire.parse_task_sms(body).task_id
+        db.flush()
+        for old in db.scalars(select(m.SmsOutbox).where(m.SmsOutbox.phone == c.phone, m.SmsOutbox.status == "queued",
+                                                        m.SmsOutbox.body.like(wire.SMS_TASK_PREFIX + "%"))).all():
+            if wire.parse_task_sms(old.body).task_id == task_id:
+                old.status = "expired"
     db.add(m.SmsOutbox(at=clock.now(), phone=c.phone, body=body[:320], citizen_id=c.id))
 
 
@@ -257,9 +274,11 @@ def notify(db: Session, t: m.RescueTask, who: Iterable[str], kind: str) -> None:
     who = set(who)
     if "citizen" in who:
         d = team_distance(db, t)
+        # an answered question is not asked again (see_team_no keeps it on record to block a dismissal)
+        q = None if (t.question_at and t.reply_at and t.reply_at >= t.question_at) else t.question
         for c in _people(db, t):
             if c.smartphone:
-                _text_citizen(db, c, wire.task_sms(t.id, t.status, t.question, d, team.name if team else ""))
+                _text_citizen(db, c, wire.task_sms(t.id, t.status, q, d, team.name if team else ""))
             else:
                 _text_citizen(db, c, _plain(t, team), force=True)
     if "team" in who and team is not None:
@@ -274,16 +293,17 @@ def notify(db: Session, t: m.RescueTask, who: Iterable[str], kind: str) -> None:
                     "rescued_yes": "confirmed the rescue", "cancel_sos": "cancelled the request"}.get(kind, kind)
             why = REASON_TEXT.get(t.reply_reason or "", "")
             extra = f" ({why})" if why else ""
-            ppl = f", {t.reply_people} people still there" if t.reply_people else ""
+            ppl = f", {_people_text(t.reply_people)} still there" if t.reply_people else ""
             _text_team(db, team.id, wire.msg_sms(t.id, 0, "cc", "System", f"Task {t.id}: the person {what}{extra}{ppl}"))
 
 
 def _plain(t: m.RescueTask, team: Optional[m.Team]) -> str:
     """The same news for a keypad phone."""
     name = team.name if team else "A rescue team"
-    if t.question == "confirm":
+    answered = t.question_at and t.reply_at and t.reply_at >= t.question_at
+    if t.question == "confirm" and not answered:
         return "RESCUE: Have you been rescued? Reply YES, or NO and what is wrong."
-    if t.question == "see_team":
+    if t.question == "see_team" and not answered:
         return f"RESCUE: {name} is at your location and cannot find you. Reply YES if safe, or NO and where you are."
     return {"assigned": f"RESCUE: {name} is coming to you. Stay where you are, keep the phone on.",
             "en_route": f"RESCUE: {name} is on the way.", "on_scene": f"RESCUE: {name} is at your location.",
@@ -303,7 +323,7 @@ def citizen_state(db: Session, c: m.Citizen, em: Optional[m.Emergency]) -> Optio
     d = team_distance(db, t)
     msgs = []
     for x in messages(db, task_id=t.id, limit=5):
-        f = "me" if (x.sender == "citizen" and x.sender_id == c.id) else _from(x.sender)
+        f = "me" if (x.sender == "citizen" and x.sender_id == c.id) else ("system" if x.sender == "system" else _from(x.sender))
         msgs.append({"id": x.id, "f": f, "n": x.sender_name, "x": x.text, "at": x.at.isoformat()})
     answered = t.question_at is not None and t.reply_at is not None and t.reply_at >= t.question_at
     return {"id": t.id, "st": t.status, "tm": team.name if team else None, "tk": team.kind if team else None,
@@ -382,7 +402,7 @@ def citizen_uplink(db: Session, c: m.Citizen, em: Optional[m.Emergency], u: wire
                 why = REASON_TEXT.get(task.reply_reason or "", "")
                 post_message(db, "system", None, "System",
                              f"{c.name}: {'not rescued' if kind == 'rescued_no' else 'cannot see the team'}"
-                             f"{' - ' + why if why else ''}{f', {u.reply_people} people still there' if u.reply_people else ''}"
+                             f"{' - ' + why if why else ''}{f', {_people_text(u.reply_people)} still there' if u.reply_people else ''}"
                              f"{' - ' + note if note else ''}", source, task=task)
     if u.msg:
         if task is None:

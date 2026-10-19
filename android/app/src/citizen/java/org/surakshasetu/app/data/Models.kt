@@ -14,6 +14,7 @@ data class SyncState(
     val family: List<FamilyStatus>,        // "f": the other household members, during an emergency
     val v: Long,                           // CRC32 version, sent back as state_v
     val fromSms: Boolean = false,          // built from an "S2E" text, not from the server yet
+    val rescue: Rescue? = null,            // "t": my rescue task (data/Rescue.kt)
 ) {
     companion object {
         val EMPTY = SyncState(false, null, null, null, null, emptyList(), 0)
@@ -42,6 +43,7 @@ data class SyncState(
                 notice = nt?.let { Notice(it.optString("t"), it.str("at")) },
                 family = o.optJSONArray("f").objects().map { FamilyStatus(it.optString("n"), it.optString("s"), it.str("sh")?.let(::shelterName)) },
                 v = o.optLong("v", 0),
+                rescue = runCatching { Rescue.parse(o.optJSONObject("t")) }.getOrNull(),
             )
         }
     }

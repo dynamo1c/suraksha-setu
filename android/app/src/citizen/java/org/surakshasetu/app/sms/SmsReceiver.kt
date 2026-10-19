@@ -12,6 +12,7 @@ import org.surakshasetu.app.wire.Wire
  * Incoming SMS (needs RECEIVE_SMS; the app does NOT have to be the default SMS app).
  *  Citizen mode: texts from the gateway number only. "S2E ..." = emergency declared (switch to emergency
  *                mode with no data), "S2R ..." = route update (redraw the route),
+ *                "S2T ..." = my rescue's status, "S2M ..." = a message in my rescue's thread,
  *                anything else = a plain message from the command center (shown as a notification).
  *  Gateway mode: every text goes to GatewayMode (queued, forwarded to the server, reply sent back).
  */
@@ -31,6 +32,8 @@ class SmsReceiver : BroadcastReceiver() {
                 t.startsWith(Wire.SMS_ACK_PREFIX) -> repo.onAckSms(t)               // our help / safe text arrived
                 t.startsWith(Wire.SMS_EMERGENCY_PREFIX) -> repo.onEmergencySms(t)   // emergency declared: switch now
                 t.startsWith(Wire.SMS_DOWN_PREFIX) -> repo.onRouteSms(t)            // route changed
+                t.startsWith(Wire.SMS_TASK_PREFIX) -> repo.onTaskSms(t)             // my rescue: team assigned, have you been rescued? ...
+                t.startsWith(Wire.SMS_MSG_PREFIX) -> repo.onMsgSms(t)               // a message from my rescue team / command center
                 t.isNotBlank() -> repo.onGatewayText(t)
             }
         }

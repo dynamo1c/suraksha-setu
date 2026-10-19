@@ -5,7 +5,9 @@ import android.os.BatteryManager
 import android.os.SystemClock
 import android.util.Log
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.sync.Mutex
@@ -81,6 +83,80 @@ class Repo(private val ctx: Context) {
     /** Last known position for local-only use (outlook, map centre). Never sent outside an emergency. */
     private val _here = MutableStateFlow<Pair<Double, Double>?>(null)
     val here: StateFlow<Pair<Double, Double>?> = _here.asStateFlow()
+
+    // ---------- my rescue (docs/RESCUE_CONTRACT.md, data/Rescue.kt) ----------
+
+    /** SMS status / messages since the last synced state + my messages still on their way. */
+    private var overlay = RescueOverlay.parse(prefs.rescueOverlayJson)
+    private val _rescue = MutableStateFlow(mergeRescue(_state.value.rescue, overlay, prefs.rescueAnswered))
+    /** My rescue as the screens show it: synced state, SMS updates on top, my pending messages. */
+    val rescue: StateFlow<Rescue?> = _rescue.asStateFlow()
+
+    /** Answers the server refused ("too late to cancel: tell the team in a message"), shown once. */
+    private val _refusals = MutableSharedFlow<String>(extraBufferCapacity = 8)
+    val refusals: SharedFlow<String> = _refusals
+
+    private fun setOverlay(o: RescueOverlay) { overlay = o; prefs.rescueOverlayJson = o.toJson(); recomputeRescue() }
+
+    @Synchronized private fun recomputeRescue() {
+        val old = _rescue.value
+        val raw = mergeRescue(_state.value.rescue, overlay, null)
+        // The server (or an SMS) shows no open question any more: my answer arrived, forget it.
+        if (raw?.question == null && prefs.rescueAnswered != null) prefs.rescueAnswered = null
+        val new = mergeRescue(_state.value.rescue, overlay, prefs.rescueAnswered)
+        _rescue.value = new
+        if (new != null && new.status in FINAL_SHOWN && old?.status != new.status) prefs.helpActive = false
+        notifyRescue(old, new)
+    }
+
+    /** Notifications: a team assigned / on the way / here, a question, a closed rescue, a new message. */
+    private fun notifyRescue(old: Rescue?, new: Rescue?) {
+        if (new == null) return
+        val key = "${new.id}:${new.status}:${new.team}:${new.question}"
+        if (key != prefs.rescueNotified && (old?.id != new.id || old.status != new.status || old.team != new.team || old.question != new.question)) {
+            prefs.rescueNotified = key
+            val team = new.team ?: "A rescue team"
+            val away = new.distanceM?.let { " · ${if (it >= 1000) "%.1f km".format(it / 1000.0) else "$it m"} away" } ?: ""
+            when {
+                new.question == "confirm" -> Notifier.rescue(ctx, "Have you been rescued?", "$team marked you rescued. Open the app and answer Yes or No.")
+                new.question == "see_team" -> Notifier.rescue(ctx, "Can you see the rescue team?", "$team is at your location. Open the app and answer.")
+                else -> when (new.status) {
+                    "open" -> Notifier.rescue(ctx, "Help request received", "The command center has your request. A team will be assigned.")
+                    "assigned" -> Notifier.rescue(ctx, "Rescue team assigned", "$team${new.teamKind?.let { " ($it)" } ?: ""} is coming for you$away.")
+                    "en_route" -> Notifier.rescue(ctx, "Rescue team on the way", "$team is on the way$away.")
+                    "on_scene" -> Notifier.rescue(ctx, "Rescue team has arrived", "$team is at your location. Make yourself seen and heard.")
+                    "searching" -> Notifier.rescue(ctx, "The team is searching for you", "$team cannot see you. Shout, wave a light, or reply in the app.")
+                    "closed" -> Notifier.rescue(ctx, "Rescue complete", "You are marked safe. Stay with the team or go to your shelter.")
+                    "dismissed" -> Notifier.rescue(ctx, "Help request closed", "The team found no one at your location. Press NEED HELP again if you still need help.")
+                    "cancelled" -> Notifier.rescue(ctx, "Help request cancelled", "If you need help again, press NEED HELP.")
+                }
+            }
+        }
+        val m = new.messages.lastOrNull { (it.from == "team" || it.from == "cc") && it.id > prefs.rescueMsgNotified }
+        if (m != null) {
+            prefs.rescueMsgNotified = m.id
+            Notifier.rescueMessage(ctx, m.name.ifBlank { if (m.from == "team") "Rescue team" else "Command center" }, m.text)
+        }
+    }
+
+    /** Answer the team's question / cancel the help request. Wire REPLY over data, else SMS. */
+    suspend fun rescueReply(kind: Int, reason: Int = 0, people: Int = 0, note: String = ""): String {
+        val r = _rescue.value
+        r?.question?.let { prefs.rescueAnswered = "${r.id}:$it" }
+        queue.markReply(kind, reason, people, r?.id ?: 0, note.trim())
+        recomputeRescue()
+        return sent(flush(urgent = true))
+    }
+
+    /** A message for my rescue's thread (team + command center read it). */
+    suspend fun rescueMessage(text: String): String {
+        val t = text.trim().take(MSG_MAX)
+        if (t.isEmpty()) return "nothing"
+        queue.markMsg(t, _rescue.value?.id ?: 0)
+        val now = serverNowMs()
+        setOverlay(overlay.copy(mine = overlay.mine + RescueMsg(-now, "me", prefs.name, t, now, pending = true, taskId = _rescue.value?.id ?: 0)))
+        return sent(flush(urgent = true))
+    }
 
     /** Called after every state change (TrackingService / offline map / notifications react to it). */
     var onStateChanged: ((old: SyncState, new: SyncState) -> Unit)? = null
@@ -263,6 +339,7 @@ class Repo(private val ctx: Context) {
             if (clockAnchor == null || SystemClock.elapsedRealtime() - clockAnchor!!.second > 10 * 60_000L) fetchClock()
             val r = api.get("/api/citizens/sync", prefs.etag)
             if (r.code == 200) { applyState(r.body); prefs.etag = r.etag }
+            onSynced()
             prefs.lastSyncAt = System.currentTimeMillis()
             refreshLink(online = true)
             true
@@ -284,6 +361,7 @@ class Repo(private val ctx: Context) {
         try {
             val r = api.get("/api/citizens/sync?wait=$waitS&v=${_state.value.v}", prefs.etag, (waitS + 15) * 1000)
             if (r.code == 200) { applyState(r.body); prefs.etag = r.etag }
+            onSynced()
             prefs.lastSyncAt = System.currentTimeMillis()
             refreshLink(online = true); true
         } catch (e: Api.HttpError) {
@@ -292,11 +370,25 @@ class Repo(private val ctx: Context) {
         } catch (e: IOException) { refreshLink(online = false); false }
     }
 
+    /**
+     * The server answered (new state or 304 = unchanged): what it says is current, so a route or rescue
+     * status that came by SMS earlier is replaced by the synced one (an SMS is only a copy of it).
+     */
+    private fun onSynced() {
+        if (_smsRoute.value != null && _state.value.route != null) clearSmsRoute()
+        if (overlay.task != null || overlay.smsMsgs.isNotEmpty()) setOverlay(overlay.copy(task = null, smsMsgs = emptyList()))
+    }
+
     private fun applyState(json: String) {
         val new = runCatching { SyncState.parse(json) }.getOrElse { Log.w(TAG, "bad state", it); return }
         val old = _state.value
         prefs.stateJson = json
         _state.value = new
+        // The server's state is the truth: SMS status / messages are in it now; my messages it shows are delivered.
+        val now = serverNowMs()
+        setOverlay(overlay.copy(task = null, smsMsgs = emptyList(), mine = overlay.mine.filter { m ->
+            now - m.atMs < 3600_000 && new.rescue?.messages?.none { it.from == "me" && it.text == m.text } != false
+        }))
         // A newer synced route replaces a route that came by SMS.
         if (new.route != null && new.route.polyline != old.route?.polyline) clearSmsRoute()
         onStateChanged?.invoke(old, new)
@@ -377,25 +469,31 @@ class Repo(private val ctx: Context) {
                 Log.i(TAG, "no SMS receipt: resending via gateway #${prefs.gatewayIndex}")
             }
             var via = "nothing"
-            repeat(4) {                                   // a few packets at most per call
+            var dataDown = false
+            for (i in 0 until 4) {                        // a few packets at most per call
                 val u = queue.packet(_state.value.v, battery()) { (prefs.lastSeq + 1).also { prefs.lastSeq = it } }
                     ?: return@withLock via
-                try {
+                if (!dataDown) try {
                     val r = api.postBytes("/api/citizens/up", Wire.encodeUplink(u))
                     handleReply(JSONObject(r.body))
                     queue.ack(u.seq)
                     prefs.lastUpAt = System.currentTimeMillis(); prefs.lastUpVia = "data"
                     via = "data"
                     refreshLink(online = true)
+                    continue
                 } catch (e: Api.HttpError) {
                     when {
                         e.code == 401 -> { registrationLost(); return@withLock "queued" }
-                        e.code in 400..499 -> queue.ack(u.seq)     // a packet the server rejects will never pass: drop it
-                        else -> return@withLock trySms(u, urgent)  // 5xx: server trouble, try SMS
+                        e.code in 400..499 -> { queue.ack(u.seq); continue }   // a packet the server rejects will never pass: drop it
+                        else -> dataDown = true                                // 5xx: server trouble, try SMS
                     }
                 } catch (e: IOException) {
-                    return@withLock trySms(u, urgent)
+                    dataDown = true
                 }
+                // No data: this packet by SMS, then the next one (an SOS must not wait behind older fixes).
+                val r = trySms(u, urgent)
+                if (r != "sms") return@withLock if (via == "sms") "sms" else r
+                via = "sms"
             }
             via
         }
@@ -429,6 +527,12 @@ class Repo(private val ctx: Context) {
     /** Reply to an uplink: {a: acked seq, n: seconds to next fix, v: state version, s?: new state}. */
     private fun handleReply(o: JSONObject) {
         prefs.nextPingS = o.optInt("n", prefs.nextPingS)
+        // Refused answers / messages ("too late to cancel ..."): show them, and ask the question again.
+        o.optJSONArray("e")?.strings()?.filter { it.isNotBlank() }?.takeIf { it.isNotEmpty() }?.let { errs ->
+            prefs.rescueAnswered = null
+            recomputeRescue()
+            errs.forEach { _refusals.tryEmit(it) }
+        }
         o.optJSONObject("s")?.let {
             applyState(it.toString())
             prefs.etag = null                 // the next sync fetches the body once, then 304s again
@@ -441,6 +545,12 @@ class Repo(private val ctx: Context) {
     fun onAckSms(text: String): Boolean {
         val a = runCatching { Wire.parseAckSms(text.trim()) }.getOrElse { return false }
         if (queue.receipt(a.seq) || a.seq >= prefs.lastSeq - 8) prefs.lastReceiptAt = System.currentTimeMillis()
+        // My messages the receipt covered: delivered (no longer "sending..."), until the synced state shows them.
+        if (a.flags and Wire.F_MSG != 0) {
+            val waiting = queue.undeliveredMsgs()
+            val (left, done) = overlay.mine.partition { it.text in waiting }
+            if (done.isNotEmpty()) setOverlay(overlay.copy(mine = left, smsMsgs = overlay.smsMsgs + done.map { it.copy(pending = false) }))
+        }
         refreshLink()
         return true
     }
@@ -471,6 +581,24 @@ class Repo(private val ctx: Context) {
         prefs.etag = null
         _state.value = new
         onStateChanged?.invoke(old, new)
+        return true
+    }
+
+    /** "S2T ...": my rescue's status changed (team assigned, on the way, have you been rescued? ...). */
+    fun onTaskSms(text: String): Boolean {
+        val t = runCatching { Wire.parseTaskSms(text.trim()) }.getOrElse { return false }
+        setOverlay(overlay.copy(task = t))
+        return true
+    }
+
+    /** "S2M ...": a message in my rescue's thread from the team or the command center. */
+    fun onMsgSms(text: String): Boolean {
+        val m = runCatching { Wire.parseMsgSms(text.trim()) }.getOrElse { return false }
+        val msg = RescueMsg(m.msgId, if (m.sender == "citizen") "me" else m.sender, m.name, m.text, serverNowMs(), taskId = m.taskId)
+        // A message about a rescue this phone has not heard of yet: a team is on it.
+        val task = overlay.task ?: if (_state.value.rescue?.id == m.taskId) null else
+            org.surakshasetu.app.wire.TaskSms(m.taskId, "assigned", null, 0, if (m.sender == "team") m.name.substringBefore(" (") else "")
+        setOverlay(overlay.copy(task = task, smsMsgs = (overlay.smsMsgs + msg).takeLast(20)))
         return true
     }
 
@@ -542,6 +670,8 @@ class Repo(private val ctx: Context) {
     companion object {
         const val TAG = "SurakshaRepo"
         const val SMS_GAP_MS = 15 * 60_000L       // plain location reports by SMS at most every 15 min
+        const val MSG_MAX = 100                   // a thread message (fits one SMS with the packet header)
+        val FINAL_SHOWN = setOf("closed", "dismissed", "cancelled")
 
         /** Point in polygon ([lon, lat] ring), or within [marginM] of its edge (flat approximation, fine for a city). */
         fun insideOrNear(lat: Double, lon: Double, ring: List<DoubleArray>, marginM: Double): Boolean {

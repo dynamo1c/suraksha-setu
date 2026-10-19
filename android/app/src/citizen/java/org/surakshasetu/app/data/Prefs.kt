@@ -148,6 +148,34 @@ class Prefs(context: Context) {
         get() = p.getBoolean("help_active", false)
         set(v) = p.edit { putBoolean("help_active", v) }
 
+    /** When the help request was sent (server time ms): "Cancel help" is offered for 2 min. */
+    var helpSentAt: Long
+        get() = p.getLong("help_sent_at", 0)
+        set(v) = p.edit { putLong("help_sent_at", v) }
+
+    /** The rescue that a new NEED HELP replaced (finished or waiting for my yes): the card shows the new request instead. */
+    var helpSupersedes: Long
+        get() = p.getLong("help_supersedes", 0)
+        set(v) = p.edit { putLong("help_supersedes", v) }
+
+    /** Rescue status / messages that came by SMS, and my messages still on their way (data/Rescue.kt). */
+    var rescueOverlayJson: String?
+        get() = p.getString("rescue_overlay", null)
+        set(v) = p.edit { putString("rescue_overlay", v) }
+
+    /** "task:question" answered on this phone, so the prompt stays hidden while the answer travels. */
+    var rescueAnswered: String?
+        get() = p.getString("rescue_answered", null)
+        set(v) = p.edit { putString("rescue_answered", v) }
+
+    /** What the last rescue notification was about ("task:status:team", question, message id). */
+    var rescueNotified: String
+        get() = p.getString("rescue_notified", "")!!
+        set(v) = p.edit { putString("rescue_notified", v) }
+    var rescueMsgNotified: Long
+        get() = p.getLong("rescue_msg_notified", 0)
+        set(v) = p.edit { putLong("rescue_msg_notified", v) }
+
     /** Map legend expanded (normal-mode map); collapsed by default. */
     var legendOpen: Boolean
         get() = p.getBoolean("legend_open", false)
@@ -167,6 +195,7 @@ class Prefs(context: Context) {
     fun forgetRegistration() = p.edit {
         remove("token"); remove("citizen_id"); remove("group_code"); remove("state_json"); remove("etag")
         remove("last_seq"); remove("sms_route"); remove("reached_shelter"); remove("onboarded")
+        remove("rescue_overlay"); remove("rescue_answered"); remove("rescue_notified"); remove("rescue_msg_notified")
     }
 
     companion object {

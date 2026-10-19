@@ -144,6 +144,8 @@ fun EmergencyScreen(vm: MainViewModel, onNormal: () -> Unit) {
     val shelters by vm.shelters.collectAsStateWithLifecycle()
     val here by vm.here.collectAsStateWithLifecycle()
     val offline by vm.offline.collectAsStateWithLifecycle()
+    val rescue by vm.rescue.collectAsStateWithLifecycle()
+    var showThread by rememberSaveable { mutableStateOf(false) }
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     var dialog by rememberSaveable { mutableStateOf<String?>(null) }      // help | report
@@ -253,6 +255,14 @@ fun EmergencyScreen(vm: MainViewModel, onNormal: () -> Unit) {
             }
         }
 
+        // The team asks something ("Have you been rescued?"): bring the answer into view.
+        LaunchedEffect(rescue?.question, rescue?.status) {
+            if (rescue?.question != null || rescue?.status in setOf("on_scene", "searching")) {
+                if (stop == Stop.PEEK) go(Stop.HALF)
+                content.scrollTo(0)
+            }
+        }
+
         // ---------- map (behind everything) ----------
         val mapContent = remember(area, routePts, oldRoute, me, shelterId, shelterKind) {
             val pts = ArrayList<MapPoint>()
@@ -324,9 +334,21 @@ fun EmergencyScreen(vm: MainViewModel, onNormal: () -> Unit) {
                     contentAlignment = Alignment.Center) {
                     Box(Modifier.width(40.dp).height(4.dp).clip(RoundedCornerShape(2.dp)).background(P.faint))
                 }
+                RescueCard(rescue, vm.helpActive, vm.repo.prefs.helpSentAt, vm.repo.prefs.helpSupersedes, link.receiptAt,
+                    onReply = { k, reason, people, note -> vm.rescueReply(k, reason, people, note) },
+                    onOpenThread = { showThread = true })
                 notice?.let {
-                    Text(it, color = Color.Black, fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.bodyMedium,
-                        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(P.amber).padding(12.dp))
+                    // A fresh notice is the big amber banner; after 30 min it shrinks to one line (tap to read).
+                    val at = if (sr != null) sr.receivedAt else org.surakshasetu.app.data.isoMs(state.notice?.at)?.let { ms ->
+                        System.currentTimeMillis() - (vm.repo.serverNowMs() - ms) } ?: System.currentTimeMillis()
+                    val old = System.currentTimeMillis() - at > 30 * 60_000L
+                    var open by remember(it) { mutableStateOf(false) }
+                    if (old && !open) Text("${it.substringBefore(":").take(40)} · ${timeAgo(at)} · tap to read", color = P.amber,
+                        style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(P.amberSoft).clickable { open = true }
+                            .padding(horizontal = 12.dp, vertical = 8.dp))
+                    else Text(it, color = Color.Black, fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.bodyMedium,
+                        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(P.amber).clickable { open = false }.padding(12.dp))
                 }
                 if (state.fromSms) Text("Emergency alert received by SMS. Details load when the network returns.", color = Color.Black,
                     style = MaterialTheme.typography.bodySmall,
@@ -377,6 +399,8 @@ fun EmergencyScreen(vm: MainViewModel, onNormal: () -> Unit) {
         }
         SnackbarHost(snackbar, Modifier.align(Alignment.TopCenter).offset { IntOffset(0, snackY) }.padding(horizontal = 12.dp))
     }
+
+    rescue?.takeIf { showThread }?.let { r -> RescueThread(r, onSend = { vm.rescueMessage(it) }, onClose = { showThread = false }) }
 
     when (dialog) {
         "help" -> HelpFlow(onDismiss = { dialog = null }) { what, people, note -> dialog = null; vm.help(what, people, note) }
@@ -567,7 +591,7 @@ private fun HelpFlow(onDismiss: () -> Unit, onSend: (String, Int, String) -> Uni
 }
 
 @Composable
-private fun Stepper(value: Int, onChange: (Int) -> Unit) {
+internal fun Stepper(value: Int, onChange: (Int) -> Unit) {
     Row(verticalAlignment = Alignment.CenterVertically) {
         StepBtn("−") { onChange((value - 1).coerceAtLeast(1)) }
         Text("$value", style = MaterialTheme.typography.headlineMedium, color = P.ink, modifier = Modifier.width(64.dp), textAlign = TextAlign.Center)

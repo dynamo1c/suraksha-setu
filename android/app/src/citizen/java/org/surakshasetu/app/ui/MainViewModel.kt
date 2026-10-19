@@ -21,6 +21,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import org.surakshasetu.app.App
 import org.surakshasetu.app.R
+import org.surakshasetu.app.data.Replies
 import org.surakshasetu.app.data.Repo
 import org.surakshasetu.app.map.OfflineMaps
 
@@ -46,6 +47,7 @@ class MainViewModel : ViewModel() {
     val smsRoute = repo.smsRoute
     val shelters = repo.shelters
     val here = repo.here
+    val rescue = repo.rescue
     val offline = OfflineMaps.status
 
     /** Home "Show on map": the Map tab centres on this shelter and opens its card once. */
@@ -78,6 +80,17 @@ class MainViewModel : ViewModel() {
                 if (moved) { last = h; repo.fetchOutlook(); repo.fetchArea() }
             }
         }
+        // My rescue finished (rescued / closed by the team / cancelled): the "help sent" chip goes.
+        viewModelScope.launch {
+            var prev = repo.rescue.value?.let { it.id to it.status }
+            repo.rescue.collect { r ->
+                // only when it BECOMES final: an old finished rescue must not hide a new help request
+                if (r != null && r.status in Repo.FINAL_SHOWN && prev != (r.id to r.status)) helpActive = false
+                prev = r?.let { it.id to it.status }
+            }
+        }
+        // The server refused an answer or message: say why ("too late to cancel: tell the team in a message").
+        viewModelScope.launch { repo.refusals.collect { say("Not done: $it", error = true) } }
     }
 
     // ---------- registration / onboarding ----------
@@ -187,6 +200,8 @@ class MainViewModel : ViewModel() {
     private fun via(v: String, data: Int, sms: Int, queued: Int) = s(when (v) { "data" -> data; "sms" -> sms; else -> queued })
 
     fun help(what: String, people: Int, note: String) = viewModelScope.launch {
+        repo.prefs.helpSentAt = System.currentTimeMillis()
+        repo.prefs.helpSupersedes = repo.rescue.value?.takeIf { it.status in Repo.FINAL_SHOWN || it.status == "awaiting_confirm" }?.id ?: 0
         val v = repo.help(what, people, note)
         helpActive = true; repo.prefs.helpActive = true
         say(via(v, R.string.msg_help_data, R.string.msg_help_sms, R.string.msg_help_queued), error = v == "queued")
@@ -200,6 +215,25 @@ class MainViewModel : ViewModel() {
 
     fun reached(shelterId: Long) = viewModelScope.launch {
         say(via(repo.reached(shelterId), R.string.msg_reached_data, R.string.msg_reached_sms, R.string.msg_reached_queued))
+    }
+
+    // ---------- my rescue ----------
+
+    /** Answer "Have you been rescued?" / "Can you see the team?", or cancel the help request. */
+    fun rescueReply(kind: Int, reason: Int = 0, people: Int = 0, note: String = "") = viewModelScope.launch {
+        val v = repo.rescueReply(kind, reason, people, note)
+        if (kind == Replies.CANCEL || kind == Replies.RESCUED_YES) { helpActive = false; repo.prefs.helpActive = false }
+        say(when (v) {
+            "data" -> "Answer sent. The team and the command center can see it."
+            "sms" -> "Answer sent by SMS. Waiting for the receipt."
+            else -> "No network. Your answer is saved and goes out as soon as it can."
+        }, error = v == "queued")
+    }
+
+    fun rescueMessage(text: String) = viewModelScope.launch {
+        val v = repo.rescueMessage(text)
+        if (v == "queued") say("No network. The message goes out as soon as it can.", error = true)
+        else if (v == "sms") say("Message sent by SMS.")
     }
 
     fun report(kind: Int, people: Int, note: String) = viewModelScope.launch {

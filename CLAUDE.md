@@ -500,6 +500,20 @@ Known gaps / to do:
   "Shelter #116" / the OLD shelter's name in the notification → name taken from the gateway's plain-text notice
   (prefs.smsShelterName); the offline pack is refetched whenever the synced shelter changes. Test road block 14 is
   still active on emergency 13.
+- 19 Oct evening **rescue workflow tested on real phones** (docs/RESCUE_WORKFLOW.md, RESCUE_CONTRACT.md). Backend c68f656 +
+  dashboard 5d69c2a (Rescue.jsx: lifecycle, teams, threads, timeline) + citizen app (data/Rescue.kt: sync "t", S2T/S2M overlay,
+  pending messages; ui/RescuePanel.kt: rescue card with progress, YES/NO + reason dialog, cancel within 2 min, thread with quick
+  replies; UplinkQueue REPLY/MSG fields + several SMS packets awaiting receipts; notifications per status/question/message;
+  testCitizen RescueTest → Kotlin citizen 30 tests). Rescue team app = flavor `rescue` on branch claude/rescue-app-5b0784
+  (worktree .claude/worktrees/rescue-app-5b0784; build `gradlew assembleRescueDebug` there, NOT merged into main yet).
+  Real-phone run: Moto = gateway + rescue app (team Alpha, code from POST /api/teams), Samsung = citizen. Data path: assign →
+  on the way → on scene → nobody found → citizen "can't see team: trapped inside" → team alert, dismiss locked → rescued →
+  citizen YES → closed, team available, citizen marked safe. SMS path (Samsung tunnel removed): HELP by SMS + S2A → task in
+  ~2 s → S2T assigned → citizen MSG by SMS + receipt → team reply as S2M → S2T "have you been rescued?" → YES by SMS → closed
+  + S2T closed back. Fixed on the way: API container is built, not mounted (`docker compose up -d --build api` after backend
+  edits); sessions have autoflush=False so team status counted stale tasks; SOS waited behind an older plain-fix packet;
+  one awaiting slot overwrote receipts; SMS route banner never cleared on 304; old route notices now shrink after 30 min.
+  rescue_e2e.py (scratchpad) still 34/34. Task #45 (the user's own SOS) was used for the live test and is closed.
 - Dashboard map canvas does not repaint while the browser pane is hidden, so screenshots of the map can be stale; verify map state with `window.__map` (dev) / queryRenderedFeatures instead.
 
 ## Schedule (deadline 24 Oct)

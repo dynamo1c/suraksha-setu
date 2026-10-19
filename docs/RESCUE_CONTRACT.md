@@ -117,3 +117,13 @@ Gradle product flavors in `android/app`: `citizen` (applicationId `org.surakshas
 `data/Api.kt`, `data/UplinkQueue.kt`, `sms/SmsSender.kt`, `map/AppMap.kt` + `MapIcons.kt` +
 `WeatherField.kt`, `ui/theme/`, resources and permissions. `src/citizen` has the citizen app (with the SMS
 gateway mode); `src/rescue` the team app. Build: `gradlew assembleCitizenDebug assembleRescueDebug`.
+
+## Changes found while building and testing (19 Oct)
+
+- `rescued_no` puts the task back to **assigned with the same team** (priority +50), not to `open`.
+- `dismiss_allowed` is not part of the team state's `v` (it changes with time only): the team app counts down locally with the same rule (searching + see_team + deadline passed + no reply since the question).
+- `/api/team/up` and `/api/citizens/up` answer `e: [text, ...]` for refused actions / replies ("too late to cancel: tell the team in a message"). Over SMS a team gets `S2A` + `S2M` from "System" starting "Not done: ...".
+- Thread messages from the server itself have sender `system` (citizen state `f: "system"`); they are never texted to citizens.
+- The person's own answer (rescued yes/no, see team yes/no, cancel, a shelter check-in) is confirmed back with an `S2T` to a phone last heard by SMS, so an offline phone learns "closed" / "kept open". An answered question is sent as question 0 (not asked again).
+- Several `S2T` for one task queued within seconds (an official acting for a team by radio): only the newest is sent; older unclaimed ones are marked `expired`.
+- Citizen app: a phone keeps several flagged SMS packets waiting for their own `S2A` (a receipt matches the newest packet whose seq range holds it); after one packet leaves by SMS the next one follows in the same send (an SOS never waits behind older location fixes).

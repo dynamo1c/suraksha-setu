@@ -113,23 +113,23 @@ def citizen_reply(t: TaskView, reply: str, now: datetime, sos_at: Optional[datet
     if reply == "cancel_sos":
         if s not in (OPEN, ASSIGNED) or (sos_at is not None and now - sos_at > CANCEL_WINDOW):
             return _no(t, "too late to cancel: tell the team in a message", reply)
-        return Outcome(True, CANCELLED, "cancel_sos", resolve_sos=True, notify=["team", "cc"])
+        return Outcome(True, CANCELLED, "cancel_sos", resolve_sos=True, notify=["team", "cc", "citizen"])
     if reply in ("rescued_yes", "see_team_yes"):
-        return Outcome(True, CLOSED, reply, resolve_sos=True, mark_safe=True, notify=["team", "cc"])
+        return Outcome(True, CLOSED, reply, resolve_sos=True, mark_safe=True, notify=["team", "cc", "citizen"])
     if reply == "rescued_no":
         # The team is still nearby: it keeps the task (or it goes back to the queue if none), at the top.
-        return Outcome(True, ASSIGNED if t.team else OPEN, reply, boost=BOOST_NO, notify=["team", "cc"])
+        return Outcome(True, ASSIGNED if t.team else OPEN, reply, boost=BOOST_NO, notify=["team", "cc", "citizen"])
     if reply == "see_team_no":
         # "I can't see the team": the team keeps searching, and may no longer dismiss.
         # The question stays on record (its time is what blocks a dismissal); the phone stops asking it.
-        return Outcome(True, SEARCHING if s == SEARCHING else s, reply, keep_question=True, notify=["team", "cc"])
+        return Outcome(True, SEARCHING if s == SEARCHING else s, reply, keep_question=True, notify=["team", "cc", "citizen"])
     return _no(t, f"unknown reply {reply}", reply)
 
 
 def checked_in(t: TaskView) -> Optional[Outcome]:
     """A check-in at a shelter counts as confirmation for a task waiting for it."""
     if t.status in (AWAITING, ON_SCENE, SEARCHING):
-        return Outcome(True, CLOSED, "checked_in", resolve_sos=True, notify=["team", "cc"])
+        return Outcome(True, CLOSED, "checked_in", resolve_sos=True, notify=["team", "cc", "citizen"])
     return None
 
 
