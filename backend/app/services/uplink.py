@@ -14,7 +14,7 @@ from .. import models as m
 from ..core import stranded as st
 from ..core import wire
 from ..core.geo import point_in_polygon
-from . import clock, engine, jobs, live
+from . import clock, engine, jobs, live, rescue
 from .geom import point_wkt, to_latlon, to_ring
 from .scope import SCOPE_M
 
@@ -43,6 +43,9 @@ def sync_state(db: Session, c: m.Citizen, em: Optional[m.Emergency]) -> dict:
                       "sn": (a.route_streets or [])[:6]}
         if a and a.notice:
             s["nt"] = {"t": a.notice, "at": a.notice_at.isoformat() if a.notice_at else None}
+        t = rescue.citizen_state(db, c, em)      # the person's rescue: team, distance, question, thread
+        if t is not None:
+            s["t"] = t
         if c.group_id is not None:              # household statuses (only members, only during the emergency)
             from .citizen_info import family_statuses
             s["f"] = [{"n": x["name"], "s": x["s"], "sh": x["shelter"]} for x in family_statuses(db, c, em) if not x["me"]]
@@ -55,6 +58,8 @@ def handle(db: Session, c: m.Citizen, u: wire.Uplink, source: str) -> dict:
     em = engine.active_emergency(db)
     duplicate = u.seq != 0 and u.seq <= (c.uplink_seq or 0)
     stored, checkin = 0, None
+    errors: list[str] = []
+    c.last_via = "sms" if source == "sms" else "data"
     if not duplicate:
         if em is not None:
             ring = to_ring(em.zone) if em.zone is not None else None
@@ -71,6 +76,13 @@ def handle(db: Session, c: m.Citizen, u: wire.Uplink, source: str) -> dict:
             if u.at_shelter and db.get(m.Shelter, u.at_shelter):
                 db.add(m.CheckIn(emergency_id=em.id, citizen_id=c.id, shelter_id=u.at_shelter, method="confirm", at=clock.now()))
         report = _store_report(db, c, em, u, source) if u.report else None
+        if em is not None:
+            if checkin or u.at_shelter:
+                rescue.on_checkin(db, c)             # a shelter check-in confirms a rescue waiting for it
+            if stored:
+                rescue.on_heard(db, c, em, clock.now(), sheltered=bool(checkin) or c.id in engine.checked_in(db, em))
+            if u.reply or u.msg:
+                errors = rescue.citizen_uplink(db, c, em, u, source)
         if u.seq:
             c.uplink_seq = u.seq
         db.add(c)
@@ -80,6 +92,7 @@ def handle(db: Session, c: m.Citizen, u: wire.Uplink, source: str) -> dict:
             if u.sos:
                 live.publish("sos", {"citizen_id": c.id, "name": c.name, "note": u.note,
                                      "lat": last.lat if last else None, "lon": last.lon if last else None, "via": source})
+                jobs.detect_soon()                   # the rescue task appears within seconds, not at the next minute
             if u.safe:
                 live.publish("safe", {"citizen_id": c.id, "via": source})
             if checkin or u.at_shelter:
@@ -96,6 +109,8 @@ def handle(db: Session, c: m.Citizen, u: wire.Uplink, source: str) -> dict:
     out = {"a": u.seq, "n": _next_ping(db, em, c, u), "v": state["v"]}
     if duplicate:
         out["dup"] = True
+    if errors:
+        out["e"] = errors
     if u.state_v != state["v"]:
         out["s"] = state
     return out

@@ -19,7 +19,7 @@ from .. import models as m
 from ..core.geo import point_in_polygon
 from ..db import SessionLocal, get_db
 from ..core import wire
-from ..services import citizen_info, clock, engine, live, routing, scope, uplink
+from ..services import citizen_info, clock, engine, live, rescue, routing, scope, uplink
 from ..services.geom import to_geojson_polygon, to_latlon, to_ring
 from ..config import settings
 from .common import EMERGENCY_CONTACTS, current_citizen
@@ -336,6 +336,8 @@ def confirm_checkin(shelter_id: int, c: m.Citizen = Depends(current_citizen),
     if not em or not db.get(m.Shelter, shelter_id):
         raise HTTPException(404, "no active emergency or shelter")
     db.add(m.CheckIn(emergency_id=em.id, citizen_id=c.id, shelter_id=shelter_id, method="confirm", at=clock.now()))
+    db.flush()
+    rescue.on_checkin(db, c)
     db.commit()
     live.publish("checkin", {"citizen_id": c.id, "shelter_id": shelter_id})
     return {"ok": True}

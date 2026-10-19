@@ -30,6 +30,39 @@ def rebalance_now(reason: str) -> None:
         db.close()
 
 
+_detect_timer: threading.Timer | None = None
+
+
+def detect_now() -> None:
+    db = SessionLocal()
+    try:
+        em = engine.active_emergency(db)
+        if em:
+            live.publish("rescue", engine.run_detector(db, em))
+    except Exception:
+        log.exception("detector run failed")
+    finally:
+        db.close()
+
+
+def detect_soon(delay_s: float = DEBOUNCE_S) -> None:
+    """One detector run a moment from now (an SOS just came in), however many ask meanwhile."""
+    global _detect_timer
+    with _lock:
+        if _detect_timer is not None and _detect_timer.is_alive():
+            return
+
+        def run():
+            global _detect_timer
+            with _lock:
+                _detect_timer = None
+            detect_now()
+
+        _detect_timer = threading.Timer(delay_s, run)
+        _detect_timer.daemon = True
+        _detect_timer.start()
+
+
 def rebalance_soon(reason: str, delay_s: float = DEBOUNCE_S) -> None:
     """One allocation run a moment from now, however many callers ask meanwhile (e.g. 100 phones
     sending their first fix right after a declaration cause one run, not 100)."""

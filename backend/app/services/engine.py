@@ -6,7 +6,7 @@ core (allocator, stranded detector, reconciliation) and writes results back.
 from __future__ import annotations
 
 from collections import defaultdict
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Optional
 
 from sqlalchemy import func, select, text
@@ -14,6 +14,7 @@ from sqlalchemy.orm import Session
 
 from .. import models as m
 from ..core import allocator as al
+from ..core import rescue as rr
 from ..core import stranded as st
 from ..core.geo import LatLon, centroid, haversine_m, point_in_polygon
 from ..core.reconciliation import reconcile
@@ -144,7 +145,7 @@ def person_statuses(db: Session, em: m.Emergency, zones: list[st.HazardZone]) ->
             dwell_in_hazard_s=st.dwell_time_s([(t, loc) for t, loc, _ in hist[-50:]], zones) if hist else 0.0,
             checked_in=c.id in inside,
             marked_safe=_active_flag(c.marked_safe_at, c.sos_at, em, now),
-            sos=_active_flag(c.sos_at, c.marked_safe_at, em, now),
+            sos=_active_flag(c.sos_at, c.marked_safe_at, em, now) and not (c.sos_handled_at and c.sos_handled_at >= c.sos_at),
             group_id=str(c.group_id) if c.group_id else None,
         ))
     return people
@@ -262,6 +263,8 @@ def record_ping(db: Session, em: m.Emergency, c: m.Citizen, lat: float, lon: flo
             ci = m.CheckIn(emergency_id=em.id, citizen_id=c.id, shelter_id=s.id, method="auto", at=sent_at)
             db.add(ci)
             db.flush()
+            from . import rescue
+            rescue.on_checkin(db, c)                  # arriving at a shelter confirms a rescue waiting for it
     if commit:
         db.commit()
     return ci
@@ -275,12 +278,26 @@ def run_detector(db: Session, em: m.Emergency) -> dict:
     now = clock.now()
     assessments = st.assess_all(people, zones, now)
 
-    # People already in a task a team has picked up are not re-clustered.
+    # People a team is handling are not re-clustered. People whose rescue was closed, dismissed or
+    # cancelled are left alone until they are heard from again (a new fix or a new SOS): finishing a
+    # task must not make the next run create it again.
     taken = set()
     for t in db.scalars(select(m.RescueTask).where(
             m.RescueTask.emergency_id == em.id, m.RescueTask.kind == "cluster",
-            m.RescueTask.status.in_(("assigned", "en_route")))).all():
+            m.RescueTask.status.in_(rr.WITH_TEAM))).all():
         taken.update(str(x) for x in t.citizen_ids)
+    heard = {p.id: p.last_ping_at for p in people}
+    finished = db.scalars(select(m.RescueTask).where(
+        m.RescueTask.emergency_id == em.id, m.RescueTask.kind == "cluster", m.RescueTask.status.in_(rr.FINAL),
+        m.RescueTask.closed_at.is_not(None), m.RescueTask.closed_at >= now - timedelta(hours=24))).all()
+    if finished:
+        sos_at = dict(db.execute(select(m.Citizen.id, m.Citizen.sos_at).where(
+            m.Citizen.id.in_({x for t in finished for x in t.citizen_ids}))).all())
+        for t in finished:
+            for x in t.citizen_ids:
+                h, s = heard.get(str(x)), sos_at.get(x)
+                if (h is None or h <= t.closed_at) and (s is None or s <= t.closed_at):
+                    taken.add(str(x))
 
     # Open (unclaimed) suggestions are recomputed each run, but a task that still holds
     # mostly the same people keeps its id, so the dashboard never loses a task under the
@@ -301,7 +318,14 @@ def run_detector(db: Session, em: m.Emergency) -> dict:
         row.outage_area, row.reasons, row.updated_at = t.outage_area, t.reasons, now
         db.add(row)
     for row in open_rows.values():
-        db.delete(row)
+        # Nobody in it is flagged any more. A task with a history (messages, a team, replies) is closed
+        # with a note instead of deleted, so its thread and timeline are kept.
+        if db.scalar(select(m.TaskEvent.id).where(m.TaskEvent.task_id == row.id).limit(1)) is not None:
+            row.status, row.closed_at, row.updated_at = rr.CLOSED, now, now
+            db.add(m.TaskEvent(task_id=row.id, at=now, actor="system", kind="resolved",
+                               data={"reason": "no one in it is flagged any more"}))
+        else:
+            db.delete(row)
     _tag_presence(db, em, people, zones, now)
     sweeps = _zone_sweeps(db, em, people, zones, now)
     db.commit()
@@ -344,7 +368,7 @@ def _zone_sweeps(db: Session, em: m.Emergency, people: list[st.PersonStatus], zo
              for z in db.scalars(select(m.HazardZone).where(m.HazardZone.emergency_id == em.id)).all()}
     rows = {t.hazard_zone_id: t for t in db.scalars(select(m.RescueTask).where(
         m.RescueTask.emergency_id == em.id, m.RescueTask.kind == "zone",
-        m.RescueTask.status.in_(("open", "assigned", "en_route")))).all()}
+        m.RescueTask.status.in_(rr.ACTIVE))).all()}
     found = st.zone_sweeps(people, zones, names)
     for s in found:
         row = rows.pop(int(s.zone_id), None)

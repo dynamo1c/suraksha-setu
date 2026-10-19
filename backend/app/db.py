@@ -22,6 +22,25 @@ def get_db():
 # Small in-place upgrades for databases created by an older version. create_all() only
 # creates missing tables, not missing columns/indexes. Each statement must be idempotent.
 UPGRADES = [
+    # rescue lifecycle (19 Oct): tables teams / team_members / task_events / messages come from create_all
+    "ALTER TABLE rescue_tasks ALTER COLUMN status TYPE varchar(20)",
+    "ALTER TABLE citizens ADD COLUMN IF NOT EXISTS last_via varchar(5)",
+    "ALTER TABLE rescue_tasks ADD COLUMN IF NOT EXISTS team_id integer REFERENCES teams(id)",
+    "ALTER TABLE rescue_tasks ADD COLUMN IF NOT EXISTS question varchar(10)",
+    "ALTER TABLE rescue_tasks ADD COLUMN IF NOT EXISTS question_at timestamptz",
+    "ALTER TABLE rescue_tasks ADD COLUMN IF NOT EXISTS question_deadline timestamptz",
+    "ALTER TABLE rescue_tasks ADD COLUMN IF NOT EXISTS reply varchar(14)",
+    "ALTER TABLE rescue_tasks ADD COLUMN IF NOT EXISTS reply_reason varchar(20)",
+    "ALTER TABLE rescue_tasks ADD COLUMN IF NOT EXISTS reply_people integer NOT NULL DEFAULT 0",
+    "ALTER TABLE rescue_tasks ADD COLUMN IF NOT EXISTS reply_at timestamptz",
+    "ALTER TABLE rescue_tasks ADD COLUMN IF NOT EXISTS reply_by integer",
+    "ALTER TABLE rescue_tasks ADD COLUMN IF NOT EXISTS rescued_count integer NOT NULL DEFAULT 0",
+    "ALTER TABLE rescue_tasks ADD COLUMN IF NOT EXISTS dropoff_shelter_id integer",
+    "ALTER TABLE rescue_tasks ADD COLUMN IF NOT EXISTS dismiss_reason varchar(160)",
+    "ALTER TABLE rescue_tasks ADD COLUMN IF NOT EXISTS closed_at timestamptz",
+    "ALTER TABLE rescue_tasks ADD COLUMN IF NOT EXISTS priority_boost double precision NOT NULL DEFAULT 0",
+    "ALTER TABLE rescue_tasks ADD COLUMN IF NOT EXISTS reopened integer NOT NULL DEFAULT 0",
+    "CREATE INDEX IF NOT EXISTS ix_rescue_tasks_team_id ON rescue_tasks (team_id)",
     "ALTER TABLE sms_outbox ADD COLUMN IF NOT EXISTS claimed_by varchar(16)",
     "ALTER TABLE sms_outbox ADD COLUMN IF NOT EXISTS claimed_at timestamptz",
     "ALTER TABLE rescue_tasks ADD COLUMN IF NOT EXISTS kind varchar(8) NOT NULL DEFAULT 'cluster'",

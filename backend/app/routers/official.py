@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import logging
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Optional
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Response
@@ -20,7 +20,8 @@ from ..core import wire
 from ..core.geo import point_in_polygon
 from ..config import settings
 from ..db import get_db
-from ..services import citizen_info, clock, engine, live, memo, routing, scenario, scope
+from ..services import citizen_info, clock, engine, live, memo, rescue, routing, scenario, scope
+from ..core import rescue as rescue_rules
 from ..services.geom import circle_wkt, point_wkt, polygon_wkt, to_geojson_line, to_geojson_polygon, to_latlon
 from ..services.reroute import linestring_wkt
 from .common import OFFICIAL, detect_in_background, rebalance_in_background
@@ -726,8 +727,8 @@ def update_road(rid: int, status: str, bg: BackgroundTasks, db: Session = Depend
 # ---------- operations ----------
 
 class TaskPatch(BaseModel):
-    status: Optional[str] = Field(default=None, pattern="^(open|assigned|en_route|done|false_alarm)$")
-    team: Optional[str] = None
+    """Notes only: status changes go through POST /ops/rescue-tasks/{id}/act (routers/rescue.py),
+    so every change follows the rescue rules and the people are told."""
     notes: Optional[str] = None
 
 
@@ -757,20 +758,34 @@ def rescue_tasks(include_done: bool = False, db: Session = Depends(get_db)):
     em = _need_emergency(db)
     q = select(m.RescueTask).where(m.RescueTask.emergency_id == em.id)
     if not include_done:
-        q = q.where(m.RescueTask.status.not_in(("done", "false_alarm")))
+        # active tasks, plus the ones finished in the last hour (the dashboard shows how they ended)
+        q = q.where(m.RescueTask.status.in_(rescue_rules.ACTIVE) | (m.RescueTask.closed_at >= clock.now() - timedelta(hours=1)))
     info = {cid: (name, phone, gid) for cid, name, phone, gid in db.execute(
         select(m.Citizen.id, m.Citizen.name, m.Citizen.phone, m.Citizen.group_id)).all()}
     out = []
-    for t in db.scalars(q.order_by(m.RescueTask.priority.desc())).all():
+    teams = {x.id: x for x in db.scalars(select(m.Team)).all()}
+    unread = dict(db.execute(select(m.Message.task_id, func.count()).where(m.Message.task_id.is_not(None),
+                                                                            m.Message.sender != "cc")
+                             .group_by(m.Message.task_id)).all())
+    for t in db.scalars(q.order_by((m.RescueTask.priority + m.RescueTask.priority_boost).desc())).all():
         lat, lon = to_latlon(t.location)
         units = {f"g:{info[c][2]}" if c in info and info[c][2] else f"c:{c}" for c in t.citizen_ids}
-        out.append({"id": t.id, "lat": lat, "lon": lon, "priority": t.priority, "max_score": t.max_score,
+        tm = teams.get(t.team_id)
+        out.append({"id": t.id, "lat": lat, "lon": lon, "priority": round((t.priority or 0) + (t.priority_boost or 0), 1),
+                    "max_score": t.max_score,
                     "households": len(units),
                     "people": [{"id": c, "name": info.get(c, (None,))[0], "phone": info.get(c, (None, None))[1]}
                                for c in t.citizen_ids],
                     "outage_area": t.outage_area, "reasons": t.reasons, "status": t.status, "team": t.team,
                     "notes": t.notes, "updated_at": t.updated_at,
-                    "kind": t.kind, "hazard_zone_id": t.hazard_zone_id, "teams": t.teams})
+                    "kind": t.kind, "hazard_zone_id": t.hazard_zone_id, "teams": t.teams,
+                    "team_id": t.team_id, "team_info": {"id": tm.id, "name": tm.name, "kind": tm.kind} if tm else None,
+                    "question": t.question, "question_deadline": t.question_deadline,
+                    "dismiss_allowed": rescue_rules.dismiss_allowed(rescue.view(t), clock.now()),
+                    "reply": {"kind": t.reply, "reason": t.reply_reason, "people_left": t.reply_people, "at": t.reply_at}
+                    if t.reply else None, "rescued_count": t.rescued_count, "dropoff_shelter_id": t.dropoff_shelter_id,
+                    "dismiss_reason": t.dismiss_reason, "closed_at": t.closed_at, "reopened": t.reopened,
+                    "messages": unread.get(t.id, 0)})
     return out
 
 

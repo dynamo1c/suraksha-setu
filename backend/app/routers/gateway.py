@@ -17,7 +17,7 @@ from ..core import sms, wire
 from ..core import stranded as st
 from ..core.allocator import UNSAFE_HAZARD
 from ..db import get_db
-from ..services import clock, engine, live, uplink
+from ..services import clock, engine, jobs, live, rescue, uplink
 from ..services.geom import circle_wkt, point_wkt, to_latlon
 from .common import OFFICIAL, rebalance_in_background
 
@@ -63,6 +63,15 @@ def sms_inbound(body: SmsIn, db: Session = Depends(get_db)):
     cmd = sms.parse(body.body)
     em = engine.active_emergency(db)
     c = db.scalars(select(m.Citizen).where(m.Citizen.phone == phone)).first()
+    if c is not None:
+        c.last_via = "sms"
+        # YES / NO <text> / MSG <text> from a keypad phone whose rescue is going on
+        answer = rescue.keypad_reply(db, c, em, body.body)
+        if answer is not None:
+            db.add(m.SmsLog(at=clock.now(), phone=phone, body=body.body[:320], kind="RESCUE", reply=answer, citizen_id=c.id))
+            db.commit()
+            live.publish("sms", {"kind": "RESCUE", "phone": phone})
+            return {"kind": "RESCUE", "reply": answer, "replies": [answer]}
 
     # Feature-phone users may never have registered: create a minimal record so they can be tracked.
     if c is None and cmd.kind in {"HELP", "SAFE", "SHELTER", "PING"}:
@@ -79,6 +88,7 @@ def sms_inbound(body: SmsIn, db: Session = Depends(get_db)):
     elif cmd.kind == "HELP" and c:
         c.sos_at, c.sos_note = clock.now(), f"[SMS] {cmd.text}"
         db.commit()
+        jobs.detect_soon()
         live.publish("sos", {"citizen_id": c.id, "name": c.name, "phone": phone, "note": cmd.text, "via": "sms"})
     elif cmd.kind == "SAFE" and c:
         c.marked_safe_at = clock.now()
@@ -107,6 +117,21 @@ def sms_inbound(body: SmsIn, db: Session = Depends(get_db)):
     return {"kind": cmd.kind, "reply": reply, "replies": [reply] if reply else []}
 
 
+def _team_sms(db: Session, mem: m.TeamMember, u: wire.Uplink, body: str) -> dict:
+    """A rescue team phone with no data: its packet goes to the team handler. A receipt comes back for
+    an action or a message, and any refusal ("wait for a reply: 6 min left") as a message."""
+    out = rescue.team_uplink(db, mem, u, "sms")
+    replies = []
+    if u.action or u.msg:
+        replies.append(wire.ack_sms(u.seq, (wire.F_ACTION if u.action else 0) | (wire.F_MSG if u.msg else 0)))
+    for e in out.get("e", []):
+        replies.append(wire.msg_sms(u.action_task or u.msg_task, 0, "cc", "System", f"Not done: {e}"))
+    db.add(m.SmsLog(at=clock.now(), phone=mem.phone, body=body[:320], kind="TEAM", reply=" | ".join(replies)[:320] or None))
+    db.commit()
+    live.publish("sms", {"kind": "TEAM", "phone": mem.phone})
+    return {"kind": "TEAM", "reply": replies[0] if replies else None, "replies": replies, "ack": out["a"]}
+
+
 def _wire_sms(body: SmsIn, phone: str, db: Session) -> dict:
     """A Wire v1 packet sent by the app as SMS ("S2 <base64url>") when it has no data at all.
     The reply (sent back by the gateway phone) is a one-SMS route update, only if it changed."""
@@ -117,12 +142,17 @@ def _wire_sms(body: SmsIn, phone: str, db: Session) -> dict:
         u, kind, err = None, "BADWIRE", str(e)
     else:
         kind, err = "WIRE", None
+        mem = db.scalars(select(m.TeamMember).where(m.TeamMember.phone == phone, m.TeamMember.revoked.is_(False))
+                         .order_by(m.TeamMember.id.desc())).first()
+        if mem is not None:                              # a rescue team's phone, not a citizen's
+            return _team_sms(db, mem, u, body.body)
     out = uplink.handle(db, c, u, source="sms") if (u and c) else None
     replies = []
     # A receipt for anything that matters (help, safe, arrived, report), also for a resent duplicate,
     # so the phone can show "delivered". Plain location texts get none: it would double the SMS.
     flags = (wire.F_SOS if u and u.sos else 0) | (wire.F_SAFE if u and u.safe else 0) \
-        | (wire.F_AT_SHELTER if u and u.at_shelter else 0) | (wire.F_REPORT if u and u.report else 0)
+        | (wire.F_AT_SHELTER if u and u.at_shelter else 0) | (wire.F_REPORT if u and u.report else 0) \
+        | (wire.F_REPLY if u and u.reply else 0) | (wire.F_MSG if u and u.msg else 0)
     if out and flags:
         replies.append(wire.ack_sms(u.seq, flags))
     if out and "s" in out and out["s"].get("sh") and out["s"].get("r"):
@@ -277,6 +307,8 @@ def _allowed(db: Session, phone: str) -> bool:
     c = db.scalars(select(m.Citizen).where(m.Citizen.phone == phone)).first()
     if c is not None and c.consent_at is not None:
         return True
+    if db.scalar(select(m.TeamMember.id).where(m.TeamMember.phone == phone, m.TeamMember.revoked.is_(False)).limit(1)):
+        return True                                      # a rescue team member's phone (signed in with a team code)
     return db.scalar(select(m.SmsLog.id).where(m.SmsLog.phone == phone).limit(1)) is not None
 
 
