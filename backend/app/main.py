@@ -16,7 +16,7 @@ from fastapi.middleware.gzip import GZipMiddleware
 from .config import settings
 from .db import SessionLocal, init_db
 from .http_cache import ETagMiddleware
-from .routers import citizens, data, facilities, gateway, modes, official, rescue
+from .routers import citizens, data, evacuation, facilities, gateway, modes, official, rescue
 from .routers.common import official_key_ok
 from .services import clock, engine, live, live_feeds, scenario
 
@@ -30,6 +30,8 @@ def _detector_tick() -> None:
         em = engine.active_emergency(db)
         if em:
             live.publish("rescue", engine.run_detector(db, em))
+            from .services import evacuation
+            evacuation.tick(db)                  # wave 2 of evacuation warnings when its time comes
     except Exception:
         log.exception("detector run failed")
     finally:
@@ -95,6 +97,7 @@ app.include_router(data.router)
 app.include_router(modes.router)
 app.include_router(facilities.router)
 app.include_router(rescue.router)
+app.include_router(evacuation.router)
 
 
 @app.get("/api/health")

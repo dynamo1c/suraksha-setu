@@ -14,6 +14,7 @@ import { api, getKey, inBbox, setKey, useLiveData, useLiveOverview } from './api
 import { Directory, OfficialListImport, ShelterPlan } from './Facilities'
 import { FeedTab, RescueTab, RoadsTab, SheltersTab } from './ops'
 import { IntelTab } from './panels'
+import { EvacuationTab } from './Evacuation'
 
 const bounds = ([w, s, e, n]) => [[w, s], [e, n]]
 const DEFAULT_TAB = { live: 'live', michaung_2023: 'rescue' }
@@ -107,6 +108,7 @@ export default function App() {
   const tabs = [
     ...(isLive ? [['live', 'Live India', warnGauges, 'amber']] : []),
     ['rescue', 'Rescue', data.tasks?.length || 0, 'red'],
+    ...(em ? [['evac', 'Evacuation', null, '']] : []),
     ['shelters', 'Shelters', shelters.length, ''],
     ['roads', 'Roads', (data.changes?.length || 0) || highRisk, data.changes?.length ? 'red' : highRisk ? 'amber' : ''],
     ['feed', 'Reports & SMS', (data.reports?.length || 0) + (data.feed?.length || 0), (data.reports || []).some((r) => r.status === 'new') ? 'amber' : ''],
@@ -175,6 +177,7 @@ export default function App() {
                 )}
               </>
             )}
+            {tab === 'evac' && <EvacuationTab emergency={em} locked={locked} {...common} />}
             {tab === 'roads' && <RoadsTab risk={data.risk} roads={data.roads} scenario={scenario} changes={data.changes}
                                           onRoute={setHighlight} highlight={highlight} {...common} />}
             {tab === 'feed' && <FeedTab sensors={data.sensors} feed={data.feed} reports={data.reports} locked={locked} {...common} />}

@@ -7,7 +7,7 @@ import { PlanCard, RescueStats, WaitChip, useRedAlert } from './Dispatch'
 import { PrivacyPanel } from './Privacy'
 import { Badge, Bar, ConfirmButton, Empty, ErrorLine, Icon, Level, Section, useAction } from './ui'
 
-function LockNote({ what }) {
+export function LockNote({ what }) {
   return <div className="lock-note"><Icon name="lock" size={16} /> Unlock official access to see {what}.</div>
 }
 

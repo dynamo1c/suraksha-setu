@@ -482,3 +482,19 @@ kbd { font-family: var(--mono); font-size: 10.5px; padding: 1px 5px; border-radi
 .stat-row > div.red .num { color: #B42318; }
 
 .privacy-rules { margin: 0 0 6px; padding-left: 16px; display: grid; gap: 2px; font-size: 12px; color: var(--ink2, #334155); }
+
+/* Evacuation tab (Evacuation.jsx) */
+.evac-card { border-left: 4px solid var(--line); display: grid; gap: 6px; }
+.evac-card.evacuate { border-left-color: var(--red); }
+.evac-card.warning { border-left-color: #F59E0B; }
+.evac-card.watch { border-left-color: #3B82F6; }
+.evac-card.none { border-left-color: #22C55E; }
+.evac-curve polyline { fill: none; stroke: #DC2626; stroke-width: 2; }
+.evac-curve line { stroke-dasharray: 3 3; stroke-width: 1; }
+.evac-curve line.sev { stroke: #FCA5A5; }
+.evac-curve line.high { stroke: #FCD34D; }
+.evac-curve { background: #F8FAFC; border-radius: 6px; flex: none; }
+.evac-order { display: grid; gap: 5px; padding: 8px; border-radius: 8px; background: #FFF7F7; border: 1px solid #FECACA; }
+.evac-bar { display: flex; height: 8px; border-radius: 4px; overflow: hidden; background: #E2E8F0; gap: 1px; }
+.evac-bar .green { background: #16A34A; } .evac-bar .teal { background: #0D9488; } .evac-bar .blue { background: #2563EB; }
+.evac-bar .muted { background: #94A3B8; } .evac-bar .line { background: #CBD5E1; } .evac-bar .red { background: #DC2626; }

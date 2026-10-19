@@ -482,3 +482,41 @@ class RiverObs(Base):
 
 
 Index("ux_river_obs", RiverObs.river_id, RiverObs.at, unique=True)
+
+
+# ---------- evacuation orders (services/evacuation.py, core/evacuation.py) ----------
+
+class EvacOrder(Base):
+    """An evacuation order an official issued for one hazard zone (or the whole emergency area)."""
+    __tablename__ = "evac_orders"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    emergency_id: Mapped[int] = mapped_column(ForeignKey("emergencies.id"), index=True)
+    hazard_zone_id: Mapped[Optional[int]] = mapped_column(Integer)        # None = the whole emergency area
+    zone_name: Mapped[str] = mapped_column(String(80), default="")
+    level: Mapped[str] = mapped_column(String(10))                        # WARNING | EVACUATE
+    impact_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
+    issued_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    issued_by: Mapped[str] = mapped_column(String(40), default="official")
+    reasons: Mapped[list] = mapped_column(JSON, default=list)
+    status: Mapped[str] = mapped_column(String(10), default="active")     # active | cancelled
+    households: Mapped[int] = mapped_column(Integer, default=0)
+    people: Mapped[int] = mapped_column(Integer, default=0)
+
+
+class EvacNotice(Base):
+    """One household's part of an order: its leave-by time and when it was told (wave)."""
+    __tablename__ = "evac_notices"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    order_id: Mapped[int] = mapped_column(ForeignKey("evac_orders.id", ondelete="CASCADE"), index=True)
+    unit_key: Mapped[str] = mapped_column(String(20), index=True)
+    citizen_ids: Mapped[list] = mapped_column(JSON, default=list)
+    vulnerable: Mapped[bool] = mapped_column(Boolean, default=False)      # elderly / disabled / pregnant: told first
+    leave_by: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    wave_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    notified_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
+    shelter_id: Mapped[Optional[int]] = mapped_column(Integer)
+    travel_s: Mapped[Optional[float]] = mapped_column(Float)
+    distance_m: Mapped[Optional[float]] = mapped_column(Float)
+    home_lat: Mapped[float] = mapped_column(Float)                        # where the household was when the order came
+    home_lon: Mapped[float] = mapped_column(Float)
+    task_id: Mapped[Optional[int]] = mapped_column(Integer)               # follow-up check task, if it did not leave
