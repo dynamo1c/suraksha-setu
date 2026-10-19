@@ -53,6 +53,9 @@ object MapIcons {
             "road_risky" to Spec(R.drawable.map_warning, warn, white, 18),
             "home" to Spec(R.drawable.map_house, MapColors.HOME, white, 18),
             "cyclone" to Spec(R.drawable.map_warning, danger, white, 22),
+            // Rescue team app: people to rescue (red = SOS danger), amber when their last fix is old
+            "person" to Spec(R.drawable.map_person, danger, white, 26),
+            "person_stale" to Spec(R.drawable.map_person, warn, white, 24),
         )
     }
 

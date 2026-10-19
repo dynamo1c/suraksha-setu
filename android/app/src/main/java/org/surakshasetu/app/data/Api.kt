@@ -8,7 +8,8 @@ import java.net.URL
  * Tiny HTTP client on HttpURLConnection (no extra library: smaller APK). Android's
  * HttpURLConnection already asks for gzip and unzips it, which the server uses for bodies >= 1 KB.
  */
-class Api(private val baseUrl: () -> String, private val token: () -> String?) {
+class Api(private val baseUrl: () -> String, private val token: () -> String?,
+          private val tokenHeader: String = "X-Citizen-Token") {   // the rescue team app sends X-Team-Token
 
     class Response(val code: Int, val body: String, val etag: String?)
 
@@ -34,7 +35,7 @@ class Api(private val baseUrl: () -> String, private val token: () -> String?) {
             c.connectTimeout = 8_000          // a dead network should fail fast, then SMS takes over
             c.readTimeout = readTimeoutMs
             c.useCaches = false
-            token()?.let { c.setRequestProperty("X-Citizen-Token", it) }
+            token()?.let { c.setRequestProperty(tokenHeader, it) }
             etag?.let { c.setRequestProperty("If-None-Match", it) }
             if (body != null) {
                 c.doOutput = true
