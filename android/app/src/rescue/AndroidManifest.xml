@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- The rescue team app (docs/RESCUE_CONTRACT.md). Built in its own session; this is the starting point. -->
+<!-- The rescue team app "Suraksha Rescue" (docs/RESCUE_CONTRACT.md). Permissions are in src/main. -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
-    <application>
+    <application android:name=".rescue.RescueApp">
         <activity
             android:name=".rescue.RescueActivity"
             android:exported="true"
@@ -13,5 +13,21 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+
+        <!-- The team's location while on duty (30 s on a task, 300 s otherwise) + the outbox's resends -->
+        <service
+            android:name=".rescue.LocationService"
+            android:exported="false"
+            android:foregroundServiceType="location" />
+
+        <!-- S2K assignments, S2M messages, S2A receipts from the gateway phone -->
+        <receiver
+            android:name=".rescue.TeamSmsReceiver"
+            android:exported="true"
+            android:permission="android.permission.BROADCAST_SMS">
+            <intent-filter android:priority="999">
+                <action android:name="android.provider.Telephony.SMS_RECEIVED" />
+            </intent-filter>
+        </receiver>
     </application>
 </manifest>
