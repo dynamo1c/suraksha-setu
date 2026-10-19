@@ -1,0 +1,98 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- New UI text goes here (Tamil / Hindi come later as values-ta / values-hi). -->
+<resources>
+    <string name="app_name">Suraksha Setu</string>
+
+    <!-- one emergency surface (normal mode, every tab) -->
+    <string name="banner_emergency">Emergency declared: %1$s. Open emergency mode</string>
+    <string name="banner_emergency_outside">Emergency in %1$s. You are outside its area. Tap to open anyway</string>
+    <string name="risk_official_title">Official emergency</string>
+    <string name="risk_official_body">The command center has declared an emergency for your area. Follow your shelter and route.</string>
+    <string name="risk_open_emergency">Open emergency mode</string>
+    <string name="risk_model_line">Weather model right now: %1$s (%2$d)</string>
+    <string name="risk_title">Flood &amp; storm risk in your area</string>
+
+    <!-- top bar -->
+    <string name="updated_ago">updated %1$s</string>
+    <string name="connecting">connecting…</string>
+    <string name="offline_suffix"> · offline</string>
+    <string name="time_just_now">just now</string>
+    <string name="time_min_ago">%1$d min ago</string>
+    <string name="time_h_ago">%1$d h ago</string>
+    <string name="refresh">Refresh</string>
+
+    <!-- map layer chips + legend -->
+    <string name="layer_area">Area</string>
+    <string name="layer_wind">Wind</string>
+    <string name="layer_rain">Rain</string>
+    <string name="layer_humidity">Humidity</string>
+    <string name="layer_temp">Temp</string>
+    <string name="scale_source">Live model grid · Open-Meteo</string>
+    <string name="scale_here">here %1$s</string>
+    <string name="legend">Legend</string>
+    <string name="legend_shelter">Shelter</string>
+    <string name="legend_hospital">Hospital</string>
+    <string name="legend_gauge">River gauge</string>
+    <string name="legend_you">You</string>
+    <string name="legend_home">Home</string>
+    <string name="legend_danger_zone">Danger zone</string>
+    <string name="legend_blocked_road">Blocked road</string>
+    <string name="legend_flooded_road">Flooded road</string>
+    <string name="legend_report">Citizen report</string>
+    <string name="legend_official_shelter">Official shelter</string>
+    <string name="legend_shelter_open">Official shelter, open</string>
+    <string name="legend_opened_building">Opened building</string>
+    <string name="legend_relief_camp">Relief camp</string>
+    <string name="my_area">My area</string>
+
+    <!-- emergency screen -->
+    <string name="strip_emergency">EMERGENCY</string>
+    <string name="link_online">Online</string>
+    <string name="link_sms">SMS only</string>
+    <string name="link_waiting_receipt">waiting for receipt</string>
+    <string name="link_delivered">delivered</string>
+    <string name="link_sms_failed">SMS failed: %1$s</string>
+    <string name="link_offline">Offline</string>
+    <string name="link_connecting">Connecting</string>
+    <string name="link_queued">%1$d queued</string>
+    <string name="help_sent_chip">Help sent · rescue teams can see you</string>
+    <string name="shelter_summary">%2$s · ~%3$d min · %1$s</string>
+    <string name="shelter_summary_short">%2$s · %1$s</string>
+    <string name="shelter_assigning">Shelter being assigned. Stay where you are safe.</string>
+    <string name="recenter_me">Recenter on me</string>
+    <string name="whole_route">Show whole route</string>
+
+    <!-- shelter kinds (docs/SHELTER_WORKFLOW.md) -->
+    <string name="shelter_kind_official">Official shelter</string>
+    <string name="shelter_kind_building">School or hall opened for this emergency</string>
+    <string name="shelter_kind_camp">Relief camp (temporary)</string>
+    <string name="camp_notice">Temporary camp: facilities may be basic.</string>
+    <string name="nearest_title">Your nearest official shelter</string>
+    <string name="nearest_none">No official shelter listed near you yet.</string>
+    <string name="nearest_none_sub">Officials add fixed shelters for your area; this updates by itself.</string>
+    <string name="nearest_from_home">%1$s from your home</string>
+    <string name="nearest_from_here">%1$s from where you are</string>
+    <string name="nearest_places">%1$,d places</string>
+    <string name="nearest_standby">Opens in an emergency</string>
+    <string name="nearest_open">Open now</string>
+    <string name="show_on_map">Show on map</string>
+
+    <!-- transient results (snackbars) -->
+    <string name="retry">Retry</string>
+    <string name="msg_help_data">Help request sent. Stay on high ground and keep your phone on.</string>
+    <string name="msg_help_sms">No internet: help request sent by SMS. Keep your phone on.</string>
+    <string name="msg_help_queued">No network: help request saved, it goes out automatically. Also try 112.</string>
+    <string name="msg_safe_data">Marked safe. Your family and officials can see it.</string>
+    <string name="msg_safe_sms">Marked safe (sent by SMS).</string>
+    <string name="msg_safe_queued">Marked safe. It will be sent when the network returns.</string>
+    <string name="msg_reached_data">Check-in confirmed. Stay inside the shelter.</string>
+    <string name="msg_reached_sms">Check-in sent by SMS.</string>
+    <string name="msg_reached_queued">Check-in saved; it will be sent when the network returns.</string>
+    <string name="msg_report_data">Report sent to the command center. Thank you.</string>
+    <string name="msg_report_sms">Report sent by SMS.</string>
+    <string name="msg_report_queued">Report saved; it will be sent when the network returns.</string>
+    <string name="msg_offline">No connection. Showing the last saved information.</string>
+    <string name="msg_member_added">%1$s was added to your family.</string>
+    <string name="msg_joined">You joined the family %1$s.</string>
+    <string name="msg_settings_saved">Settings saved.</string>
+</resources>

@@ -1,0 +1,63 @@
+package org.surakshasetu.app.data
+
+import android.Manifest
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import androidx.core.app.NotificationCompat
+import androidx.core.app.NotificationManagerCompat
+import androidx.core.content.ContextCompat
+import org.surakshasetu.app.R
+import org.surakshasetu.app.ui.MainActivity
+
+/** Notification channels + the few notifications the app shows. */
+object Notifier {
+    const val CH_ALERT = "alerts"          // emergency declared, route changed, have you reached
+    const val CH_TRACK = "tracking"        // the quiet "sharing location during the emergency" notice
+    const val ID_TRACK = 1
+    const val ID_GATEWAY = 5
+    private const val ID_EMERGENCY = 2
+    private const val ID_NOTICE = 3
+    private const val ID_REACHED = 4
+
+    fun createChannels(ctx: Context) {
+        val nm = ctx.getSystemService(NotificationManager::class.java)
+        nm.createNotificationChannel(NotificationChannel(CH_ALERT, "Emergency alerts", NotificationManager.IMPORTANCE_HIGH)
+            .apply { description = "Emergency declared, route changes, shelter arrival" })
+        nm.createNotificationChannel(NotificationChannel(CH_TRACK, "Location sharing", NotificationManager.IMPORTANCE_LOW)
+            .apply { description = "Shown while your location is shared during a declared emergency" })
+    }
+
+    fun openAppIntent(ctx: Context): PendingIntent = PendingIntent.getActivity(
+        ctx, 0, Intent(ctx, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
+        PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+    )
+
+    fun emergency(ctx: Context, name: String, outside: Boolean = false) =
+        if (outside) show(ctx, ID_EMERGENCY, "Emergency declared: $name", "You are outside its area. Open Suraksha Setu if you are travelling there.")
+        else show(ctx, ID_EMERGENCY, "EMERGENCY: $name", "Open Suraksha Setu for your shelter and safe route.")
+
+    fun notice(ctx: Context, text: String) = show(ctx, ID_NOTICE, "Route update", text)
+
+    fun reached(ctx: Context, shelter: String) =
+        show(ctx, ID_REACHED, "Have you reached $shelter?", "Tap to confirm you are inside the shelter.")
+
+    private fun show(ctx: Context, id: Int, title: String, text: String) {
+        if (ContextCompat.checkSelfPermission(ctx, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED &&
+            android.os.Build.VERSION.SDK_INT >= 33) return
+        val n = NotificationCompat.Builder(ctx, CH_ALERT)
+            .setSmallIcon(R.drawable.ic_shield)
+            .setContentTitle(title)
+            .setContentText(text)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(text))
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setCategory(NotificationCompat.CATEGORY_ALARM)
+            .setContentIntent(openAppIntent(ctx))
+            .setAutoCancel(true)
+            .build()
+        NotificationManagerCompat.from(ctx).notify(id, n)
+    }
+}
