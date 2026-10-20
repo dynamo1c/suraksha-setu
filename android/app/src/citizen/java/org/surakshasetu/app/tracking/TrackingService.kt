@@ -35,6 +35,7 @@ import org.surakshasetu.app.data.Repo
 import org.surakshasetu.app.wire.Fix
 import java.util.concurrent.Executors
 import kotlin.coroutines.resume
+import org.surakshasetu.app.data.DemoPlace
 
 /**
  * Foreground service that shares location ONLY while the server says tracking is on ("tr": true,
@@ -80,7 +81,7 @@ class TrackingService : Service() {
             val wake = (getSystemService(POWER_SERVICE) as PowerManager)
                 .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "suraksha:fix").apply { acquire(60_000) }
             try {
-                val loc = currentLocation() ?: lastKnown()
+                val loc = (currentLocation() ?: lastKnown())?.let { DemoPlace.apply(this, it) }
                 if (loc != null && System.currentTimeMillis() - loc.time < 10 * 60_000L) {
                     repo.setHere(loc.latitude, loc.longitude)
                     outside = !repo.inArea(repo.state.value, loc.latitude to loc.longitude)

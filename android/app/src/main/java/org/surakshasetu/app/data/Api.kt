@@ -9,7 +9,8 @@ import java.net.URL
  * HttpURLConnection already asks for gzip and unzips it, which the server uses for bodies >= 1 KB.
  */
 class Api(private val baseUrl: () -> String, private val token: () -> String?,
-          private val tokenHeader: String = "X-Citizen-Token") {   // the rescue team app sends X-Team-Token
+          private val tokenHeader: String = "X-Citizen-Token",     // the rescue team app sends X-Team-Token
+          private val onClock: ((Long, Double) -> Unit)? = null) {  // every answer's X-Clock: server ms; replay speed
 
     class Response(val code: Int, val body: String, val etag: String?)
 
@@ -47,6 +48,10 @@ class Api(private val baseUrl: () -> String, private val token: () -> String?,
                 c.outputStream.use { it.write(body) }
             }
             val code = c.responseCode
+            c.getHeaderField("X-Clock")?.split(';')?.let { p ->
+                val ms = p.getOrNull(0)?.toLongOrNull()
+                if (ms != null && ms > 0) onClock?.invoke(ms, p.getOrNull(1)?.toDoubleOrNull() ?: Double.NaN)
+            }
             if (code == 304) return Response(304, "", etag)
             val stream = if (code >= 400) c.errorStream else c.inputStream
             val text = stream?.bufferedReader()?.use { it.readText() } ?: ""

@@ -36,7 +36,7 @@ import java.io.IOException
  */
 class TeamRepo(private val ctx: Context) {
     val prefs = TeamPrefs(ctx)
-    private val api = Api({ prefs.serverUrl }, { prefs.token }, tokenHeader = "X-Team-Token")
+    private val api = Api({ prefs.serverUrl }, { prefs.token }, tokenHeader = "X-Team-Token", onClock = { ms, speed -> setClock(ms, speed) })
     val outbox = TeamOutbox(File(ctx.filesDir, "team_outbox.json"))
     private val sendLock = Mutex()
 

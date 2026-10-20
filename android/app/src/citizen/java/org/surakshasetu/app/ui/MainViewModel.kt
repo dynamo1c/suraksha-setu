@@ -24,6 +24,7 @@ import org.surakshasetu.app.R
 import org.surakshasetu.app.data.Replies
 import org.surakshasetu.app.data.Repo
 import org.surakshasetu.app.map.OfflineMaps
+import org.surakshasetu.app.data.DemoPlace
 
 /**
  * A one-off result for a snackbar ("Report sent"). Shown once: events go through a SharedFlow, so
@@ -170,7 +171,7 @@ class MainViewModel : ViewModel() {
         if (ContextCompat.checkSelfPermission(ctx, Manifest.permission.ACCESS_COARSE_LOCATION) != PackageManager.PERMISSION_GRANTED) return
         val lm = ctx.getSystemService(LocationManager::class.java)
         val loc = lm.getProviders(true).mapNotNull { runCatching { lm.getLastKnownLocation(it) }.getOrNull() }.maxByOrNull { it.time }
-        if (loc != null) repo.setHere(loc.latitude, loc.longitude)
+        if (loc != null) DemoPlace.apply(ctx, loc.latitude, loc.longitude).let { (la, lo) -> repo.setHere(la, lo) }
     }
 
     // ---------- family ----------

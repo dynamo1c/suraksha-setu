@@ -63,3 +63,28 @@ class ETagMiddleware:
             return await send(message)
 
         await self.app(scope, receive, wrapped)
+
+
+class ClockHeaderMiddleware:
+    """Every /api/ answer carries the command center's clock: `X-Clock: <epoch ms>;<speed>`.
+    Phones stamp their fixes in server time (the Michaung replay runs in Dec 2023 and the demo
+    director can jump it hours ahead); reading it from each answer keeps them right within one
+    sync instead of one clock poll every 10 min. Added outside the ETag layer, so 304s carry it too."""
+
+    def __init__(self, app, prefix: str = "/api/"):
+        self.app = app
+        self.prefix = prefix
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http" or not scope["path"].startswith(self.prefix):
+            return await self.app(scope, receive, send)
+        from .services import clock
+
+        async def wrapped(msg):
+            if msg["type"] == "http.response.start":
+                st = clock.status()
+                ms = int(clock.now().timestamp() * 1000)
+                msg = dict(msg)
+                msg["headers"] = [*msg.get("headers", []), (b"x-clock", f"{ms};{st.get('speed', 1.0)}".encode())]
+            await send(msg)
+        return await self.app(scope, receive, wrapped)

@@ -15,7 +15,7 @@ from fastapi.middleware.gzip import GZipMiddleware
 
 from .config import settings
 from .db import SessionLocal, init_db
-from .http_cache import ETagMiddleware
+from .http_cache import ClockHeaderMiddleware, ETagMiddleware
 from .routers import broadcast, citizens, data, demo, evacuation, facilities, gateway, modes, official, rescue, shelter_ops
 from .routers.common import official_key_ok
 from .services import clock, engine, live, live_feeds, scenario
@@ -109,6 +109,7 @@ app.add_middleware(CORSMiddleware, allow_origins=settings.cors_origins.split(","
                    allow_methods=["*"], allow_headers=["*"], expose_headers=["ETag"])
 # Inner to outer: CORS, ETag/304 (hashes the plain JSON), GZip (compresses what is left to send).
 app.add_middleware(ETagMiddleware)
+app.add_middleware(ClockHeaderMiddleware)
 app.add_middleware(GZipMiddleware, minimum_size=1024, compresslevel=5)
 app.include_router(citizens.router)
 app.include_router(official.router)

@@ -72,6 +72,7 @@ import org.surakshasetu.app.ui.theme.IconBadge
 import org.surakshasetu.app.ui.theme.P
 import org.surakshasetu.app.ui.theme.PrimaryButton
 import org.surakshasetu.app.ui.theme.SecondaryButton
+import org.surakshasetu.app.data.DemoPlace
 
 /**
  * First start: Welcome + privacy promise -> your details -> permissions, one at a time, each saying
@@ -251,7 +252,7 @@ private fun Field(
 @SuppressLint("MissingPermission")
 private fun currentLatLon(ctx: Context): Pair<Double, Double>? = runCatching {
     val lm = ctx.getSystemService(LocationManager::class.java)
-    lm.getProviders(true).mapNotNull { lm.getLastKnownLocation(it) }.maxByOrNull { it.time }?.let { it.latitude to it.longitude }
+    lm.getProviders(true).mapNotNull { lm.getLastKnownLocation(it) }.maxByOrNull { it.time }?.let { DemoPlace.apply(ctx, it.latitude, it.longitude) }
 }.getOrNull()
 
 // ---------- 3. permissions, one by one ----------

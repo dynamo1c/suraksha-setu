@@ -50,6 +50,7 @@ import org.surakshasetu.app.ui.theme.AppCard
 import org.surakshasetu.app.ui.theme.HoldButton
 import org.surakshasetu.app.ui.theme.P
 import org.surakshasetu.app.ui.theme.Pill
+import org.surakshasetu.app.ui.theme.DemoPlaceCard
 
 /** Team tab: duty status, backup, TEAM SOS, what was sent and how, settings, sign out. */
 @Composable
@@ -120,6 +121,8 @@ fun TeamScreen(vm: RescueViewModel) {
         }
         Gap(10)
         BatteryCard()
+        Gap(10)
+        DemoPlaceCard()
         Gap(16)
         val waiting = vm.repo.outbox.pendingItems().size
         BigButton(if (confirmOut) "TAP AGAIN TO SIGN OUT" else "SIGN OUT", P.red, icon = Icons.AutoMirrored.Outlined.Logout, filled = confirmOut,

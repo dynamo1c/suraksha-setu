@@ -32,6 +32,7 @@ import org.surakshasetu.app.R
 import org.surakshasetu.app.wire.Fix
 import java.util.concurrent.Executors
 import kotlin.coroutines.resume
+import org.surakshasetu.app.data.DemoPlace
 
 /**
  * Foreground service: shares the team's location with the command center while the team is on duty,
@@ -81,7 +82,7 @@ class LocationService : Service() {
                 .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "suraksha:teamfix").apply { acquire(90_000) }
             try {
                 if (onDuty) {
-                    val loc = currentLocation() ?: lastKnown()
+                    val loc = (currentLocation() ?: lastKnown())?.let { DemoPlace.apply(this, it) }
                     if (loc != null && System.currentTimeMillis() - loc.time < 5 * 60_000L) {
                         // Stamped in SERVER time (the replay clock during the Michaung demo).
                         repo.addFix(Fix(repo.serverNowMs() - (System.currentTimeMillis() - loc.time), loc.latitude, loc.longitude))

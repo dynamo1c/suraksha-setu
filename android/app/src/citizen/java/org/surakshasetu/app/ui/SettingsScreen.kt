@@ -51,6 +51,7 @@ import kotlinx.coroutines.launch
 import org.surakshasetu.app.ui.theme.P
 import org.surakshasetu.app.ui.theme.PrimaryButton
 import org.surakshasetu.app.ui.theme.SecondaryButton
+import org.surakshasetu.app.ui.theme.DemoPlaceCard
 
 /** Settings: connection, SMS gateway number, permissions, this phone's role, your registration. */
 @Composable
@@ -114,6 +115,7 @@ fun SettingsScreen(vm: MainViewModel, onBack: () -> Unit) {
         }
         SkillsCard(vm)
         PrivacyCard(vm)
+        DemoPlaceCard { vm.updateHere(ctx) }
         AppCard {
             Eyebrow("Registered as")
             Text("${p.name} · ${p.phone} · citizen #${p.citizenId}", style = MaterialTheme.typography.bodyMedium, color = P.ink)

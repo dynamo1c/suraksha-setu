@@ -38,7 +38,7 @@ import kotlin.math.sqrt
  */
 class Repo(private val ctx: Context) {
     val prefs = Prefs(ctx)
-    private val api = Api({ prefs.serverUrl }, { prefs.token })
+    private val api = Api({ prefs.serverUrl }, { prefs.token }, onClock = { ms, speed -> setClock(ms, speed) })
     val queue = UplinkQueue(File(ctx.filesDir, "uplink_queue.json"))
     private val sendLock = Mutex()
 
@@ -490,7 +490,13 @@ class Repo(private val ctx: Context) {
     private fun fetchClock() = runCatching {
         val o = JSONObject(api.get("/api/ops/clock").body)
         val ms = java.time.OffsetDateTime.parse(o.getString("now")).toInstant().toEpochMilli()
-        clockAnchor = Triple(ms, SystemClock.elapsedRealtime(), o.optDouble("speed", 1.0))
+        setClock(ms, o.optDouble("speed", 1.0))
+    }
+
+    /** From /api/ops/clock or any answer's X-Clock header (the demo can jump the replay clock hours ahead). */
+    private fun setClock(ms: Long, speed: Double) {
+        if (ms <= 0) return
+        clockAnchor = Triple(ms, SystemClock.elapsedRealtime(), if (speed.isNaN()) clockAnchor?.third ?: 1.0 else speed)
     }
 
     // ---------- uplink: fixes + SOS / SAFE / reached / report ----------
