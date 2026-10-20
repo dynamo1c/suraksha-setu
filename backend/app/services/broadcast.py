@@ -108,7 +108,7 @@ def send(db: Session, em: m.Emergency, target: str, text: str, level: str = "inf
     for c in people:
         ch = channel(c)
         db.add(m.BroadcastRecipient(broadcast_id=b.id, citizen_id=c.id, channel=ch))
-        if ch == "sms" and c.phone:
+        if ch == "sms" and c.phone and not c.sim:          # simulated demo people are never texted
             db.add(m.SmsOutbox(at=now, phone=c.phone, body=b.text[:320], citizen_id=c.id, priority=BROADCAST_PRIORITY,
                                broadcast_id=b.id))
             sms += 1

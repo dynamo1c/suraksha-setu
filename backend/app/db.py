@@ -30,6 +30,10 @@ UPGRADES = [
     "ALTER TABLE sms_outbox ADD COLUMN IF NOT EXISTS priority integer DEFAULT 0",
     "ALTER TABLE sms_outbox ADD COLUMN IF NOT EXISTS broadcast_id integer",
     "ALTER TABLE sms_outbox ADD COLUMN IF NOT EXISTS error varchar(80)",
+    # live demo (20 Oct)
+    "ALTER TABLE citizens ADD COLUMN IF NOT EXISTS sim boolean DEFAULT false",
+    "ALTER TABLE teams ADD COLUMN IF NOT EXISTS sim boolean DEFAULT false",
+    "UPDATE citizens SET sim = true WHERE sim IS NOT TRUE AND (name LIKE 'Sim %' OR name LIKE 'SMS %')",
     # shelter operations (20 Oct)
     "ALTER TABLE citizens ADD COLUMN IF NOT EXISTS volunteer boolean DEFAULT false",
     "ALTER TABLE citizens ADD COLUMN IF NOT EXISTS languages varchar(80)",

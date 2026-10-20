@@ -247,7 +247,7 @@ def _people(db: Session, t: m.RescueTask) -> list[m.Citizen]:
 
 def _text_citizen(db: Session, c: m.Citizen, body: str, force: bool = False) -> None:
     """An SMS for a citizen whose phone is on SMS (or a keypad phone, force). Apps on data get the state."""
-    if not c.phone or not (force or c.last_via == "sms"):
+    if not c.phone or getattr(c, "sim", False) or not (force or c.last_via == "sms"):
         return
     if body.startswith(wire.SMS_TASK_PREFIX):
         # Several steps in a few seconds (an official acting for a team by radio): only the newest status

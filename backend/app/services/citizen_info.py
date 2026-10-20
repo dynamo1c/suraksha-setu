@@ -259,10 +259,10 @@ def queue_emergency_sms(db: Session, em: m.Emergency) -> int:
     """On declare: queue an alert SMS (gateway outbox) to people who registered in the app and agreed
     to the privacy promise (consent_at), and whose home is inside the zone or not given. Smartphones
     get "S2E ..." (the app switches to emergency mode with no data); keypad phones get plain text.
-    Simulated demo citizens never have consent_at, so they are never texted."""
+    Simulated demo citizens (citizens.sim) are never texted."""
     ring = to_ring(em.zone) if em.zone is not None else None
     n = 0
-    for c in db.scalars(select(m.Citizen).where(m.Citizen.consent_at.is_not(None))).all():
+    for c in db.scalars(select(m.Citizen).where(m.Citizen.consent_at.is_not(None), m.Citizen.sim.is_not(True))).all():
         if ring is not None and c.home_lat is not None and c.home_lon is not None \
                 and not point_in_polygon((c.home_lat, c.home_lon), ring):
             continue

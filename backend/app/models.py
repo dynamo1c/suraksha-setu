@@ -66,6 +66,7 @@ class Citizen(Base):
     home_lon: Mapped[Optional[float]] = mapped_column(Float)
     consent_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))   # agreed to the privacy promise in the app
     volunteer: Mapped[bool] = mapped_column(Boolean, default=False)      # willing to help at a shelter (core/shelter_ops.py)
+    sim: Mapped[bool] = mapped_column(Boolean, default=False)            # a simulated demo citizen (services/demo.py)
     languages: Mapped[Optional[str]] = mapped_column(String(80))
     added_by: Mapped[Optional[int]] = mapped_column(Integer)              # SMS-only member registered by this citizen
 
@@ -360,6 +361,7 @@ class Team(Base):
     # where the team waits when its phones have no fix yet (used by the dispatch suggestions)
     base_lat: Mapped[Optional[float]] = mapped_column(Float)
     base_lon: Mapped[Optional[float]] = mapped_column(Float)
+    sim: Mapped[bool] = mapped_column(Boolean, default=False)            # a simulated demo team (moves by itself)
     code: Mapped[str] = mapped_column(String(8), unique=True, index=True)
     status: Mapped[str] = mapped_column(String(10), default="available")   # available | busy | off_duty | backup | sos
     status_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))

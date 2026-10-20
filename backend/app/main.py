@@ -16,7 +16,7 @@ from fastapi.middleware.gzip import GZipMiddleware
 from .config import settings
 from .db import SessionLocal, init_db
 from .http_cache import ETagMiddleware
-from .routers import broadcast, citizens, data, evacuation, facilities, gateway, modes, official, rescue, shelter_ops
+from .routers import broadcast, citizens, data, demo, evacuation, facilities, gateway, modes, official, rescue, shelter_ops
 from .routers.common import official_key_ok
 from .services import clock, engine, live, live_feeds, scenario
 
@@ -58,6 +58,24 @@ async def _privacy_loop() -> None:
         await asyncio.sleep(3600)
 
 
+def _demo_tick() -> None:
+    from .services import demo as demo_sim
+    db = SessionLocal()
+    try:
+        demo_sim.tick(db)
+    except Exception:
+        log.exception("demo tick failed")
+    finally:
+        db.close()
+
+
+async def _demo_loop() -> None:
+    """Simulated rescue teams (services/demo.py) move on the replay clock: a short loop, cheap when idle."""
+    while True:
+        await asyncio.sleep(5)
+        await asyncio.to_thread(_demo_tick)
+
+
 async def _detector_loop() -> None:
     """While an emergency is active, re-score everyone every `detector_interval_s` seconds."""
     while True:
@@ -76,10 +94,12 @@ async def lifespan(app: FastAPI):
     live.bind_loop(asyncio.get_running_loop())
     task = asyncio.create_task(_detector_loop())
     purge_task = asyncio.create_task(_privacy_loop())
+    demo_task = asyncio.create_task(_demo_loop())
     log.info("Suraksha Setu API ready")
     yield
     task.cancel()
     purge_task.cancel()
+    demo_task.cancel()
 
 
 app = FastAPI(title="Suraksha Setu API", version="0.1.0", lifespan=lifespan,
@@ -100,6 +120,7 @@ app.include_router(rescue.router)
 app.include_router(evacuation.router)
 app.include_router(shelter_ops.router)
 app.include_router(broadcast.router)
+app.include_router(demo.router)
 
 
 @app.get("/api/health")

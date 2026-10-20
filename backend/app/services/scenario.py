@@ -79,6 +79,21 @@ def enter_for_declare(db: Session, sid: str) -> None:
     _save(db, st)
 
 
+def enter_without_emergency(db: Session, sid: str, at: datetime) -> None:
+    """Make a replay current at `at` with no emergency active (services/demo.py: the warning stage,
+    before the official declares)."""
+    global _current
+    st = _state(db)
+    _remember_clock(st)
+    for em in db.scalars(select(m.Emergency).where(m.Emergency.active.is_(True))).all():
+        em.active = False
+    clock.set_simulated(at, 1.0)
+    _current = st["current"] = sid
+    st["clocks"][sid] = {"at": at.isoformat(), "speed": 1.0}
+    _save(db, st)
+    _save_clock_row(db)
+
+
 def scenario_emergency(db: Session, sid: str) -> Optional[m.Emergency]:
     return db.scalars(select(m.Emergency).where(m.Emergency.scenario == sid)
                       .order_by(m.Emergency.declared_at.desc(), m.Emergency.id.desc())).first()
