@@ -121,7 +121,9 @@ class Repo(private val ctx: Context) {
                 new.question == "confirm" -> Notifier.rescue(ctx, "Have you been rescued?", "$team marked you rescued. Open the app and answer Yes or No.")
                 new.question == "see_team" -> Notifier.rescue(ctx, "Can you see the rescue team?", "$team is at your location. Open the app and answer.")
                 else -> when (new.status) {
-                    "open" -> Notifier.rescue(ctx, "Help request received", "The command center has your request. A team will be assigned.")
+                    "open" -> if (!prefs.helpActive && !new.sweep) Notifier.rescue(ctx, "A rescue team will check on you", "You are inside a danger zone. Open the app: I'M SAFE or NEED HELP.")
+                        else if (!prefs.helpActive) Notifier.rescue(ctx, "You are inside a flood danger zone", "Rescue teams will sweep this area. Go to your shelter if it is safe; trapped? Press NEED HELP.")
+                        else Notifier.rescue(ctx, "Help request received", "The command center has your request. A team will be assigned.")
                     "assigned" -> Notifier.rescue(ctx, "Rescue team assigned", "$team${new.teamKind?.let { " ($it)" } ?: ""} is coming for you$away.")
                     "en_route" -> Notifier.rescue(ctx, "Rescue team on the way", "$team is on the way$away.")
                     "on_scene" -> Notifier.rescue(ctx, "Rescue team has arrived", "$team is at your location. Make yourself seen and heard.")

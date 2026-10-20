@@ -111,7 +111,12 @@ fun RescueCard(
     val away = rescue?.distanceM?.takeIf { it > 0 && st in setOf("assigned", "en_route") }?.let { " · ${km(it.toDouble())} away" } ?: ""
     val (title, sub) = when (st) {
         "sent" -> "Help request sent" to "Waiting for the command center to confirm. Stay where you are safe; keep your phone on."
-        "open" -> "Help request received" to "A rescue team is being assigned. Stay where you are safe; keep your phone on."
+        // A task the detector opened (inside a danger zone, phone silent) when this phone never asked for help
+        "open" -> if (rescue?.sweep == true && !helpActive) "You are inside a flood danger zone" to
+            "Rescue teams will sweep this area. If you can reach your shelter safely, go now. Trapped or hurt? Press NEED HELP."
+            else if (!helpActive) "A rescue team will check on you" to
+            "You have been inside a danger zone for a long time. Tap I'M SAFE if you are fine, NEED HELP if you are trapped or hurt."
+            else "Help request received" to "A rescue team is being assigned. Stay where you are safe; keep your phone on."
         "assigned" -> "$team is assigned to you" to "${rescue?.teamKind?.let { kindText(it) + " team" } ?: "Rescue team"}$away. They can see your location."
         "en_route" -> "$team is on the way" to "${rescue?.teamKind?.let { kindText(it) + " team" } ?: "Rescue team"}$away. Stay where you are."
         "on_scene" -> "$team has reached your location" to "Make yourself seen and heard: wave, shout, use a light."
@@ -128,7 +133,7 @@ fun RescueCard(
         Row(verticalAlignment = Alignment.CenterVertically) {
             Icon(if (st == "closed") Icons.Outlined.CheckCircle else Icons.Outlined.Groups, null, tint = tone, modifier = Modifier.size(18.dp))
             Spacer(Modifier.width(6.dp))
-            Eyebrow("Your rescue${rescue?.let { " · #${it.id}" } ?: ""}", color = tone, modifier = Modifier.weight(1f))
+            Eyebrow("${if (helpActive) "Your rescue" else if (rescue?.sweep == true) "Area sweep" else "Rescue check"}${rescue?.let { " · #${it.id}" } ?: ""}", color = tone, modifier = Modifier.weight(1f))
             if (rescue?.fromSms == true) Pill("by SMS", P.amber, P.amberSoft)
         }
         Text(title, style = MaterialTheme.typography.titleLarge, color = P.ink, fontWeight = FontWeight.Bold)

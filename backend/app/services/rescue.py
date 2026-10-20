@@ -61,14 +61,19 @@ def citizen_task(db: Session, c: m.Citizen, em: Optional[m.Emergency], include_r
         return None
     now = clock.now()
     recent = None
+    sweep = None
     for t in tasks_with(db, c.id):
         if t.emergency_id != em.id:
             continue
         if t.status in rr.ACTIVE:
+            # the person's own rescue (SOS, stranded) comes before an area sweep they are only counted in
+            if t.kind == "zone":
+                sweep = sweep or t
+                continue
             return t
         if include_recent and recent is None and t.closed_at and now - t.closed_at <= SHOW_CLOSED_FOR:
             recent = t
-    return recent
+    return sweep or recent
 
 
 def team_of(db: Session, t: m.RescueTask) -> Optional[m.Team]:
@@ -77,6 +82,7 @@ def team_of(db: Session, t: m.RescueTask) -> Optional[m.Team]:
 
 def team_position(db: Session, team_id: int) -> Optional[tuple[float, float]]:
     mem = db.scalars(select(m.TeamMember).where(m.TeamMember.team_id == team_id, m.TeamMember.last_fix_at.is_not(None),
+                                                m.TeamMember.last_fix_at <= clock.now() + timedelta(minutes=5),
                                                 m.TeamMember.revoked.is_(False))
                      .order_by(m.TeamMember.last_fix_at.desc())).first()
     return (mem.last_lat, mem.last_lon) if mem else None
@@ -326,7 +332,7 @@ def citizen_state(db: Session, c: m.Citizen, em: Optional[m.Emergency]) -> Optio
         f = "me" if (x.sender == "citizen" and x.sender_id == c.id) else ("system" if x.sender == "system" else _from(x.sender))
         msgs.append({"id": x.id, "f": f, "n": x.sender_name, "x": x.text, "at": x.at.isoformat()})
     answered = t.question_at is not None and t.reply_at is not None and t.reply_at >= t.question_at
-    return {"id": t.id, "st": t.status, "tm": team.name if team else None, "tk": team.kind if team else None,
+    return {"id": t.id, "st": t.status, "k": t.kind, "tm": team.name if team else None, "tk": team.kind if team else None,
             "d": int(round(d / 50.0) * 50) if d is not None else None, "q": None if answered else t.question,
             "qd": t.question_deadline.isoformat() if t.question_deadline else None, "m": msgs}
 

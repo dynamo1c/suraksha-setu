@@ -19,7 +19,9 @@ data class Rescue(
     val questionDeadlineMs: Long?,
     val messages: List<RescueMsg>,
     val fromSms: Boolean = false,
+    val kind: String = "cluster",       // cluster (my own rescue) | zone (a sweep of the danger zone I am counted in)
 ) {
+    val sweep get() = kind == "zone"
     val active get() = status in ACTIVE
     val withTeam get() = active && status != "open"
 
@@ -29,6 +31,7 @@ data class Rescue(
         fun parse(o: JSONObject?): Rescue? = o?.let {
             Rescue(
                 id = it.getLong("id"), status = it.optString("st", "open"), team = it.str("tm"), teamKind = it.str("tk"),
+                kind = it.optString("k", "cluster"),
                 distanceM = if (it.isNull("d") || !it.has("d")) null else it.optLong("d"),
                 question = it.str("q"), questionDeadlineMs = isoMs(it.str("qd")),
                 messages = it.optJSONArray("m").objects().map { m ->

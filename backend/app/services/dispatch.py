@@ -1,7 +1,7 @@
 """DB glue for core/dispatch.py: which team for which task, and the waiting-time clocks."""
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import datetime, timedelta
 from statistics import median
 from typing import Optional
 
@@ -28,8 +28,10 @@ def team_inputs(db: Session) -> list[dp.TeamIn]:
         held.setdefault(tid, []).append(st)
     out = []
     for team in db.scalars(select(m.Team).order_by(m.Team.id)).all():
+        # a fix stamped after the replay clock comes from another timeline (an old app, the real date): use the base
         mem = db.scalars(select(m.TeamMember).where(m.TeamMember.team_id == team.id, m.TeamMember.revoked.is_(False),
-                                                    m.TeamMember.last_fix_at.is_not(None))
+                                                    m.TeamMember.last_fix_at.is_not(None),
+                                                    m.TeamMember.last_fix_at <= now + timedelta(minutes=5))
                          .order_by(m.TeamMember.last_fix_at.desc())).first()
         lat = lon = age = None
         if mem is not None:

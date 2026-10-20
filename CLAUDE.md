@@ -44,7 +44,7 @@ An integrated disaster management system for **cyclones and floods** that works 
   (matters for download on a weak network and the "preload on phones" pitch). Cost accepted: no hot reload, no iPhone build.
 - Data (free, no key, verified): Open-Meteo archive API `https://archive-api.open-meteo.com/v1/archive` (hourly precip, wind, gusts, pressure; Dec 2023 covered), Open-Meteo Flood API `/v1/flood` (GloFAS river_discharge, daily, 1984→), IBTrACS v4 (Michaung track), SRTM elevation, OSM.
 
-## Current state of the code (17 Oct night: Sprint 2.1 done — native Android citizen app; see Sprint 2.1 below)
+## Current state of the code (20 Oct: live demo engine + director + group assign; see the 20 Oct notes at the end of Known gaps)
 Sprint 1.9 (17 Oct, the user's workflow: boundary → shelters → allocation → route network → click a road → phones reroute):
 ```
 Road map     GraphHopper now on data/osm/india-ops.osm.pbf = Geofabrik southern-zone (6 Oct) + openstreetmap.fr odisha + assam (17 Oct;
@@ -542,6 +542,34 @@ Known gaps / to do:
   /report), the citizen app on the Suraksha_SW emulator pointed at Sim 0097 (EVACUATE banner, broadcast, at-shelter
   card, job accepted). Phones were unplugged (they now use http://192.168.1.2:8000 over Wi-Fi), so the new citizen APK
   is NOT installed on the Samsung yet. Vite dev server listens on the LAN (host: true) for the /desk page on phones.
+- 20 Oct **live Michaung demo** (docs/DEMO_SCRIPT.md = the shot list; user's story: warning → boundary → fixed shelters →
+  citizens/routes/risky roads → hours pass → hazard zones → clustered + individual SOS → split-screen NEED HELP → rescue
+  on phone + dashboard → shelter management → Wire v1). services/demo.py (reset: 500 sim people / 146 households at
+  home, 36 official shelters standby, clock 3 Dec 08:00 IST, no emergency; start_reporting: only households inside the
+  boundary + 3 km report, fates, walking along their routes, SOS waves, Pallikaranai outage; tick: simulated teams move
+  on the replay clock, one task at a time), core/boundary.py + services/warning.py (recommended boundary: IDW of the
+  36 h outlook, cells >= HIGH intersected with populated land), routers/demo.py (/api/ops/warning public,
+  /api/demo/* official). citizens.sim / teams.sim: sims are never texted. Dashboard: Warning.jsx (red alert card,
+  "Review boundary & declare" loads the ring as editable corners; plan step pre-ticks every official shelter),
+  Director.jsx (key D: reset, phones report, +15 min/+1/+2/+6 h, zones, SOS wave, teams, real team code, real
+  phones' status), GroupAssign.jsx (tick tasks in the Rescue tab or map tool "Select SOS area" circle →
+  /api/ops/rescue-tasks/group-suggest | group-assign: one team for all, or two split by distance; a circle takes
+  only tasks still open), dock = resizable (drag edge, 460 px .. 50 % window, localStorage, map.resize), a selected
+  item takes the whole dock ("Back to <tab>"), container queries lay cards in a grid and split shelter / task
+  inspectors into main + side columns. Apps: Settings → Demo location (data/DemoPlace.kt, both flavors: fixes moved
+  to Velachery / Pallikaranai / Guindy keeping real movement from the first fix); every /api/ answer carries
+  X-Clock "<ms>;<speed>" (ClockHeaderMiddleware) and both apps re-anchor server time from it (a director time jump
+  was otherwise wrong for up to 10 min). Phone wording: a detector task the phone never asked for = "Rescue check:
+  a rescue team will check on you" / zone sweep = "Area sweep" (sync "t" has "k"; the person's own task wins over a
+  sweep). Dispatch ignores team fixes stamped after the replay clock (old app / real date) and uses the base;
+  demo reset puts real teams at Guindy and clears their old fixes. Rehearsal (emulator victim "Demo Victim" 9999900077
+  with fake GPS in Bangalore + Demo location Velachery, dashboard in the pane): reset → card → declare with 21
+  official shelters → victim placed 2.5 km from Velachery North school within seconds of its first fix → reporting →
+  +1/+2 h (93 sheltered) → zones → +6 h (21 tasks) → NEED HELP (water rising, 3 people) on the server in ~2 s →
+  circle 1.5 km = 10 tasks / 51 people split Alpha 5 + NDRF Boat 1 5 → bot en route → victim phone "NDRF Boat 1 is
+  on the way · 1.2 km away". Not verified: the real 3-phone run (phones on Wi-Fi need the new APKs over USB: the Moto
+  rescue app still reports from Bangalore in real 2026 time), SMS in this flow (tested 19 Oct), the dashboard at a
+  real 1920 px screen (pane is ~860 px).
 - Dashboard map canvas does not repaint while the browser pane is hidden, so screenshots of the map can be stale; verify map state with `window.__map` (dev) / queryRenderedFeatures instead.
 
 ## Schedule (deadline 24 Oct)
