@@ -30,10 +30,14 @@ endpoints, an SMS gateway delivers HELP / SAFE / SHELTER / STATUS / S2 texts, an
 allocates, runs the detector, blocks and clears roads and asks for group dispatch suggestions.
 Server-side times come from `GET /api/ops/perf` (they exclude the test client's own delays).
 
-| Load | Result |
-|---|---|
-| 300 phones, a packet every **10 s** each (30 /s), all long-polling, 4 dashboards every 5 s, 2 SMS/s | every packet stored, every SOS in a rescue task, **0 errors**; packet p50 **0.56 s**, p95 1.9 s |
-| 1,000 phones, a packet every 60 s, 20 % with the app open, 3 dashboards | every packet stored, every SOS in a task, 0 errors; packet p50 **0.32 s**, p95 2.1 s; dashboard endpoints p50 30-300 ms |
+| Load | 1 API process | 4 API processes (docker-compose default) |
+|---|---|---|
+| 300 phones, a packet every **10 s** each (30 /s), all long-polling, 4 dashboards every 5 s, 2 SMS/s | 0 errors; packet p50 0.56 s, p95 1.9 s | 0 errors; packet p50 **0.12 s**, p95 1.3 s |
+| 600 phones, every 10 s (the one-process test client tops out near 12 packets/s) | | 0 errors; packet p50 0.17 s, p95 1.1 s |
+| 1,000 phones, a packet every 60 s, 20 % with the app open, 3 dashboards | 0 errors; packet p50 0.32 s, p95 2.1 s; dashboard endpoints p50 30-300 ms | |
+| **2,000 phones**, every 60 s, 20 % with the app open, 3 dashboards, allocation of ~2,150 households | | every packet stored, all 37 SOS in a rescue task, **0 errors**; allocation 22 s in the background |
+
+Every run: every acknowledged packet stored, every SOS in a rescue task.
 
 The real app sends a packet every 2-30 minutes (2 min only for people in a rescue), so the 10-s run is
 about 30x harsher than real use. What the stress test found and what was fixed (20 Oct):
@@ -46,10 +50,12 @@ about 30x harsher than real use. What the stress test found and what was fixed (
 - Two detector runs at the same moment created the same rescue task twice: runs are serialized.
 - Deleting one's data failed if the phone sent a packet at that instant: the person is locked first.
 
-**Scaling beyond:** the server is one Python process (one core). It scales out the usual way: more
-worker processes behind the same database (shared clock and change signals via PostgreSQL), and
-GraphHopper and PostgreSQL already use every core. A district of 1 lakh registered people sending every
-5 minutes is ~330 packets/s: about 10 such workers, or one per taluk.
+**Scaling out:** the API runs as several worker processes (`SURAKSHA_WORKERS`, 4 by default). They
+share change signals and the replay clock through PostgreSQL LISTEN/NOTIFY (services/live.py), elect
+one process to run the background loops (services/leader.py), and keep gateway status and timings in
+the database. GraphHopper and PostgreSQL already use every core. More capacity = more workers or more
+machines behind the same database; a district of 1 lakh registered people sending every 5 minutes is
+~330 packets/s.
 
 ## Running them
 ```bash

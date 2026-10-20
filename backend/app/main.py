@@ -18,13 +18,15 @@ from .db import SessionLocal, init_db
 from .http_cache import ClockHeaderMiddleware, ETagMiddleware, TimingMiddleware
 from .routers import broadcast, citizens, data, demo, evacuation, facilities, gateway, modes, official, rescue, shelter_ops
 from .routers.common import official_key_ok
-from .services import clock, engine, live, live_feeds, scenario
+from .services import clock, engine, leader, live, live_feeds, scenario
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 log = logging.getLogger("suraksha")
 
 
 def _detector_tick() -> None:
+    if not leader.is_leader():
+        return
     db = SessionLocal()
     try:
         em = engine.active_emergency(db)
@@ -39,6 +41,8 @@ def _detector_tick() -> None:
 
 
 def _privacy_tick() -> None:
+    if not leader.is_leader():
+        return
     from .services import privacy
     db = SessionLocal()
     try:
@@ -59,6 +63,8 @@ async def _privacy_loop() -> None:
 
 
 def _demo_tick() -> None:
+    if not leader.is_leader():
+        return
     from .services import demo as demo_sim
     db = SessionLocal()
     try:
@@ -92,10 +98,18 @@ async def lifespan(app: FastAPI):
     live_feeds.warm()
     log.info("mode: %s, clock: %s", scenario.current(), clock.status())
     live.bind_loop(asyncio.get_running_loop())
+    live.start_peers(settings.database_url)     # several worker processes: share change signals and the clock
+    leader.start(settings.database_url)         # ... and only one of them runs the loops below
+    import os
+    if int(os.environ.get("SURAKSHA_WORKERS", "1")) > 1:
+        from .http_cache import perf_share
+        perf_share(SessionLocal)
     # Sync handlers run in anyio's thread pool (40 threads by default). Phones' uplinks and long-poll
     # recomputes share it with the dashboard: give it as many threads as the DB pool has connections.
     import anyio
-    anyio.to_thread.current_default_thread_limiter().total_tokens = 80
+    import os as _os
+    anyio.to_thread.current_default_thread_limiter().total_tokens = (
+        int(_os.environ.get("DB_POOL", "30")) + int(_os.environ.get("DB_OVERFLOW", "50")))
     task = asyncio.create_task(_detector_loop())
     purge_task = asyncio.create_task(_privacy_loop())
     demo_task = asyncio.create_task(_demo_loop())

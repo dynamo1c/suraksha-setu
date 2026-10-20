@@ -48,7 +48,6 @@ def sms_inbound(body: SmsIn, db: Session = Depends(get_db)):
     if not secrets.compare_digest(body.secret, settings.sms_gateway_secret):
         raise HTTPException(403)
     phone = _normalise(body.from_number)
-    GATEWAY["inbound"] += 1
     if body.body.strip().startswith(wire.SMS_UP_PREFIX):
         # Two Wire texts that arrived together may be joined into one body: handle each.
         # ("S2 " cannot occur inside a packet: base64url has no spaces.)
@@ -327,7 +326,21 @@ def demo_sensor(body: DemoSensorIn, bg: BackgroundTasks, db: Session = Depends(g
 
 # ---------- outgoing SMS (the gateway phone sends these) ----------
 
-GATEWAY = {"last_poll": None, "sent": 0, "failed": 0, "inbound": 0}      # in memory: shown on the dashboard
+# Each gateway phone's last poll and health is a row in app_state ("gw:<id>"), not process memory, so
+# every API worker process shows the same gateway status.
+GW_KEY = "gw:"
+
+
+def _gateways(db: Session) -> dict[str, dict]:
+    out = {}
+    for row in db.scalars(select(m.AppState).where(m.AppState.key.startswith(GW_KEY))).all():
+        v = dict(row.value or {})
+        try:
+            v["at"] = datetime.fromisoformat(v["at"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        out[row.key[len(GW_KEY):]] = v
+    return out
 
 
 def _allowed(db: Session, phone: str) -> bool:
@@ -355,10 +368,11 @@ def sms_outbox(secret: str, limit: int = 20, gw: str = "phone", bat: Optional[in
     if not secrets.compare_digest(secret, settings.sms_gateway_secret):
         raise HTTPException(403)
     real = datetime.now(timezone.utc)
-    GATEWAY["last_poll"] = real
-    GATEWAY.setdefault("gateways", {})[gw[:16]] = real
     # the gateway phone's own health, shown on the dashboard (battery, charging, signal 0-4, operator)
-    GATEWAY.setdefault("phones", {})[gw[:16]] = {"battery": bat, "charging": chg, "signal": sig, "operator": (op or "")[:30], "at": real}
+    row = db.get(m.AppState, GW_KEY + gw[:16]) or m.AppState(key=GW_KEY + gw[:16])
+    row.value = {"battery": bat, "charging": chg, "signal": sig, "operator": (op or "")[:30], "at": real.isoformat()}
+    db.add(row)
+    db.commit()
     now = clock.now()
     out = []
     if sms_paused(db):
@@ -392,7 +406,6 @@ def sms_sent(oid: int, body: SentIn, db: Session = Depends(get_db)):
         raise HTTPException(404)
     r.status, r.sent_at = "sent", clock.now()
     db.commit()
-    GATEWAY["sent"] += 1
     live.publish("sms_out", {"id": oid})
     return {"ok": True}
 
@@ -413,7 +426,6 @@ def sms_failed(oid: int, body: FailedIn, db: Session = Depends(get_db)):
     r.status = "failed"
     r.error = body.error[:80] or None
     db.commit()
-    GATEWAY["failed"] += 1
     return {"ok": True}
 
 
@@ -441,11 +453,12 @@ def set_sms_pause(body: PauseIn, db: Session = Depends(get_db)):
 @router.get("/ops/gateway-status", dependencies=OFFICIAL)
 def gateway_status(db: Session = Depends(get_db)):
     """Is the SMS gateway phone polling? (It asks for the outbox every few seconds.)"""
-    last = GATEWAY["last_poll"]
+    gwsall = _gateways(db)
+    last = max((g["at"] for g in gwsall.values()), default=None)
     age = (datetime.now(timezone.utc) - last).total_seconds() if last else None
     queued = db.scalar(select(func.count()).select_from(m.SmsOutbox).where(m.SmsOutbox.status.in_(("queued", "sending"))))
     now = datetime.now(timezone.utc)
-    gws = [k for k, t in GATEWAY.get("gateways", {}).items() if (now - t).total_seconds() < 30]
+    gws = [k for k, g in gwsall.items() if (now - g["at"]).total_seconds() < 30]
     # the last 6 hours (real time, from when a gateway took each text)
     since = now - timedelta(hours=6)
     hours = {}
@@ -461,7 +474,7 @@ def gateway_status(db: Session = Depends(get_db)):
     oldest = db.scalar(select(func.min(m.SmsOutbox.at)).where(m.SmsOutbox.status.in_(("queued", "sending"))))
     oldest_min = round((clock.now() - oldest).total_seconds() / 60) if oldest else None
     phones = [{"id": k, **{x: v for x, v in p.items() if x != "at"}, "seen_s": round((now - p["at"]).total_seconds())}
-              for k, p in GATEWAY.get("phones", {}).items() if (now - p["at"]).total_seconds() < 600]
+              for k, p in gwsall.items() if (now - p["at"]).total_seconds() < 600]
     hints = []
     if len(last5) >= 3 and all(s == "failed" for s in last5[:3]):
         hints.append("The last texts all failed: check the gateway SIM's balance / SMS pack and signal.")
@@ -478,7 +491,11 @@ def gateway_status(db: Session = Depends(get_db)):
         hints.insert(0, "Real SMS sending is PAUSED: the gateway phone sends nothing until you resume it.")
     return {"online": age is not None and age < 30, "last_poll_s": round(age) if age is not None else None, "gateways_online": len(gws),
             "paused": sms_paused(db),
-            "sent": GATEWAY["sent"], "failed": GATEWAY["failed"], "inbound": GATEWAY["inbound"], "queued": queued,
+            # the last 6 hours: texts the gateway sent / could not send, texts that came in
+            "sent": sum(h["sent"] for h in hours.values()), "failed": sum(h["failed"] for h in hours.values()),
+            "inbound": db.scalar(select(func.count(m.SmsLog.id)).where(m.SmsLog.at > clock.now() - timedelta(hours=6),
+                                                                        m.SmsLog.at <= clock.now())),
+            "queued": queued,
             "number": settings.sms_gateway_number, "allow_list": bool(settings.sms_send_allow.strip()),
             "phones": phones, "hours": sorted(hours.values(), key=lambda x: x["hour"]),
             "failure_reasons": [{"error": e, "count": n} for e, n in reasons], "oldest_queued_min": oldest_min, "hints": hints}

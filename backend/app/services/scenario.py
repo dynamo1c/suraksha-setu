@@ -24,6 +24,13 @@ STATE_KEY = "scenario"
 _current = "live"
 
 
+def set_current(sid) -> None:
+    """Another API process switched the mode (services/live.py)."""
+    global _current
+    if sid in sc.BY_ID:
+        _current = sid
+
+
 def current() -> str:
     return _current
 

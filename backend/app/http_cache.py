@@ -124,11 +124,68 @@ class TimingMiddleware:
 
 
 PERF: dict[str, list[tuple[float, int]]] = {}
+_epoch = {"at": 0.0}
 
 
-def perf_summary() -> list[dict]:
+def perf_share(session_factory) -> None:
+    """Several worker processes: each saves its timings every 5 s (app_state "perf:<pid>") so
+    GET /api/ops/perf shows all of them. A reset (app_state "perf_epoch") clears every process's own."""
+    import os
+    import threading
+    import time
+
+    def loop():
+        from sqlalchemy import select
+        from . import models as m
+        while True:
+            time.sleep(5)
+            try:
+                with session_factory() as db:
+                    ep = db.get(m.AppState, "perf_epoch")
+                    at = float((ep.value or {}).get("at", 0)) if ep else 0.0
+                    if at > _epoch["at"]:
+                        PERF.clear()
+                        _epoch["at"] = at
+                    row = db.get(m.AppState, f"perf:{os.getpid()}") or m.AppState(key=f"perf:{os.getpid()}")
+                    row.value = {"t": time.time(), "r": {k: [[round(t * 1000, 1), c] for t, c in v[-2000:]] for k, v in PERF.items()}}
+                    db.add(row)
+                    db.commit()
+            except Exception:
+                pass
+    threading.Thread(target=loop, name="perf-share", daemon=True).start()
+
+
+def perf_all(db) -> dict[str, list[tuple[float, int]]]:
+    """This process's timings plus the other processes' last saved ones."""
+    import os
+    import time
+    from sqlalchemy import select
+    from . import models as m
+    merged = {k: list(v) for k, v in PERF.items()}
+    for row in db.scalars(select(m.AppState).where(m.AppState.key.startswith("perf:"))).all():
+        if row.key == f"perf:{os.getpid()}" or time.time() - (row.value or {}).get("t", 0) > 60:
+            continue
+        for k, xs in (row.value or {}).get("r", {}).items():
+            merged.setdefault(k, []).extend((t / 1000, c) for t, c in xs)
+    return merged
+
+
+def perf_reset(db) -> None:
+    import time
+    from . import models as m
+    PERF.clear()
+    row = db.get(m.AppState, "perf_epoch") or m.AppState(key="perf_epoch")
+    row.value = {"at": time.time()}
+    _epoch["at"] = row.value["at"]
+    db.add(row)
+    from sqlalchemy import delete
+    db.execute(delete(m.AppState).where(m.AppState.key.startswith("perf:")))
+    db.commit()
+
+
+def perf_summary(source: dict | None = None) -> list[dict]:
     out = []
-    for name, xs in PERF.items():
+    for name, xs in (PERF if source is None else source).items():
         ts = sorted(t for t, _ in xs)
         n = len(ts)
         pick = lambda p: round(ts[min(n - 1, int(n * p))] * 1000, 1)

@@ -7,6 +7,8 @@ services:
       POSTGRES_DB: suraksha
     ports: ["5432:5432"]
     volumes: [dbdata:/var/lib/postgresql/data]
+    # 4 API workers x (20 + 30) pooled connections + listeners: the default 100 is too few
+    command: ["postgres", "-c", "max_connections=400"]
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U suraksha"]
       interval: 5s
@@ -18,6 +20,9 @@ services:
     env_file: .env
     environment:
       DATABASE_URL: postgresql+psycopg://suraksha:suraksha@db:5432/suraksha
+      SURAKSHA_WORKERS: "4"          # API processes (one Python process = one CPU core)
+      DB_POOL: "20"
+      DB_OVERFLOW: "30"
     ports: ["8000:8000"]
     depends_on:
       db:

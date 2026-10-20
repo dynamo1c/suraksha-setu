@@ -1,10 +1,14 @@
+import os
+
 from sqlalchemy import create_engine, text
 from sqlalchemy.orm import DeclarativeBase, sessionmaker
 
 from .config import settings
 
-# 20 + 30 connections (Postgres allows 100): requests hold one only while they run queries.
-engine = create_engine(settings.database_url, pool_pre_ping=True, pool_size=30, max_overflow=50, pool_timeout=10)
+# Per worker process: DB_POOL + DB_OVERFLOW connections (default 30 + 50); requests hold one only while they
+# run queries. Postgres max_connections (docker-compose: 400) must cover workers x (pool + overflow) + 10.
+engine = create_engine(settings.database_url, pool_pre_ping=True, pool_size=int(os.environ.get("DB_POOL", "30")),
+                       max_overflow=int(os.environ.get("DB_OVERFLOW", "50")), pool_timeout=10)
 SessionLocal = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
 
 
@@ -114,10 +118,17 @@ UPGRADES = [
 
 
 def init_db() -> None:
+    """Tables + upgrades. Several worker processes start together: one at a time (session advisory lock)."""
     from . import models  # noqa: F401  (registers tables)
-    with engine.begin() as conn:
-        conn.execute(text("CREATE EXTENSION IF NOT EXISTS postgis"))
-    Base.metadata.create_all(engine)
-    with engine.begin() as conn:
-        for stmt in UPGRADES:
-            conn.execute(text(stmt))
+    with engine.connect() as lock_conn:
+        lock_conn.execute(text("SELECT pg_advisory_lock(724004)"))
+        try:
+            with engine.begin() as conn:
+                conn.execute(text("CREATE EXTENSION IF NOT EXISTS postgis"))
+            Base.metadata.create_all(engine)
+            with engine.begin() as conn:
+                for stmt in UPGRADES:
+                    conn.execute(text(stmt))
+        finally:
+            lock_conn.execute(text("SELECT pg_advisory_unlock(724004)"))
+            lock_conn.commit()

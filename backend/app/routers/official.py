@@ -1049,12 +1049,13 @@ class ClockIn(BaseModel):
 
 
 @router.get("/ops/perf", dependencies=OFFICIAL)
-async def perf(reset: bool = False):
-    """Server-side latency per route since the start (or the last reset): p50 / p95 / p99 ms."""
-    from ..http_cache import PERF, perf_summary
-    out = perf_summary()
+def perf(reset: bool = False, db: Session = Depends(get_db)):
+    """Server-side latency per route since the start (or the last reset), all worker processes:
+    p50 / p95 / p99 ms. The other processes' numbers are up to 5 s old."""
+    from ..http_cache import perf_all, perf_reset, perf_summary
+    out = perf_summary(perf_all(db))
     if reset:
-        PERF.clear()
+        perf_reset(db)
     return out
 
 
