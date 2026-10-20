@@ -369,3 +369,94 @@ def apply_plan(body: PlanApply, db: Session = Depends(get_db)):
 def rescue_stats(db: Session = Depends(get_db)):
     em = db.scalars(select(m.Emergency).where(m.Emergency.active.is_(True))).first()
     return dispatch.stats(db, em) if em else {}
+
+
+# ---------- one or two teams for a whole locality (many SOS at once) ----------
+
+class GroupIn(BaseModel):
+    task_ids: list[int] = Field(default_factory=list, max_length=200)
+    circle: Optional[tuple[float, float, float]] = None      # (lat, lon, radius m): every waiting task inside
+    team_ids: list[int] = Field(default_factory=list, max_length=2)
+
+
+def _group_tasks(db: Session, body: GroupIn) -> list[m.RescueTask]:
+    em = db.scalars(select(m.Emergency).where(m.Emergency.active.is_(True))).first()
+    if em is None:
+        raise HTTPException(409, "no active emergency")
+    q = select(m.RescueTask).where(m.RescueTask.emergency_id == em.id, m.RescueTask.status.in_(rr.ACTIVE))
+    rows = db.scalars(q).all()
+    if body.circle:
+        la, lo, r = body.circle
+        # an area selection takes the tasks still waiting for a team; ticked ids may also move a dispatched one
+        rows = [t for t in rows if t.status == "open" and haversine_m(rescue.task_target(db, t), (la, lo)) <= r]
+    if body.task_ids:
+        rows = [t for t in rows if t.id in set(body.task_ids)] if not body.circle else rows
+    return rows
+
+
+@router.post("/ops/rescue-tasks/group-suggest", dependencies=OFFICIAL)
+def group_suggest(body: GroupIn, db: Session = Depends(get_db)):
+    """The tasks in the selection and the best teams for the whole group (seats for everyone)."""
+    from ..core import dispatch as dp
+    tasks = _group_tasks(db, body)
+    if not tasks:
+        return {"tasks": [], "people": 0, "teams": []}
+    ins = [dispatch.task_input(db, t) for t in tasks]
+    people = sum(x.people for x in ins)
+    centre = dp.TaskIn(0, sum(x.lat for x in ins) / len(ins), sum(x.lon for x in ins) / len(ins), people,
+                       max(x.priority for x in ins), any(x.flooded for x in ins), any(x.medical for x in ins))
+    ranked = dp.rank(centre, dispatch.team_inputs(db), dispatch.travel_fn(db))
+    return {"tasks": [{"id": t.id, "status": t.status, "people": len(t.citizen_ids or []), "lat": x.lat, "lon": x.lon}
+                      for t, x in zip(tasks, ins)],
+            "people": people, "flooded": centre.flooded, "medical": centre.medical,
+            "teams": [s.as_dict() for s in ranked[:6]]}
+
+
+@router.post("/ops/rescue-tasks/group-assign", dependencies=OFFICIAL)
+def group_assign(body: GroupIn, db: Session = Depends(get_db)):
+    """Give the selected tasks to one team, or split them between two (each task to the nearer team,
+    halves kept even). Tasks already finished are skipped."""
+    if not 1 <= len(body.team_ids) <= 2:
+        raise HTTPException(422, "choose one or two teams")
+    teams = [db.get(m.Team, i) for i in body.team_ids]
+    if any(t is None for t in teams):
+        raise HTTPException(404, "team not found")
+    tasks = [t for t in _group_tasks(db, body) if t.status in rr.ACTIVE]
+    if not tasks:
+        raise HTTPException(409, "no waiting task in the selection")
+    pos = {}
+    for tm in teams:
+        p = rescue.team_position(db, tm.id)
+        pos[tm.id] = p or ((tm.base_lat, tm.base_lon) if tm.base_lat is not None else None)
+    targets = {t.id: rescue.task_target(db, t) for t in tasks}
+    plan: dict[int, int] = {}
+    if len(teams) == 1:
+        plan = {t.id: teams[0].id for t in tasks}
+    else:
+        a, b = teams
+        cap = -(-len(tasks) // 2)
+        # tasks most clearly closer to one team first, until that team has its half
+        def gap(t):
+            pa, pb = pos[a.id], pos[b.id]
+            if pa is None or pb is None:
+                return 0
+            return haversine_m(targets[t.id], pa) - haversine_m(targets[t.id], pb)
+        count = {a.id: 0, b.id: 0}
+        for t in sorted(tasks, key=lambda t: -abs(gap(t))):
+            want = a.id if gap(t) <= 0 else b.id
+            other = b.id if want == a.id else a.id
+            pick = want if count[want] < cap else other
+            plan[t.id] = pick
+            count[pick] += 1
+    done, errors = [], []
+    by_id = {t.id: t for t in tasks}
+    for tid, team_id in plan.items():
+        t = by_id[tid]
+        if t.team_id == team_id:
+            done.append({"task_id": tid, "team_id": team_id, "unchanged": True})
+            continue
+        err = rescue.assign(db, t, db.get(m.Team, team_id))
+        (errors.append({"task_id": tid, "error": err}) if err else done.append({"task_id": tid, "team_id": team_id}))
+    db.commit()
+    return {"assigned": done, "errors": errors,
+            "per_team": {tm.name: sum(1 for x in done if x["team_id"] == tm.id) for tm in teams}}

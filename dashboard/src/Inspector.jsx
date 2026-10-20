@@ -58,6 +58,7 @@ function ShelterBody({ s, busy, run }) {
   const patch = (body) => run(() => api('PATCH', `/api/shelters/${s.id}`, body))
   return (
     <>
+      <div className="insp-main">
       <div className="row">
         <Badge tone={s.status === 'open' ? 'green' : s.status === 'standby' ? 'neutral' : 'red'}>{s.status.toUpperCase()}</Badge>
         <span className="small">{{ official: 'Official shelter', building: 'Opened building', camp: 'Relief camp' }[s.kind] || 'Shelter'}</span>
@@ -72,7 +73,6 @@ function ShelterBody({ s, busy, run }) {
       {s.hazard >= 0.4 && <div className="warn-line"><Icon name="alert" size={14} /> Inside a {levelOf(s.hazard)} hazard zone: used only when no safe shelter has room.</div>}
       <div><div className="insp-kind" style={{ marginBottom: 4 }}>SPECIAL NEEDS (ALLOCATED) · FOR SUPPLIES, NOT ALLOCATION</div><NeedsBadges needs={s.needs} /></div>
       <SupplyEditor key={JSON.stringify(s.supplies || {})} shelter={s} busy={busy} save={(supplies) => patch({ supplies })} />
-      {s.status === 'open' && <StaffingBox shelterId={s.id} />}
       <div className="row">
         <input className="input" type="number" min="1" placeholder={`capacity ${s.capacity}`} value={cap} onChange={(e) => setCap(e.target.value)} />
         <button className="btn sm" disabled={busy || !(cap > 0)} onClick={() => patch({ capacity: Number(cap) }).then(() => setCap(''))}>Set capacity</button>
@@ -85,6 +85,8 @@ function ShelterBody({ s, busy, run }) {
         ) : <button className="btn sm green-soft" disabled={busy} title="People nearby are sent here automatically"
                     onClick={() => patch({ status: 'open' })}>{s.status === 'standby' ? 'Open shelter' : 'Reopen shelter'}</button>}
       </div>
+      </div>
+      {s.status === 'open' && <div className="insp-side"><StaffingBox shelterId={s.id} /></div>}
     </>
   )
 }
@@ -93,6 +95,7 @@ function TaskBody({ t, data, refresh }) {
   const [tab, setTab] = useState('thread')
   return (
     <>
+      <div className="insp-main">
       <div className="row">
         <span className={`score ${scoreClass(t)}`}>{Math.round(t.priority)}<small>{scoreClass(t).toUpperCase()}</small></span>
         {t.outage_area && <Badge tone="amber">Outage cluster</Badge>}
@@ -110,12 +113,15 @@ function TaskBody({ t, data, refresh }) {
       </div>
       {['open', 'assigned', 'en_route'].includes(t.status) && <SuggestBox t={t} refresh={refresh} />}
       <TaskLifecycle t={t} teams={data.teams} shelters={data.shelters} refresh={refresh} />
+      </div>
+      <div className="insp-side">
       <div className="seg">
         {[['thread', `Messages${t.messages ? ` (${t.messages})` : ''}`], ['timeline', 'Timeline']].map(([k, l]) => (
           <button key={k} className={tab === k ? 'on' : ''} onClick={() => setTab(k)}>{l}</button>
         ))}
       </div>
       {tab === 'thread' ? <Thread taskId={t.id} tick={`${t.messages}-${t.status}`} /> : <Timeline taskId={t.id} tick={`${t.status}-${t.reply?.at}`} />}
+      </div>
     </>
   )
 }
@@ -224,53 +230,53 @@ export function ReportBody({ r, busy, run }) {
 
 const KIND = { reports: 'CITIZEN REPORT', facilities: 'FACILITY', gauges: 'RIVER GAUGE · FLOOD HUB STYLE', shelters: 'SHELTER', tasks: 'RESCUE TASK', roads: 'ROAD BLOCK', risk: 'AI ROAD RISK', hazards: 'HAZARD ZONE', sensors: 'FLOOD SENSOR' }
 
-export default function Inspector({ selected, data, refresh, onClose, onFly, onReshape }) {
+export default function Inspector({ selected, data, refresh, onClose, onFly, onReshape, fallback = null, backLabel }) {
   const { busy, error, run } = useAction(refresh)
-  if (!selected) return null
+  if (!selected) return fallback
   const { layer, id } = selected
   const find = (list) => (list || []).find((x) => String(x.id) === String(id))
   let title, body, at
   if (layer === 'facilities') {
     const f = find(data.facilities) || selected.obj
-    if (!f) return null
+    if (!f) return fallback
     title = f.name || KIND_LABEL[f.kind]
     at = { kind: 'point', lat: f.lat, lon: f.lon, zoom: 16 }
     body = <FacilityBody key={`${f.id}:${f.designated}:${f.shelter_id}`} f={f} busy={busy} run={run} />
   } else if (layer === 'gauges') {
     const g = find(data.live?.gauges)
-    if (!g) return null
+    if (!g) return fallback
     title = `${g.river} · ${g.name}, ${g.state}`
     at = { kind: 'point', lat: g.lat, lon: g.lon, zoom: 10 }
     body = <GaugeBody g={g} />
   } else if (layer === 'shelters') {
     const s = find(data.shelters)
-    if (!s) return null
+    if (!s) return fallback
     title = s.name
     at = { kind: 'point', lat: s.lat, lon: s.lon, zoom: 15 }
     body = <ShelterBody s={s} busy={busy} run={run} />
   } else if (layer === 'tasks') {
     const t = find(data.tasks)
-    if (!t) return null
+    if (!t) return fallback
     title = `Task #${t.id} · ${t.people.length} ${t.people.length === 1 ? 'person' : 'people'} (${t.households} household${t.households === 1 ? '' : 's'})`
     at = { kind: 'point', lat: t.lat, lon: t.lon, zoom: 15 }
     body = <TaskBody t={t} data={data} refresh={refresh} />
   } else if (layer === 'roads') {
     const r = find(data.roads)
-    if (!r) return null
+    if (!r) return fallback
     title = r.road_name || `Road #${r.id}`
     const ring = r.area.coordinates[0]
     at = { kind: 'point', lon: ring[0][0], lat: ring[0][1], zoom: 15 }
     body = <RoadBody r={r} busy={busy} run={run} changes={data.changes} />
   } else if (layer === 'risk') {
     const c = find(data.risk?.corridors)
-    if (!c) return null
+    if (!c) return fallback
     title = c.name
     const xs = c.line.coordinates
     at = { kind: 'bounds', bounds: [[Math.min(...xs.map((p) => p[0])), Math.min(...xs.map((p) => p[1]))], [Math.max(...xs.map((p) => p[0])), Math.max(...xs.map((p) => p[1]))]] }
     body = <RiskBody c={c} busy={busy} run={run} />
   } else if (layer === 'hazards') {
     const h = find(data.hazards)
-    if (!h) return null
+    if (!h) return fallback
     title = h.name || `Hazard ${h.id}`
     const xs = h.area.coordinates[0]
     at = { kind: 'bounds', bounds: [[Math.min(...xs.map((p) => p[0])), Math.min(...xs.map((p) => p[1]))], [Math.max(...xs.map((p) => p[0])), Math.max(...xs.map((p) => p[1]))]] }
@@ -278,21 +284,22 @@ export default function Inspector({ selected, data, refresh, onClose, onFly, onR
     body = <HazardBody key={h.severity} h={h} live={live} busy={busy} run={run} onReshape={onReshape} />
   } else if (layer === 'reports') {
     const r = find(data.reports)
-    if (!r) return null
+    if (!r) return fallback
     title = REPORT_LABEL[r.kind] || r.kind
     at = { kind: 'point', lat: r.lat, lon: r.lon, zoom: 16 }
     body = <ReportBody r={r} busy={busy} run={run} />
   } else if (layer === 'sensors') {
     const n = find(data.sensors)
-    if (!n) return null
+    if (!n) return fallback
     title = `${n.id} · ${n.name}`
     at = { kind: 'point', lat: n.lat, lon: n.lon, zoom: 15 }
     body = <SensorBody n={n} busy={busy} run={run} />
   } else {
-    return null
+    return fallback
   }
   return (
-    <div className="inspector">
+    <div className="inspector full">
+      {backLabel && <button className="insp-back" onClick={onClose}><Icon name="close" size={12} /> Back to {backLabel}</button>}
       <div className="insp-head">
         <div className="grow">
           <div className="insp-kind">{KIND[layer]}</div>

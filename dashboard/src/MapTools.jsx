@@ -1,4 +1,5 @@
 // Zone 2 (top): the floating tool rail and the form for the active tool.
+import GroupAssign from './GroupAssign'
 import { useEffect, useState } from 'react'
 import { C, api } from './api'
 import { areaKm2, bufferLine, ringOf } from './geo'
@@ -39,6 +40,7 @@ export function useMapTools(refresh) {
   // The shelter step's choices, kept here until "Declare": preview from the API, official ids
   // switched OFF (all start ON), directory buildings picked, relief camps placed.
   const [plan, setPlan] = useState(null)
+  const [declName, setDeclName] = useState(null)        // name suggested by the warning card
   const action = useAction(refresh)
 
   const setTool = (t) => {
@@ -111,6 +113,8 @@ export function useMapTools(refresh) {
       planClick(p)
     } else if (tool === 'emergency' || tool === 'hazard') {
       if (drawMode !== 'freehand') setPoints((v) => [...v, p])
+    } else if (tool === 'sosarea') {
+      setPoints((c) => (c.length >= 2 ? [p] : [...c, p]))
     } else if (tool === 'route') {
       if (points.length === 1) {
         setPoints([points[0], p])
@@ -140,6 +144,13 @@ export function useMapTools(refresh) {
   const draft = shaping ? points.map((p, i) => pointF(p, { i, kind: 'v' })) : []
   if (drawing && !shaping && ring.length >= 3) {
     draft.push({ type: 'Feature', geometry: { type: 'Polygon', coordinates: [[...ring, ring[0]].map((v) => [v.lon, v.lat])] }, properties: {} })
+  }
+  // SOS area: click the centre, then the edge
+  const sosCircle = tool === 'sosarea' && points.length === 2
+    ? [points[0].lat, points[0].lon, Math.max(100, Math.round(lenM([[points[0].lon, points[0].lat], [points[1].lon, points[1].lat]])))] : null
+  if (tool === 'sosarea' && points.length) {
+    draft.push(pointF(points[0], { kind: 'v', i: 0 }))
+    if (sosCircle) draft.push({ type: 'Feature', properties: {}, geometry: { type: 'Polygon', coordinates: [circleRing(...sosCircle)] } })
   }
   if (tool === 'emergency' && declStep !== 'area' && plan?.preview) {
     for (const o of plan.preview.official) draft.push(pointF(o, { kind: 'plan', pid: `o:${o.id}`, type: 'official', on: !plan.off.has(o.id), name: o.name, cap: o.capacity }))
@@ -199,7 +210,18 @@ export function useMapTools(refresh) {
   useEffect(() => { if (declStep === 'area') setPlan(null) }, [declStep])
   const planning = tool === 'emergency' && declStep !== 'area'
 
-  return { tool, setTool, onMapClick, draft, road, setRoad, points, setPoints, routes, setRoutes, routeLines, action,
+  // The warning card's recommended boundary, loaded as editable corners of a new emergency.
+  const declareWith = (ring, name) => {
+    setTool(null)
+    const pts = ring.map(([lat, lon]) => ({ lat, lon }))
+    if (pts.length > 1 && pts[0].lat === pts.at(-1).lat && pts[0].lon === pts.at(-1).lon) pts.pop()
+    setDrawMode('corners')
+    setDeclName(name || null)
+    setToolState('emergency')
+    setPoints(pts)
+  }
+
+  return { tool, setTool, declareWith, declName, sosCircle, refresh, onMapClick, draft, road, setRoad, points, setPoints, routes, setRoutes, routeLines, action,
     declStep, goStep, plan, setPlan, planning,
     drawMode, setDrawMode: (d) => { setDrawMode(d); if (d === 'freehand' || drawMode === 'corridor' || d === 'corridor') setPoints([]) },
     width, setWidth, ring, editor, editZone, editBoundary, startEdit, startBoundaryEdit, facility, setFacility, done, setDone,
@@ -213,13 +235,14 @@ const TOOLS = [
   ['shelter', 'shelter', 'Add shelter'],
   ['hazard', 'hazard', 'Draw hazard'],
   ['route', 'route', 'Test safe route'],
+  ['sosarea', 'target', 'Select SOS area'],
 ]
 
 export function ToolRail({ t, emergency }) {
   return (
     <div className="float toolrail" role="toolbar" aria-label="Map tools">
       {TOOLS.map(([key, icon, label]) => {
-        const disabled = key === 'hazard' && !emergency
+        const disabled = (key === 'hazard' || key === 'sosarea') && !emergency
         return (
           <button key={label} className={`tool ${t.tool === key ? 'on' : ''}`} disabled={disabled}
                   title={disabled ? 'Declare an emergency first' : label} onClick={() => (key ? t.setTool(key) : t.setTool(null))}>
@@ -235,6 +258,10 @@ export function ToolRail({ t, emergency }) {
 
 const CAUSES = [['flooding', 'Flooding'], ['landslide', 'Landslide'], ['tree_fall', 'Fallen trees'], ['bridge_down', 'Bridge damaged'],
   ['debris', 'Debris'], ['accident', 'Accident'], ['other', 'Other']]
+const circleRing = (lat, lon, r) => Array.from({ length: 65 }, (_, i) => {
+  const a = (i / 64) * 2 * Math.PI
+  return [lon + (r * Math.sin(a)) / (111320 * Math.cos((lat * Math.PI) / 180)), lat + (r * Math.cos(a)) / 111320]
+})
 const lenM = (coords) => coords.slice(1).reduce((a, c, i) => {
   const [lon1, lat1] = coords[i], [lon2, lat2] = c
   const k = Math.cos(((lat1 + lat2) / 2) * Math.PI / 180)
@@ -435,6 +462,17 @@ function HazardForm({ t }) {
   )
 }
 
+function SosAreaForm({ t }) {
+  return (
+    <>
+      <h4>Select SOS area</h4>
+      <p>{t.points.length === 0 ? 'Click the centre of the locality.' : t.points.length === 1 ? 'Now click the edge of the circle.'
+        : `Radius ${km(t.sosCircle[2])}: every task still waiting for a team inside it. Click again to start a new circle.`}</p>
+      {t.sosCircle && <GroupAssign circle={t.sosCircle} refresh={t.refresh} compact />}
+    </>
+  )
+}
+
 function RouteLine({ color, label, r, dashed }) {
   return (
     <div className="route-line">
@@ -487,7 +525,7 @@ function chosen(plan) {
 
 function DeclareForm({ t }) {
   const em = t.editBoundary
-  const [name, setName] = useState('Cyclone - Chennai')
+  const [name, setName] = useState(t.declName || 'Cyclone - Chennai')
   const [kind, setKind] = useState('cyclone')
   const ok = t.ring.length >= 3
   if (em) {
@@ -620,7 +658,7 @@ function ReviewStep({ t, name, kind }) {
 
 export function ToolPanel({ t, blockedCount }) {
   if (!t.tool) return null
-  const Form = { road: RoadForm, shelter: ShelterForm, hazard: HazardForm, route: RouteForm, emergency: DeclareForm }[t.tool]
+  const Form = { road: RoadForm, shelter: ShelterForm, hazard: HazardForm, route: RouteForm, emergency: DeclareForm, sosarea: SosAreaForm }[t.tool]
   return (
     <div className={`float toolpanel${t.tool === 'emergency' ? ' wide' : ''}`}>
       <div className="toolpanel-top">

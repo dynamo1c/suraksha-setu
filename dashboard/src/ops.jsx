@@ -1,4 +1,5 @@
 // Right-dock operations tabs: Rescue, Shelters, Road risk, SMS & sensors.
+import GroupAssign from './GroupAssign'
 import { useEffect, useState } from 'react'
 import { LEVEL_COLORS, REPORT_LABEL, api, lowSupplies, shelterFill, shelterTone, timeIST } from './api'
 import { NeedsBadges, scoreClass } from './Inspector'
@@ -29,14 +30,19 @@ const FILTERS = [
   ['callbacks', 'SMS call-backs'],
 ]
 
-function TaskCard({ t, teams, refresh, onPick, onFly, selected }) {
+function TaskCard({ t, teams, refresh, onPick, onFly, selected, ticked, onTick }) {
   const [teamId, setTeamId] = useState('')
   const { busy, error, run } = useAction(refresh)
   const cls = scoreClass(t)
   const free = (teams || []).filter((x) => x.status !== 'off_duty' && x.status !== 'sos')
   return (
-    <div className={`card ${selected ? 'selected' : ''} ${ACTIVE.has(t.status) ? '' : 'finished'}`}>
+    <div className={`card ${selected ? 'selected' : ''} ${ticked ? 'ticked' : ''} ${ACTIVE.has(t.status) ? '' : 'finished'}`}>
       <div className="card-head">
+        {onTick && ACTIVE.has(t.status) && (
+          <label className="tick" title="Select for a group assignment" onClick={(e) => e.stopPropagation()}>
+            <input type="checkbox" checked={!!ticked} onChange={onTick} />
+          </label>
+        )}
         <span className={`score ${cls}`}>{Math.round(t.priority)}<small>{cls.toUpperCase()}</small></span>
         <div className="grow" onClick={onPick} style={{ cursor: 'pointer' }}>
           <div className="card-title">{t.kind === 'zone' ? `Zone sweep #${t.id}` : `Task #${t.id}`} <WaitChip t={t} />
@@ -90,8 +96,9 @@ function CallbackCard({ c, refresh }) {
   )
 }
 
-export function RescueTab({ tasks, teams, callbacks, emergency, locked, scenario, refresh, onSelect, onFly, selected }) {
+export function RescueTab({ tasks, teams, callbacks, emergency, locked, scenario, refresh, onSelect, onFly, selected, onAreaTool }) {
   const [filter, setFilter] = useState('all')
+  const [ticked, setTicked] = useState([])
   const [sort, setSort] = useState('priority')
   useRedAlert(tasks)
   const ops = useAction(refresh)
@@ -131,6 +138,7 @@ export function RescueTab({ tasks, teams, callbacks, emergency, locked, scenario
         <button className="btn sm" disabled={ops.busy} onClick={() => runOp('/api/ops/allocate', (r) => `Allocated ${r.people} people · ${r.unassigned} without shelter · ${r.moved.length} moved`)}>
           <Icon name="refresh" size={13} /> Allocate shelters
         </button>
+        {onAreaTool && <button className="btn sm" onClick={onAreaTool} title="Draw a circle on the map around a locality's SOS calls"><Icon name="target" size={13} /> Select SOS area</button>}
         {msg && <span className="muted small">{msg}</span>}
       </div>
       <ErrorLine error={ops.error} />
@@ -154,6 +162,7 @@ export function RescueTab({ tasks, teams, callbacks, emergency, locked, scenario
           )}
           {shown.map((t) => (
             <TaskCard key={t.id} t={t} teams={teams} refresh={refresh} selected={selected?.layer === 'tasks' && String(selected.id) === String(t.id)}
+                      ticked={ticked.includes(t.id)} onTick={() => setTicked((v) => (v.includes(t.id) ? v.filter((x) => x !== t.id) : [...v, t.id]))}
                       onPick={() => onSelect({ layer: 'tasks', id: t.id })}
                       onFly={() => { onSelect({ layer: 'tasks', id: t.id }); onFly({ kind: 'point', lat: t.lat, lon: t.lon, zoom: 15 }) }} />
           ))}
@@ -161,6 +170,11 @@ export function RescueTab({ tasks, teams, callbacks, emergency, locked, scenario
       )}
       {filter === 'callbacks' && cbs.length === 0 && <Empty>No feature-phone HELP messages waiting for a call-back.</Empty>}
       <TeamsPanel teams={teams} refresh={refresh} onFly={onFly} />
+      {ticked.length > 0 && (
+        <div className="group-dock">
+          <GroupAssign ids={ticked} refresh={refresh} onClear={() => setTicked([])} onDone={(text) => { setTicked([]); setMsg(text) }} />
+        </div>
+      )}
     </>
   )
 }

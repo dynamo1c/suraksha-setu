@@ -1,6 +1,8 @@
 // Suraksha Setu command center: top bar, map with floating tools / layers / weather / timeline,
 // and the operations dock on the right (selected-item inspector + 5 tabs).
 // Two modes: the live All-India monitor, or a past disaster replayed from the archive.
+import Director, { useDirectorKey } from './Director'
+import WarningCard, { useWarning } from './Warning'
 import { useEffect, useMemo, useState } from 'react'
 import Inspector from './Inspector'
 import Legend from './Legend'
@@ -19,6 +21,37 @@ import { EvacuationTab } from './Evacuation'
 const bounds = ([w, s, e, n]) => [[w, s], [e, n]]
 const DEFAULT_TAB = { live: 'live', michaung_2023: 'rescue' }
 
+const DOCK_KEY = 'suraksha.dockWidth'
+const DOCK_MIN = 460
+const DOCK_DEFAULT = 500
+
+/** The right panel's width: drag its edge (min 460 px, max half the window), remembered; double-click resets. */
+function useDock(map) {
+  // `want` is what the official dragged to (remembered); the window only limits what is shown, never what is saved
+  const [want, setWant] = useState(() => {
+    try { return Number(localStorage.getItem(DOCK_KEY)) || DOCK_DEFAULT } catch { return DOCK_DEFAULT }
+  })
+  const [winW, setWinW] = useState(window.innerWidth)
+  const clamp = (w, ww = window.innerWidth) => Math.round(Math.max(Math.min(DOCK_MIN, ww * 0.4), Math.min(w, ww * 0.5)))
+  const width = clamp(want, winW)
+  useEffect(() => { try { localStorage.setItem(DOCK_KEY, String(want)) } catch { /* private tab */ } }, [want])
+  useEffect(() => { map?.resize() }, [width, map])
+  useEffect(() => {
+    const on = () => setWinW(window.innerWidth)
+    window.addEventListener('resize', on)
+    return () => window.removeEventListener('resize', on)
+  }, [])
+  const start = (e) => {
+    e.preventDefault()
+    const move = (ev) => setWant(clamp(window.innerWidth - ev.clientX))
+    const up = () => { window.removeEventListener('pointermove', move); window.removeEventListener('pointerup', up); document.body.classList.remove('resizing') }
+    document.body.classList.add('resizing')
+    window.addEventListener('pointermove', move)
+    window.addEventListener('pointerup', up)
+  }
+  return { width, start, reset: () => setWant(DOCK_DEFAULT) }
+}
+
 export default function App() {
   const [officialKey, setOfficialKey] = useState(getKey())
   const { data, error, refresh } = useLiveData(5000, officialKey)
@@ -28,12 +61,15 @@ export default function App() {
   const [hidden, setHidden] = useState({ grid: true })
   const [weather, setWeather] = useState('wind')
   const [map, setMap] = useState(null)
+  const dock = useDock(map)
   const [highlight, setHighlight] = useState(null)       // a household's route shown from the reroute log
   const [facilities, setFacilities] = useState([])        // directory entries in the current map view
   const [facTick, setFacTick] = useState(0)
   const [shelterView, setShelterView] = useState('active') // active | plan | directory
   const tools = useMapTools(refresh)
   const em = data.emergency
+  const warning = useWarning(em?.id ?? 0)
+  const [director, setDirector] = useDirectorKey()
   const locked = !officialKey
   const mode = data.scenarios?.current
   const scenario = data.scenarios?.scenarios?.find((s) => s.id === mode)
@@ -132,6 +168,9 @@ export default function App() {
           <ToolRail t={tools} emergency={em} />
           <ToolPanel t={tools} blockedCount={blockedCount} />
           {!tools.tool && <RegionChips onFly={fly} shelters={chennaiShelters} />}
+          <Director open={director} onClose={() => setDirector(false)} refresh={refresh} locked={locked} />
+          {!tools.tool && !em && <WarningCard w={warning} onFly={fly}
+                                             onReview={(ring, w) => tools.declareWith(ring, `${w.storm ? `Cyclone ${w.storm.name}` : 'Flood'} - Chennai`)} />}
           <div className="left-stack">
             {isLive && <WeatherSwitcher map={map} grid={live?.grid} outer={live?.grid_outer} layer={weather} setLayer={setWeather}
                                         status={live ? `live ${new Date(live.fetched_at?.weather || live.generated_at).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' })}` : 'loading'} />}
@@ -146,9 +185,13 @@ export default function App() {
           )}
           {error && <div className="map-banner" style={{ background: 'var(--red)' }}>{error}</div>}
         </main>
-        <aside className="dock" aria-label="Operations">
+        <div className="dock-split" role="separator" aria-orientation="vertical" title="Drag to resize the panel"
+             onPointerDown={dock.start} onDoubleClick={dock.reset} />
+        <aside className="dock" aria-label="Operations" style={{ width: dock.width }}>
           <Inspector selected={selected} data={view} refresh={refresh} onClose={() => setSelectedState(null)} onFly={fly}
-                     onReshape={(h) => { setSelectedState(null); tools.startEdit(h) }} />
+                     onReshape={(h) => { setSelectedState(null); tools.startEdit(h) }}
+                     backLabel={(tabs.find(([k]) => k === tab) || [])[1]}
+                     fallback={<>
           <nav className="tabs" role="tablist">
             {tabs.map(([k, label, n, tone]) => (
               <button key={k} role="tab" aria-selected={tab === k} className={`tab ${tab === k ? 'on' : ''}`} onClick={() => setTab(k)}>
@@ -158,7 +201,8 @@ export default function App() {
           </nav>
           <div className="tab-body">
             {tab === 'live' && <LiveTab live={live} {...common} />}
-            {tab === 'rescue' && <RescueTab tasks={data.tasks} teams={data.teams} callbacks={data.callbacks} emergency={em} locked={locked} scenario={scenario} {...common} />}
+            {tab === 'rescue' && <RescueTab tasks={data.tasks} teams={data.teams} callbacks={data.callbacks} emergency={em} locked={locked} scenario={scenario} {...common}
+                                               onAreaTool={() => tools.setTool('sosarea')} />}
             {tab === 'shelters' && (
               <>
                 <div className="seg">
@@ -189,6 +233,7 @@ export default function App() {
               </>
             )}
           </div>
+                     </>} />
         </aside>
       </div>
     </div>

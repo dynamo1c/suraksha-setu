@@ -153,8 +153,9 @@ def reset(db: Session) -> dict:
         db.execute(delete(m.Team).where(m.Team.id.in_(sim_teams)))
     for t in db.scalars(select(m.Team)).all():
         t.status = "available"
-        if t.base_lat is None:
-            t.base_lat, t.base_lon = REAL_TEAM_BASE
+        t.base_lat, t.base_lon = REAL_TEAM_BASE
+    # a real team's last fix may be from another city (earlier tests): it starts from its base until the phone reports
+    db.execute(text("UPDATE team_members SET last_lat = NULL, last_lon = NULL, last_fix_at = NULL"))
     # road blocks marked in Chennai during earlier runs
     db.execute(text("DELETE FROM road_blocks WHERE ST_Intersects(area, ST_MakeEnvelope(:w, :s, :e, :n, 4326))"),
                {"s": BBOX[0], "w": BBOX[1], "n": BBOX[2], "e": BBOX[3]})
@@ -522,7 +523,9 @@ def status(db: Session) -> dict:
     out = {"scenario": scn.current(), "clock": clock.status(), "emergency": {"id": em.id, "name": em.name} if em else None,
            "people": sims, "teams_sim": db.scalar(text("SELECT count(*) FROM teams WHERE sim")),
            "teams_real": db.scalar(text("SELECT count(*) FROM teams WHERE NOT sim")),
-           "victim_place": VICTIM_PLACE, "real_team_base": REAL_TEAM_BASE}
+           "victim_place": VICTIM_PLACE, "real_team_base": REAL_TEAM_BASE,
+           "real_teams": [{"id": t.id, "name": t.name, "code": t.code, "status": t.status}
+                          for t in db.scalars(select(m.Team).where(m.Team.sim.is_not(True)).order_by(m.Team.id)).all()]}
     if em:
         now = clock.now()
         out.update({
@@ -532,5 +535,14 @@ def status(db: Session) -> dict:
             "sheltered": len(engine.checked_in(db, em)),
             "tasks_open": db.scalar(text("SELECT count(*) FROM rescue_tasks WHERE emergency_id = :e AND status = 'open'"), {"e": em.id}),
             "next_sos_at": db.scalar(text("SELECT min(sos_at) FROM citizens WHERE sim AND sos_at > :t"), {"t": now}),
+            "tasks_active": db.scalar(text("SELECT count(*) FROM rescue_tasks WHERE emergency_id = :e AND status = ANY(:a)"),
+                                      {"e": em.id, "a": sorted(rr.ACTIVE)}),
+            # the real phones in the demo (the victim): when last heard, SOS / safe
+            "real_people": [{"id": r[0], "name": r[1], "last_at": r[2], "sos": r[3] is not None and (r[4] is None or r[4] < r[3]),
+                             "safe": r[4] is not None and (r[3] is None or r[4] >= r[3])}
+                            for r in db.execute(text("""SELECT c.id, c.name, max(p.sent_at), c.sos_at, c.marked_safe_at
+                                FROM citizens c LEFT JOIN pings p ON p.citizen_id = c.id AND p.emergency_id = :e AND p.sent_at <= :t
+                                WHERE c.sim IS NOT TRUE AND c.smartphone GROUP BY c.id ORDER BY max(p.sent_at) DESC NULLS LAST LIMIT 4"""),
+                                {"e": em.id, "t": now}).all()],
         })
     return out
