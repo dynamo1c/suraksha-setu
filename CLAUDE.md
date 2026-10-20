@@ -593,6 +593,19 @@ Known gaps / to do:
   declaration texted the user's Samsung (S2E via the online Moto), 8 texts on 20 Oct. Demo reset strips "DEMO "
   from Chennai official shelter names and deletes the replay window's SMS log / outbox. Backend 133 tests,
   Android 108.
+- 20 Oct late: **API as 4 worker processes** (SURAKSHA_WORKERS=4 in docker-compose; Dockerfile CMD uses it). services/live.py
+  NOTIFY/LISTEN on channel suraksha_live (own changes applied at once, others' in ms; payload has the wake list or
+  None = city-wide, and the clock state + mode for CLOCKY events; >7.8 KB drops data / makes it city-wide);
+  services/leader.py (session advisory lock 724003: only the leader runs detector / demo / privacy loops);
+  gateway status per phone in app_state "gw:<id>" (no in-memory GATEWAY); /api/ops/perf merges every
+  process's timings (app_state "perf:<pid>", reset via "perf_epoch"); init_db under advisory lock 724004;
+  DB_POOL/DB_OVERFLOW per worker (compose 20+30), anyio threads = pool, Postgres max_connections 400 (db
+  command). Verified with 4 workers: clock identical across processes right after a skip, smoke 49/49, rescue
+  34, shelter 21 (test script fixed: it picked check-ins later than the replay clock), evacuation 10, privacy
+  11, sim teams move; stress 300 phones every 10 s p50 0.12 s, 600 p50 0.17 s (client-bound), 2,000 phones
+  every 60 s 0 errors. A single-process run: SURAKSHA_WORKERS=1. Pitch deck (claude.ai Slides artifact
+  https://claude.ai/artifact/HoDsjxger5Dx6PVGrdDhKV, 15 slides, placeholders in [brackets]: name, institute,
+  costs, pilot size, video link, a dashboard screenshot) and docs/ABSTRACT.md (~280 words).
 - Dashboard map canvas does not repaint while the browser pane is hidden, so screenshots of the map can be stale; verify map state with `window.__map` (dev) / queryRenderedFeatures instead.
 
 ## Schedule (deadline 24 Oct)
