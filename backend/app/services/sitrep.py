@@ -64,7 +64,7 @@ def build(db: Session, em: m.Emergency) -> dict:
     return {
         "emergency": {"id": em.id, "name": em.name, "kind": em.kind, "declared_at": em.declared_at},
         "as_at": now, "mode": "replay" if scenario.region() else "live",
-        "totals": {"people": rec.total, "households": rec.households, **rec.counts},
+        "totals": {"people": rec.total, "households": rec.households, "outside_area": getattr(rec, "outside_area", 0), **rec.counts},
         "split_households": len(rec.split_groups),
         "by_area": [a.__dict__ for a in rec.by_area],
         "shelters": shelters,

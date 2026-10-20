@@ -275,6 +275,20 @@ class CitizenReport(Base):
     handled_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
 
 
+class DemoSms(Base):
+    """A text a simulated person will send during the demo replay (services/demo.py), delivered through
+    the real gateway path when the replay clock reaches `at`."""
+    __tablename__ = "demo_sms"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    emergency_id: Mapped[int] = mapped_column(Integer, index=True)
+    at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
+    phone: Mapped[str] = mapped_column(String(15))
+    kind: Mapped[str] = mapped_column(String(6), default="text")          # text | wire (an app's S2 packet)
+    body: Mapped[str] = mapped_column(String(320), default="")
+    data: Mapped[Optional[dict]] = mapped_column(JSON)                    # wire: lat, lon, battery, sos, note
+    done: Mapped[bool] = mapped_column(Boolean, default=False)
+
+
 class SmsOutbox(Base):
     """SMS the gateway phone must send (route changes for phones without data)."""
     __tablename__ = "sms_outbox"
@@ -283,7 +297,7 @@ class SmsOutbox(Base):
     phone: Mapped[str] = mapped_column(String(15))
     body: Mapped[str] = mapped_column(String(320))
     citizen_id: Mapped[Optional[int]] = mapped_column(ForeignKey("citizens.id"))
-    status: Mapped[str] = mapped_column(String(8), default="queued")       # queued | sending | sent | failed | expired | blocked
+    status: Mapped[str] = mapped_column(String(8), default="queued")       # queued | sending | sent | failed | expired | blocked | sim
     sent_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
     # With several gateway phones each text is claimed by one of them (real time, not the replay clock);
     # a claim with no "sent" / "failed" within 2 min is released for another gateway.
@@ -607,3 +621,14 @@ class BroadcastRecipient(Base):
     citizen_id: Mapped[int] = mapped_column(ForeignKey("citizens.id", ondelete="CASCADE"), index=True)
     channel: Mapped[str] = mapped_column(String(4))                       # app | sms
     seen_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))   # the app showed it
+
+
+from sqlalchemy import event as _event, select as _select  # noqa: E402
+
+
+@_event.listens_for(SmsOutbox, "before_insert")
+def _simulated_recipient(mapper, connection, target):
+    """A text for a simulated demo person is shown as "sim" and never handed to the gateway phone."""
+    if target.citizen_id is not None and (target.status or "queued") == "queued":
+        if connection.execute(_select(Citizen.sim).where(Citizen.id == target.citizen_id)).scalar():
+            target.status = "sim"

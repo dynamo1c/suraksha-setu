@@ -4,7 +4,7 @@ from sqlalchemy.orm import DeclarativeBase, sessionmaker
 from .config import settings
 
 # 20 + 30 connections (Postgres allows 100): requests hold one only while they run queries.
-engine = create_engine(settings.database_url, pool_pre_ping=True, pool_size=20, max_overflow=30, pool_timeout=10)
+engine = create_engine(settings.database_url, pool_pre_ping=True, pool_size=30, max_overflow=50, pool_timeout=10)
 SessionLocal = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
 
 

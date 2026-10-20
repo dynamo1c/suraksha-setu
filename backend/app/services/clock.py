@@ -6,6 +6,8 @@ rescue score use that time instead of the real clock.
 """
 from __future__ import annotations
 
+from contextlib import contextmanager
+from contextvars import ContextVar
 from datetime import datetime, timedelta, timezone
 from typing import Optional
 
@@ -15,7 +17,24 @@ _anchor_real: Optional[datetime] = None
 _anchor_sim: Optional[datetime] = None
 
 
+# A scheduled demo event (services/demo.py: an SMS due at 14:20 delivered after a time jump) runs as if it
+# were 14:20: every timestamp it writes is its own. Per thread / task, never seen by other requests.
+_at: ContextVar[Optional[datetime]] = ContextVar("clock_at", default=None)
+
+
+@contextmanager
+def at(t: datetime):
+    token = _at.set(t)
+    try:
+        yield
+    finally:
+        _at.reset(token)
+
+
 def now() -> datetime:
+    o = _at.get()
+    if o is not None:
+        return o
     real = datetime.now(timezone.utc)
     if _anchor_real is None:
         return real

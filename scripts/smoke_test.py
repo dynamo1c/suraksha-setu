@@ -14,7 +14,7 @@ import urllib.error
 import urllib.request
 
 API = (sys.argv[1] if len(sys.argv) > 1 else "http://localhost:8000").rstrip("/")
-SECRET = "change-me"
+SECRET = os.environ.get("SMS_GATEWAY_SECRET", "change-me")
 OFFICIAL_KEY = os.environ.get("SURAKSHA_OFFICIAL_KEY", "suraksha2026")
 results = []
 
@@ -136,7 +136,10 @@ check("silent family in flood zone -> rescue task", fam_ids <= ids_in_tasks, tas
 check("SOS person in a rescue task", solos[0]["citizen_id"] in ids_in_tasks)
 check("safe / checked-in people NOT in tasks",
       solos[1]["citizen_id"] not in ids_in_tasks and solos[2]["citizen_id"] not in ids_in_tasks)
-check("nearby people merged into one task", len(tasks) == 1, [len(t["people"]) for t in tasks])
+# One task for the people near each other; a SEVERE zone with people still inside also gets a zone
+# sweep (18 Oct) that counts the same people.
+clusters = [t for t in tasks if t.get("kind", "cluster") != "zone"]
+check("nearby people merged into one task", len(clusters) == 1, [(t.get("kind"), len(t["people"])) for t in tasks])
 check("tasks explain themselves", all(t["reasons"] for t in tasks))
 
 call("POST", "/api/ops/detect")    # the background detector re-runs every minute
@@ -144,10 +147,12 @@ rerun = call("GET", "/api/ops/rescue-tasks")
 check("open task keeps its id when the detector re-runs",
       [t["id"] for t in rerun] == [t["id"] for t in tasks], ([t["id"] for t in tasks], [t["id"] for t in rerun]))
 
-call("PATCH", f"/api/ops/rescue-tasks/{tasks[0]['id']}", {"status": "assigned", "team": "NDRF Boat 3"})
+team = call("POST", "/api/teams", {"name": "NDRF Boat 3", "kind": "boat", "capacity": 8})
+call("POST", f"/api/ops/rescue-tasks/{clusters[0]['id']}/act", {"team_id": team["id"]})
 call("POST", "/api/ops/detect")
 again = call("GET", "/api/ops/rescue-tasks")
-check("assigned task survives re-detection", any(t["team"] == "NDRF Boat 3" for t in again))
+check("assigned task survives re-detection",
+      any(t["id"] == clusters[0]["id"] and t["status"] == "assigned" for t in again), [(t["id"], t["status"]) for t in again])
 
 # Feature-phone user with no app texts for help.
 sms = call("POST", "/api/sms/inbound", {"from_number": "+91 " + phone(), "body": "HELP 600042 roof", "secret": SECRET})

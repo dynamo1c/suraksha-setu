@@ -88,3 +88,50 @@ class ClockHeaderMiddleware:
                 msg["headers"] = [*msg.get("headers", []), (b"x-clock", f"{ms};{st.get('speed', 1.0)}".encode())]
             await send(msg)
         return await self.app(scope, receive, wrapped)
+
+
+class TimingMiddleware:
+    """Server-side time per route (from the request reaching the app to the last byte of the answer),
+    kept in memory: GET /api/ops/perf. The stress test reads it, so its numbers do not include the
+    test client's own delays."""
+
+    KEEP = 4000
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http" or not scope["path"].startswith("/api/"):
+            return await self.app(scope, receive, send)
+        import time
+        t0 = time.perf_counter()
+        status = {"code": 0}
+
+        async def wrapped(msg):
+            if msg["type"] == "http.response.start":
+                status["code"] = msg["status"]
+            await send(msg)
+        try:
+            await self.app(scope, receive, wrapped)
+        finally:
+            route = scope.get("route")
+            name = f'{scope["method"]} {getattr(route, "path", scope["path"])}'
+            if "wait=" in scope.get("query_string", b"").decode("latin-1"):
+                name += " (long-poll)"
+            PERF.setdefault(name, []).append((time.perf_counter() - t0, status["code"]))
+            if len(PERF[name]) > self.KEEP:
+                del PERF[name][: len(PERF[name]) - self.KEEP]
+
+
+PERF: dict[str, list[tuple[float, int]]] = {}
+
+
+def perf_summary() -> list[dict]:
+    out = []
+    for name, xs in PERF.items():
+        ts = sorted(t for t, _ in xs)
+        n = len(ts)
+        pick = lambda p: round(ts[min(n - 1, int(n * p))] * 1000, 1)
+        out.append({"route": name, "n": n, "p50_ms": pick(0.5), "p95_ms": pick(0.95), "p99_ms": pick(0.99),
+                    "max_ms": round(ts[-1] * 1000, 1), "errors": sum(1 for _, c in xs if c >= 500)})
+    return sorted(out, key=lambda x: -x["p95_ms"])

@@ -74,6 +74,9 @@ export default function Director({ open, onClose, refresh, locked }) {
               <div><b>{s.tasks_active ?? 0}</b><span>active tasks</span></div>
             </div>
           )}
+          {em && s.reporting && <p className="small muted" style={{ margin: 0 }}>
+            SMS from simulated phones: {s.sms_in} handled by the gateway path, {s.sms_later} still to come{s.next_sms_at ? ` (next ${ist(s.next_sms_at)} IST)` : ''}
+          </p>}
           {em && s.next_sos_at && <p className="small muted" style={{ margin: 0 }}>Next SOS wave at {ist(s.next_sos_at)} IST (+{Math.max(0, Math.round((new Date(s.next_sos_at) - new Date(now)) / 60000))} min)</p>}
 
           <div className="dir-steps">
@@ -117,6 +120,8 @@ export default function Director({ open, onClose, refresh, locked }) {
               <select className="input" style={{ width: 64 }} value={wave} onChange={(e) => setWave(Number(e.target.value))}>
                 {[3, 6, 10, 20].map((n) => <option key={n} value={n}>{n}</option>)}
               </select>
+              <button className="btn sm" disabled={busy || !em} title="Keypad HELP texts, a SHELTER query and app help packets sent as SMS (no data)"
+                      onClick={() => go('/api/demo/sms-burst', undefined, (r) => `${r.sms} SMS on their way through the gateway path`)}>SMS burst</button>
             </div>
             <div className={`dir-step ${s?.teams_sim ? 'done' : ''}`}>
               <span className="dir-n">6</span>
@@ -126,6 +131,16 @@ export default function Director({ open, onClose, refresh, locked }) {
             </div>
           </div>
 
+          <div className="dir-box">
+            <div className="row small" style={{ justifyContent: 'space-between' }}>
+              <span>Real SMS from the gateway phone: <b style={{ color: s?.sms_paused ? '#FBBF24' : '#34D399' }}>{s?.sms_paused ? 'PAUSED' : 'sending'}</b></span>
+              <button className="btn sm" disabled={busy || !s} onClick={() => go('/api/ops/sms-pause', { paused: !s.sms_paused },
+                (r) => (r.paused ? 'Real SMS paused: texts wait in the outbox' : 'Real SMS sending again'))}>
+                {s?.sms_paused ? 'Resume' : 'Pause'}
+              </button>
+            </div>
+            <span className="small muted">Pause while rehearsing: every declare texts the registered real phones.</span>
+          </div>
           {(s?.real_teams || []).length > 0 && (
             <div className="dir-box">
               <div className="insp-kind">REAL RESCUE PHONE</div>

@@ -116,6 +116,9 @@ export const REPORT_LABEL = {
  * Keeps the dashboard data fresh. Data depends on the replay clock, which moves
  * by itself, so we poll every `everyMs`; WebSocket events trigger an immediate refresh.
  */
+// Events that need no refresh of their own (services/live.py MINOR): pings, logged SMS, team positions.
+const MINOR_EVENTS = new Set(['ping_wire', 'ping_sms', 'team_pos'])
+
 export function useLiveData(everyMs = 5000, key = '') {
   const [data, setData] = useState({})
   const [error, setError] = useState(null)
@@ -153,8 +156,19 @@ export function useLiveData(everyMs = 5000, key = '') {
       if (!key) return
       ws = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws?key=${encodeURIComponent(key)}`)
       ws.onopen = () => { setConnected(true); pace(Math.max(everyMs, 15000)) }
-      // A burst of events (10 team fixes, a detector run) = one refresh, a moment later.
-      ws.onmessage = () => { clearTimeout(burst); burst = setTimeout(() => refresh.current(), 400) }
+      // A burst of events (10 team fixes, a detector run) = one refresh, a moment later; a steady stream
+      // still refreshes every 2 s (a pure debounce never fired while hundreds of phones were reporting).
+      // Location fixes and moving teams alone wait for the next refresh.
+      let first = 0
+      ws.onmessage = (m) => {
+        let ev = ''
+        try { ev = JSON.parse(m.data).event } catch { /* not JSON */ }
+        if (MINOR_EVENTS.has(ev)) return
+        const now = Date.now()
+        if (!burst) first = now
+        clearTimeout(burst)
+        burst = setTimeout(() => { burst = null; refresh.current() }, now - first > 1600 ? 0 : 400)
+      }
       ws.onclose = () => {
         setConnected(false)
         pace(everyMs)

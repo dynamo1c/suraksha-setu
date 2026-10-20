@@ -14,7 +14,7 @@ from .. import models as m
 from ..core import stranded as st
 from ..core import wire
 from ..core.geo import point_in_polygon
-from . import clock, engine, jobs, live, rescue
+from . import clock, engine, jobs, live, memo, rescue
 from .geom import point_wkt, to_latlon, to_ring
 from .scope import SCOPE_M
 
@@ -37,7 +37,17 @@ def _zone_line(em: m.Emergency) -> str:
 
 def sync_state(db: Session, c: m.Citizen, em: Optional[m.Emergency]) -> dict:
     """What the phone needs to act, as small as possible. `v` is a checksum of the rest: the phone
-    sends it back in every uplink and gets the state again only when it changed."""
+    sends it back in every uplink and gets the state again only when it changed.
+
+    Cached per phone until something city-wide or something for this person happens (live.phone_version
+    / live.woken, set by services/wake.py) or 2 minutes pass (replay or real: time-based parts such as a
+    family member's "at risk", an old notice shrinking): every packet and every long-poll wake asks for
+    it, and rebuilding it is ~12 queries."""
+    tag = (live.phone_version(), live.woken(c.id), em.id if em else None, int(clock.now().timestamp()) // 120)
+    return memo.cached(("sync", c.id), 120, lambda: _sync_state(db, c, em), tag=tag, versioned=False)
+
+
+def _sync_state(db: Session, c: m.Citizen, em: Optional[m.Emergency]) -> dict:
     s: dict = {"tr": em is not None}          # tracking on (only during a declared emergency)
     if em is not None:
         s["e"] = {"id": em.id, "n": em.name, "k": em.kind}

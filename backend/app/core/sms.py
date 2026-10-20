@@ -73,18 +73,25 @@ def format_ping(lat: float, lon: float, battery_pct: int, sent_at: datetime) -> 
 HELP_TEXT = "Suraksha Setu: reply SAFE, HELP <message>, SHELTER <pincode> or STATUS. Emergency: dial 112."
 
 
-def reply_for(cmd: SmsCommand, shelter_line: Optional[str] = None) -> Optional[str]:
-    """Reply text for a command. Pings get no reply (saves the sender's battery and credit)."""
+def reply_for(cmd: SmsCommand, shelter_line: Optional[str] = None, located: bool = True) -> Optional[str]:
+    """Reply text for a command. Pings get no reply (saves the sender's battery and credit).
+    `located`: the server knows where this phone (or its household) is; a keypad phone that never
+    sent a location is told a call-back is coming instead of "your location is with the team"."""
     if cmd.kind == "PING":
         return None
     if cmd.kind == "SAFE":
         return "Marked SAFE. Stay where you are if it is safe, or go to your shelter. Dial 112 if this changes."
     if cmd.kind == "HELP":
+        if not located:
+            return ("HELP received. We do not have your location: the control room will call this number. "
+                    "Keep the phone on. Stay on high ground. Dial 112.")
         return "HELP received. Your location is with the rescue team. Stay on high ground and keep your phone on. Dial 112."
     if cmd.kind in {"SHELTER", "STATUS"}:
         if shelter_line:
             return f"Your shelter: {shelter_line}. Reply HELP if you cannot reach it."
         if cmd.kind == "SHELTER" and not cmd.pincode:
             return "Send SHELTER followed by your 6-digit pincode, e.g. SHELTER 600042."
+        if cmd.kind == "STATUS":
+            return "No shelter for this number yet. Send SHELTER and your 6-digit PIN code, e.g. SHELTER 600042. Reply HELP if in danger."
         return "No shelter found yet. Reply HELP if you are in danger. Dial 112."
     return HELP_TEXT

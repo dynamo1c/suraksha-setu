@@ -23,7 +23,7 @@ def rebalance_now(reason: str) -> None:
             return
         summary = engine.run_allocation(db, em)
         summary["reason"] = reason
-        live.publish("allocation", summary)
+        live.publish("allocation", summary, wake=summary.pop("woken", ()))
     except Exception:
         log.exception("rebalance failed")
     finally:

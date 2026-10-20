@@ -304,15 +304,15 @@ async def wire_sync(request: Request, c: m.Citizen = Depends(current_citizen),
 
     state = await run_in_threadpool(compute)
     if wait and v is not None and state["v"] == v:
-        deadline, seen = time.monotonic() + wait, live.version()
+        deadline, seen, seen_w = time.monotonic() + wait, live.phone_version(), live.woken(cid)
         last = 0.0
         while time.monotonic() < deadline and not await request.is_disconnected():
             await asyncio.sleep(0.5)
             # something changed somewhere: recompute, but at most every 2 s per waiting phone (a burst
             # of changes = one recompute; every waiting phone recomputing on every change is the cost)
-            if live.version() != seen and time.monotonic() - last >= 2.0:
+            if (live.phone_version() != seen or live.woken(cid) != seen_w) and time.monotonic() - last >= 2.0:
                 last = time.monotonic()                 # something changed somewhere: is it this phone's state?
-                seen = live.version()
+                seen, seen_w = live.phone_version(), live.woken(cid)
                 state = await run_in_threadpool(compute)
                 if state["v"] != v:
                     break

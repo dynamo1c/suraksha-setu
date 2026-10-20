@@ -41,10 +41,11 @@ export default function Report() {
 
       <h2>People</h2>
       <div className="rep-kpis">
-        <div><b>{t.people}</b><span>registered / tracked</span></div>
+        <div><b>{t.people}</b><span>in the area (registered or heard)</span></div>
         <div><b>{t.households}</b><span>households</span></div>
         {BUCKET.map(([k, l]) => <div key={k} className={k}><b>{t[k] || 0}</b><span>{l}</span></div>)}
       </div>
+      {t.outside_area > 0 && <p className="muted">{t.outside_area} other registered people live outside the declared area and have not reported from it: not counted here.</p>}
       {d.split_households > 0 && <p>{d.split_households} household(s) are split: some members safe, others not.</p>}
 
       <h2>By area (PIN code)</h2>

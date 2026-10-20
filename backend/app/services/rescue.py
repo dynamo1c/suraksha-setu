@@ -76,6 +76,15 @@ def citizen_task(db: Session, c: m.Citizen, em: Optional[m.Emergency], include_r
     return sweep or recent
 
 
+def team_task_people(db: Session, team_id: int) -> set[int]:
+    """Citizens in the team's active tasks (their phones show the team's distance)."""
+    out: set[int] = set()
+    for ids in db.scalars(select(m.RescueTask.citizen_ids).where(m.RescueTask.team_id == team_id,
+                                                                m.RescueTask.status.in_(rr.WITH_TEAM))).all():
+        out.update(ids or [])
+    return out
+
+
 def team_of(db: Session, t: m.RescueTask) -> Optional[m.Team]:
     return db.get(m.Team, t.team_id) if t.team_id else None
 
@@ -443,7 +452,7 @@ def team_uplink(db: Session, mem: m.TeamMember, u: wire.Uplink, source: str) -> 
     mem.last_seen_at, mem.last_via = now, source
     db.commit()
     if u.fixes and not duplicate:
-        live.publish("team", {"id": team.id, "lat": mem.last_lat, "lon": mem.last_lon})
+        live.publish("team_pos", {"id": team.id, "lat": mem.last_lat, "lon": mem.last_lon}, wake=team_task_people(db, team.id))
     state = team_state(db, mem)
     active = any(t["status"] in rr.WITH_TEAM for t in state["tasks"])
     out = {"a": u.seq, "n": TEAM_N_ACTIVE if active else TEAM_N_IDLE, "v": state["v"]}

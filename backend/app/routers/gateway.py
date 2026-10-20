@@ -95,26 +95,57 @@ def sms_inbound(body: SmsIn, db: Session = Depends(get_db)):
         db.commit()
         live.publish("safe", {"citizen_id": c.id, "via": "sms"})
     elif cmd.kind == "SHELTER" and cmd.pincode:
-        options = db.scalars(select(m.Shelter).where(m.Shelter.pincode == cmd.pincode,
-                                                     m.Shelter.status == "open")).all()
-        if options:
-            # Never suggest a shelter inside a HIGH/SEVERE hazard zone if the pincode has another one.
-            zones = engine.hazard_zones(db, em) if em else []
-            def unsafe(s: m.Shelter) -> bool:
-                z = st.hazard_at(to_latlon(s.location), zones)
-                return bool(z and z.severity >= UNSAFE_HAZARD)
-            shelter_line = _shelter_line(min(options, key=lambda s: (unsafe(s), -s.capacity, s.id)))
+        shelter_line = _shelter_for_pin(db, em, cmd.pincode)
     elif cmd.kind == "STATUS" and c and em:
         a = engine.assignment_for(db, em, c)
         if a and a.shelter_id:
             shelter_line = _shelter_line(db.get(m.Shelter, a.shelter_id))
 
-    reply = sms.reply_for(cmd, shelter_line)
+    located = c is not None and cmd.kind == "HELP" and _located(db, em, c)
+    reply = sms.reply_for(cmd, shelter_line, located=located or cmd.kind != "HELP")
     db.add(m.SmsLog(at=clock.now(), phone=phone, body=body.body[:320], kind=cmd.kind[:10],
                     reply=reply[:320] if reply else None, citizen_id=c.id if c else None))
     db.commit()
     live.publish("sms", {"kind": cmd.kind, "phone": phone})
     return {"kind": cmd.kind, "reply": reply, "replies": [reply] if reply else []}
+
+
+def _located(db: Session, em, c: m.Citizen) -> bool:
+    """Do we know where this person is: their own fix, a household member's fix (same emergency), or a home pin?"""
+    if c.home_lat is not None:
+        return True
+    if em is None:
+        return False
+    ids = [c.id] + ([x for x in db.scalars(select(m.Citizen.id).where(m.Citizen.group_id == c.group_id)).all()]
+                    if c.group_id else [])
+    return db.scalar(select(m.Ping.id).where(m.Ping.emergency_id == em.id, m.Ping.citizen_id.in_(ids)).limit(1)) is not None
+
+
+def _shelter_for_pin(db: Session, em, pin: str) -> Optional[str]:
+    """SHELTER <pincode>: an open shelter with that PIN code; else the open shelter nearest to where the
+    registered people of that PIN code live (PIN areas have no official centre). Never one inside a
+    HIGH / SEVERE zone if there is another."""
+    zones = engine.hazard_zones(db, em) if em else []
+
+    def unsafe(s: m.Shelter) -> bool:
+        z = st.hazard_at(to_latlon(s.location), zones)
+        return bool(z and z.severity >= UNSAFE_HAZARD)
+    options = db.scalars(select(m.Shelter).where(m.Shelter.pincode == pin, m.Shelter.status == "open")).all()
+    if options:
+        return _shelter_line(min(options, key=lambda s: (unsafe(s), -s.capacity, s.id)))
+    homes = db.execute(select(func.avg(m.Citizen.home_lat), func.avg(m.Citizen.home_lon))
+                       .where(m.Citizen.home_pincode == pin, m.Citizen.home_lat.is_not(None))).one()
+    if homes[0] is None:
+        return None
+    centre = (float(homes[0]), float(homes[1]))
+    near = [s for s in db.scalars(select(m.Shelter).where(m.Shelter.status == "open")).all()]
+    if not near:
+        return None
+    from ..core.geo import haversine_m
+    best = min(near, key=lambda s: (unsafe(s), haversine_m(centre, to_latlon(s.location))))
+    if haversine_m(centre, to_latlon(best.location)) > 15_000:
+        return None
+    return _shelter_line(best)
 
 
 def _team_sms(db: Session, mem: m.TeamMember, u: wire.Uplink, body: str) -> dict:
@@ -330,6 +361,8 @@ def sms_outbox(secret: str, limit: int = 20, gw: str = "phone", bat: Optional[in
     GATEWAY.setdefault("phones", {})[gw[:16]] = {"battery": bat, "charging": chg, "signal": sig, "operator": (op or "")[:30], "at": real}
     now = clock.now()
     out = []
+    if sms_paused(db):
+        return out                      # real SMS paused (tests, rehearsals): texts wait, then expire as usual
     stale = real - timedelta(seconds=CLAIM_S)
     rows = db.scalars(select(m.SmsOutbox).where(
         (m.SmsOutbox.status == "queued") | ((m.SmsOutbox.status == "sending") & (m.SmsOutbox.claimed_at < stale)))
@@ -384,6 +417,27 @@ def sms_failed(oid: int, body: FailedIn, db: Session = Depends(get_db)):
     return {"ok": True}
 
 
+def sms_paused(db: Session) -> bool:
+    row = db.get(m.AppState, "sms_paused")
+    return bool(row and (row.value or {}).get("paused"))
+
+
+class PauseIn(BaseModel):
+    paused: bool
+
+
+@router.post("/ops/sms-pause", dependencies=OFFICIAL)
+def set_sms_pause(body: PauseIn, db: Session = Depends(get_db)):
+    """Stop the gateway phone from sending real SMS (a rehearsal, a test run) or start it again.
+    Incoming SMS are still handled; outgoing texts stay queued and expire after sms_max_age_min."""
+    row = db.get(m.AppState, "sms_paused") or m.AppState(key="sms_paused")
+    row.value = {"paused": body.paused, "at": datetime.now(timezone.utc).isoformat()}
+    db.add(row)
+    db.commit()
+    live.publish("sms_pause", {"paused": body.paused})
+    return {"paused": body.paused}
+
+
 @router.get("/ops/gateway-status", dependencies=OFFICIAL)
 def gateway_status(db: Session = Depends(get_db)):
     """Is the SMS gateway phone polling? (It asks for the outbox every few seconds.)"""
@@ -420,7 +474,10 @@ def gateway_status(db: Session = Depends(get_db)):
         hints.append(f"Texts waiting {oldest_min} min and no gateway is polling: start the gateway phone.")
     if any("limit" in (e or "").lower() or "too many" in (e or "").lower() for e, _ in reasons):
         hints.append("Android is limiting how many SMS the gateway may send: raise the limit on the gateway phone.")
+    if sms_paused(db):
+        hints.insert(0, "Real SMS sending is PAUSED: the gateway phone sends nothing until you resume it.")
     return {"online": age is not None and age < 30, "last_poll_s": round(age) if age is not None else None, "gateways_online": len(gws),
+            "paused": sms_paused(db),
             "sent": GATEWAY["sent"], "failed": GATEWAY["failed"], "inbound": GATEWAY["inbound"], "queued": queued,
             "number": settings.sms_gateway_number, "allow_list": bool(settings.sms_send_allow.strip()),
             "phones": phones, "hours": sorted(hours.values(), key=lambda x: x["hour"]),
@@ -431,4 +488,5 @@ def gateway_status(db: Session = Depends(get_db)):
 def sms_outbox_view(limit: int = 40, db: Session = Depends(get_db)):
     """Outgoing SMS for the dashboard feed."""
     rows = db.scalars(select(m.SmsOutbox).where(m.SmsOutbox.at <= clock.now()).order_by(m.SmsOutbox.id.desc()).limit(limit)).all()
-    return [{"id": r.id, "phone": r.phone, "body": r.body, "at": r.at, "status": r.status} for r in rows]
+    from ..core.wire_explain import explain
+    return [{"id": r.id, "phone": r.phone, "body": r.body, "at": r.at, "status": r.status, "means": explain(r.body)} for r in rows]

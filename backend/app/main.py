@@ -15,7 +15,7 @@ from fastapi.middleware.gzip import GZipMiddleware
 
 from .config import settings
 from .db import SessionLocal, init_db
-from .http_cache import ClockHeaderMiddleware, ETagMiddleware
+from .http_cache import ClockHeaderMiddleware, ETagMiddleware, TimingMiddleware
 from .routers import broadcast, citizens, data, demo, evacuation, facilities, gateway, modes, official, rescue, shelter_ops
 from .routers.common import official_key_ok
 from .services import clock, engine, live, live_feeds, scenario
@@ -92,6 +92,10 @@ async def lifespan(app: FastAPI):
     live_feeds.warm()
     log.info("mode: %s, clock: %s", scenario.current(), clock.status())
     live.bind_loop(asyncio.get_running_loop())
+    # Sync handlers run in anyio's thread pool (40 threads by default). Phones' uplinks and long-poll
+    # recomputes share it with the dashboard: give it as many threads as the DB pool has connections.
+    import anyio
+    anyio.to_thread.current_default_thread_limiter().total_tokens = 80
     task = asyncio.create_task(_detector_loop())
     purge_task = asyncio.create_task(_privacy_loop())
     demo_task = asyncio.create_task(_demo_loop())
@@ -111,6 +115,7 @@ app.add_middleware(CORSMiddleware, allow_origins=settings.cors_origins.split(","
 app.add_middleware(ETagMiddleware)
 app.add_middleware(ClockHeaderMiddleware)
 app.add_middleware(GZipMiddleware, minimum_size=1024, compresslevel=5)
+app.add_middleware(TimingMiddleware)
 app.include_router(citizens.router)
 app.include_router(official.router)
 app.include_router(gateway.router)

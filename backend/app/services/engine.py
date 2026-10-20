@@ -84,7 +84,13 @@ def blocked_areas(db: Session) -> list[list[LatLon]]:
 # replay (e.g. back to 3 Dec after simulating 4 Dec) shows the situation as it was then.
 
 def checked_in(db: Session, em: m.Emergency) -> dict[int, int]:
-    """citizen_id -> shelter_id (latest check-in up to now), unless the person checked out after it."""
+    """citizen_id -> shelter_id (latest check-in up to now), unless the person checked out after it.
+    Cached a moment: a phone packet asks several times, and every check-in publishes (new version)."""
+    from . import memo
+    return memo.cached(f"checkedin:{em.id}", 3, lambda: _checked_in(db, em), tag=int(clock.now().timestamp()) // 5)
+
+
+def _checked_in(db: Session, em: m.Emergency) -> dict[int, int]:
     now = clock.now()
     rows = db.execute(select(m.CheckIn.citizen_id, m.CheckIn.shelter_id, m.CheckIn.at)
                       .where(m.CheckIn.emergency_id == em.id, m.CheckIn.at <= now)
@@ -126,14 +132,30 @@ def _other_emergency_people(db: Session, em: m.Emergency) -> set[int]:
     return elsewhere - here
 
 
+def _scope_test(em: m.Emergency):
+    """lat, lon -> inside the emergency's area (boundary + scope margin)? No boundary = everywhere."""
+    from shapely.geometry import Point
+    from shapely.prepared import prep
+    shape = scope.zone_shape(em)
+    if shape is None:
+        return lambda lat, lon: True
+    p = prep(shape)
+    return lambda lat, lon: lat is not None and lon is not None and p.contains(Point(lon, lat))
+
+
 def person_statuses(db: Session, em: m.Emergency, zones: list[st.HazardZone]) -> list[st.PersonStatus]:
     now = clock.now()
     pings = _pings_by_citizen(db, em)
     inside = checked_in(db, em)
     skip = _other_emergency_people(db, em)
+    area = _scope_test(em)
     people = []
     for c in db.scalars(select(m.Citizen)).all():
         if c.id in skip:
+            continue
+        # Part of this emergency: heard here, or a registered home inside the area (+3 km). Someone whose
+        # home is elsewhere and who never reported here is not "unaccounted for" in this emergency.
+        if c.id not in pings and c.id not in inside and not area(c.home_lat, c.home_lon)                 and not (c.sos_at is not None or c.marked_safe_at is not None):
             continue
         # Never pinged here, but sent HELP / SAFE that belongs to another emergency (e.g. an SMS-only
         # feature phone in Michaung while another scenario is active): not part of this one either.
@@ -235,6 +257,7 @@ def run_allocation(db: Session, em: m.Emergency) -> dict:
     existing = {a.unit_key: a for a in db.scalars(
         select(m.Assignment).where(m.Assignment.emergency_id == em.id)).all()}
     previous = {k: (str(a.shelter_id) if a.shelter_id else None) for k, a in existing.items()}
+    marks = {k: (a.shelter_id, a.route_updated_at, a.notice_at) for k, a in existing.items()}
     blocks = route_blocks(db)
     blocked = [to_ring(b.area) for b in blocks]
 
@@ -259,7 +282,12 @@ def run_allocation(db: Session, em: m.Emergency) -> dict:
         {u.id: u.location for u in units}, {k: [int(p.id) for p in ps] for k, ps in members.items()},
         blocks, blocked, {int(s.id): s.hazard for s in shelters}, now)
     db.commit()
+    # The people whose shelter, route or notice changed: only their phones need to look again.
+    woken = sorted({int(p.id) for k, row in rows.items()
+                    if marks.get(k) != (row.shelter_id, row.route_updated_at, row.notice_at)
+                    for p in members.get(k, [])})
     return {
+        "woken": woken,
         "routes": routes,
         "units": len(units),
         "people": sum(u.size for u in units),
@@ -299,7 +327,14 @@ def record_ping(db: Session, em: m.Emergency, c: m.Citizen, lat: float, lon: flo
 
 # ---------- rescue ----------
 
+DETECTOR_LOCK = 724_002
+
+
 def run_detector(db: Session, em: m.Emergency) -> dict:
+    # One run at a time: the minute loop, an SOS ("detect soon"), a clock change and the button can
+    # start together, and two runs that both see "no task for these people" both created one
+    # (duplicate tasks, found by scripts/smoke_test.py on 20 Oct).
+    db.execute(text("SELECT pg_advisory_xact_lock(:k)"), {"k": DETECTOR_LOCK})
     zones = hazard_zones(db, em)
     people = person_statuses(db, em, zones)
     now = clock.now()
@@ -425,13 +460,14 @@ def _zone_sweeps(db: Session, em: m.Emergency, people: list[st.PersonStatus], zo
 
 
 def assessments_now(db: Session, em: m.Emergency) -> tuple[list[st.PersonStatus], dict[str, st.Assessment]]:
-    """Everyone's status now. One dashboard poll asks for it 2-3 times (people map, KPIs), so the
-    result is shared for 3 s (or until the next published change)."""
+    """Everyone's status now. One dashboard poll asks for it 2-3 times (people map, KPIs) and every
+    phone packet once, so the result is shared for 10 s, the same replay minute, and until the next
+    published change (memo: one rebuild at a time, others get the previous result meanwhile)."""
     def build():
         zones = hazard_zones(db, em)
         people = person_statuses(db, em, zones)
         return people, st.assess_all(people, zones, clock.now())
-    return memo.cached(f"assess:{em.id}:{int(clock.now().timestamp()) // 60}", 3, build)   # a clock jump never reuses
+    return memo.cached(f"assess:{em.id}", 10, build, tag=int(clock.now().timestamp()) // 60)
 
 
 def reconciliation(db: Session, em: m.Emergency):
@@ -446,4 +482,5 @@ def reconciliation(db: Session, em: m.Emergency):
     )
     tracked = set(assessments) | inside
     rec.households = len({f"g:{c.group_id}" if c.group_id else f"c:{c.id}" for c in citizens if str(c.id) in tracked})
+    rec.outside_area = sum(1 for c in citizens if str(c.id) not in tracked)   # registered elsewhere: not part of it
     return rec

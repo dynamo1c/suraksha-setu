@@ -80,6 +80,11 @@ def wave(body: WaveIn, db: Session = Depends(get_db)):
     return {"sos": _run(lambda: demo.sos_wave(db, body.n))}
 
 
+@router.post("/api/demo/sms-burst", dependencies=OFFICIAL)
+def sms_burst(db: Session = Depends(get_db)):
+    return {"sms": _run(lambda: demo.sms_burst(db))}
+
+
 class SkipIn(BaseModel):
     minutes: int = Field(ge=1, le=48 * 60)
 

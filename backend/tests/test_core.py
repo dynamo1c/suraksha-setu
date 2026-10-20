@@ -266,6 +266,9 @@ class SmsTests(unittest.TestCase):
         self.assertEqual(sms.parse("hello").kind, "UNKNOWN")
         self.assertIsNone(sms.reply_for(sms.parse(text := sms.format_ping(1.0, 2.0, 3, NOW))), text)
         self.assertIn("pincode", sms.reply_for(sms.parse("SHELTER")))
+        # a keypad phone with no location anywhere is not told "your location is with the team"
+        self.assertIn("call this number", sms.reply_for(sms.parse("HELP roof"), located=False))
+        self.assertIn("location is with", sms.reply_for(sms.parse("HELP roof")))
 
 
 class ReconciliationTests(unittest.TestCase):

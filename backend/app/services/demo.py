@@ -15,6 +15,7 @@ Everything simulated is flagged (citizens.sim, teams.sim) and is the only thing 
 """
 from __future__ import annotations
 
+import json
 import logging
 import math
 import random
@@ -70,6 +71,14 @@ TEAMS = [  # name, kind, seats, base
     ("108 Ambulance A", "medical", 4, (12.982, 80.230)), ("Relief Supply Truck", "supply", 2, (13.020, 80.225)),
 ]
 REAL_TEAM_BASE = (13.0105, 80.2135)       # team "Alpha" (the real rescue phone) waits at Guindy
+REPLAY_FROM = datetime(2023, 11, 25, tzinfo=timezone.utc)   # Michaung's replay window (SMS log / outbox times)
+REPLAY_TO = datetime(2023, 12, 15, tzinfo=timezone.utc)
+FEATURE_PREFIX = "90000"                  # unregistered feature phones that text HELP / SAFE / SHELTER
+FEATURE_TEXTS = [  # hours after the declaration, text (feature phones nobody registered: no location)
+    (3.0, "SHELTER 600042"), (3.6, "HELP 600042 water in house 2 old people"), (5.1, "SAFE"),
+    (6.6, "HELP 600100 roof 4 people"), (7.2, "SHELTER 600091"), (8.1, "HELP 600100 baby fever no boat"),
+    (9.3, "STATUS"), (10.4, "HELP 600091 wall fell 1 injured")]
+WIRE_EVERY_MIN = 45                       # an app with no data falls back to an S2 text this often
 
 FEMALE = ["Lakshmi", "Priya", "Kavitha", "Meena", "Divya", "Anitha", "Revathi", "Sangeetha", "Deepa", "Saranya", "Malar",
           "Selvi", "Gowri", "Nithya", "Janani", "Bhavani", "Kalaivani", "Shanthi", "Vasuki", "Ramya", "Ayesha", "Fathima",
@@ -114,6 +123,7 @@ def reset(db: Session) -> dict:
         "DELETE FROM task_events WHERE task_id IN (SELECT id FROM rescue_tasks WHERE emergency_id = ANY(:e))",
         "DELETE FROM messages WHERE task_id IN (SELECT id FROM rescue_tasks WHERE emergency_id = ANY(:e))",
         "DELETE FROM rescue_tasks WHERE emergency_id = ANY(:e)",
+        "DELETE FROM demo_sms WHERE emergency_id = ANY(:e)",
         "DELETE FROM pings WHERE emergency_id = ANY(:e)",
         "DELETE FROM checkins WHERE emergency_id = ANY(:e)",
         "DELETE FROM checkouts WHERE emergency_id = ANY(:e)",
@@ -140,11 +150,15 @@ def reset(db: Session) -> dict:
                   "DELETE FROM citizen_skills WHERE citizen_id = ANY(:c)", "DELETE FROM role_assignments WHERE citizen_id = ANY(:c)",
                   "DELETE FROM broadcast_recipients WHERE citizen_id = ANY(:c)", "DELETE FROM shelter_requests WHERE citizen_id = ANY(:c)",
                   "UPDATE citizen_reports SET citizen_id = NULL WHERE citizen_id = ANY(:c)",
-                  "UPDATE sms_log SET citizen_id = NULL WHERE citizen_id = ANY(:c)",
+                  "DELETE FROM sms_log WHERE citizen_id = ANY(:c)",
                   "DELETE FROM sms_outbox WHERE citizen_id = ANY(:c)",
                   "DELETE FROM citizens WHERE id = ANY(:c)"]:
             db.execute(text(q), p)
         db.execute(text("DELETE FROM groups g WHERE NOT EXISTS (SELECT 1 FROM citizens c WHERE c.group_id = g.id)"))
+    # every text of the replay (stamped in Dec 2023): earlier demo runs, tests, the simulated phones
+    db.execute(text("DELETE FROM sms_log WHERE at BETWEEN :a AND :b"), {"a": REPLAY_FROM, "b": REPLAY_TO})
+    db.execute(text("DELETE FROM sms_outbox WHERE at BETWEEN :a AND :b AND status NOT IN ('queued', 'sending')"),
+               {"a": REPLAY_FROM, "b": REPLAY_TO})
     # demo teams; the real team(s) back to available at their base
     sim_teams = list(db.scalars(select(m.Team.id).where(m.Team.sim.is_(True))).all())
     if sim_teams:
@@ -160,7 +174,9 @@ def reset(db: Session) -> dict:
     db.execute(text("DELETE FROM road_blocks WHERE ST_Intersects(area, ST_MakeEnvelope(:w, :s, :e, :n, 4326))"),
                {"s": BBOX[0], "w": BBOX[1], "n": BBOX[2], "e": BBOX[3]})
     # Chennai's official (fixed) shelters wait on standby until an official opens them
-    db.execute(text("""UPDATE shelters SET status = 'standby', supplies = '{}'::json, desk_code = NULL
+    # (their names lose the old "DEMO " prefix: the dashboard says once that the set is approximate)
+    db.execute(text("""UPDATE shelters SET status = 'standby', supplies = '{}'::json, desk_code = NULL,
+                              name = regexp_replace(name, '^DEMO ', '')
                        WHERE kind = 'official' AND ST_Intersects(location, ST_MakeEnvelope(:w, :s, :e, :n, 4326))"""),
                {"s": BBOX[0], "w": BBOX[1], "n": BBOX[2], "e": BBOX[3]})
     db.execute(text("UPDATE sms_outbox SET status = 'expired' WHERE status IN ('queued', 'sending')"))
@@ -258,6 +274,9 @@ def start_reporting(db: Session) -> dict:
         homes.setdefault(c.group_id, []).append(c)
     assign = {a.unit_key: a for a in db.scalars(select(m.Assignment).where(m.Assignment.emergency_id == em.id)).all()}
     pings, checkins, sos, safe = [], [], [], []
+    texts = []                     # SMS the simulated people will send (delivered by tick() at their time)
+    sms_fallback = 0               # households whose app falls back to SMS in the Pallikaranai outage
+    db.execute(text("DELETE FROM demo_sms WHERE emergency_id = :e"), {"e": em.id})
     fates: dict[str, int] = {}
     outage_at = t0 + timedelta(hours=6, minutes=10)
     # only households inside the declared boundary (+3 km, the emergency's scope) report: privacy by design
@@ -265,6 +284,8 @@ def start_reporting(db: Session) -> dict:
     outside = 0
     for gid, members in homes.items():
         home = (members[0].home_lat, members[0].home_lon)
+        if gid is None or home[0] is None:
+            continue                                   # a feature phone that only ever texted (no household, no home)
         pt = Point(home[1], home[0])
         if not scope_shape.contains(pt):
             outside += 1
@@ -279,6 +300,10 @@ def start_reporting(db: Session) -> dict:
         if fate in ("early", "late") and (a is None or a.shelter_id is None):
             fate = "stay"
         fates[fate] = fates.get(fate, 0) + 1
+        kp = None
+        if fate == "keypad":
+            kp = next((c for c in members if not c.smartphone), members[-1])
+            kp.smartphone = False                          # this household's texter has a keypad phone
         phones = [c for c in members if c.smartphone]
         bat = {c.id: rnd.randint(55, 100) for c in members}
         # when people leave, and the path they walk
@@ -291,15 +316,19 @@ def start_reporting(db: Session) -> dict:
             dest = to_latlon(sh.location)
             path = line if line is not None and line.length > 0 else LineString([(home[1], home[0]), (dest[1], dest[0])])
         speed_kmh = rnd.uniform(2.6, 4.2) * (0.7 if any((c.elderly or c.disabled) for c in members) else 1.0)
-        silent_from = (outage_at if zone and zone[0].startswith("Pallikaranai") else t0 + timedelta(minutes=rnd.randint(120, 480))) \
+        outage_zone = bool(zone and zone[0].startswith("Pallikaranai"))
+        silent_from = (outage_at if outage_zone else t0 + timedelta(minutes=rnd.randint(120, 480))) \
             if fate == "silent" else None
+        # Pallikaranai's data network dies at the outage; SMS still gets through, so the app of people who
+        # stayed falls back to Wire v1 by SMS ("S2 ..." every WIRE_EVERY_MIN): heard, not silent.
+        data_until = outage_at if fate == "stay" and outage_zone else None
         horizon = t0 + timedelta(hours=30)
         length_km = path.length * 111.32 * math.cos(math.radians(home[0])) if path is not None else 0
         arrive_t = leave + timedelta(hours=length_km / speed_kmh) if path is not None else None
         for c in phones:
             t = t0 + timedelta(minutes=rnd.randint(0, 12))
             while t < horizon:
-                if silent_from and t >= silent_from:
+                if (silent_from and t >= silent_from) or (data_until and t >= data_until):
                     break
                 pos, step = home, 15
                 if path is not None and t >= leave:
@@ -310,12 +339,26 @@ def start_reporting(db: Session) -> dict:
                 pings.append({"c": c.id, "e": em.id, "lat": pos[0] + rnd.uniform(-0.00004, 0.00004),
                               "lon": pos[1] + rnd.uniform(-0.00004, 0.00004), "b": b, "t": t})
                 t += timedelta(minutes=step)
+        if data_until:
+            sms_fallback += 1
+            for c in phones:
+                t, k = data_until + timedelta(minutes=rnd.randint(5, 35)), 0
+                while t < horizon and k < 10:
+                    b = max(5, bat[c.id] - int((t - t0).total_seconds() / 3600 * 4))
+                    texts.append({"e": em.id, "at": t, "phone": c.phone, "kind": "wire", "body": "",
+                                  "data": json.dumps({"lat": home[0] + rnd.uniform(-0.00005, 0.00005),
+                                                      "lon": home[1] + rnd.uniform(-0.00005, 0.00005), "b": b})})
+                    t += timedelta(minutes=WIRE_EVERY_MIN + rnd.randint(-8, 8))
+                    k += 1
         if arrive_t is not None and arrive_t < horizon:
             # the whole family checks in on arrival (phones or not)
             checkins += [{"c": mbr.id, "e": em.id, "s": a.shelter_id, "t": arrive_t} for mbr in members]
         if fate == "safe":
             t = t0 + timedelta(minutes=rnd.randint(40, 480))
-            safe += [{"c": c.id, "t": t} for c in members]
+            by_sms = members[0] if rnd.random() < 0.3 else None      # "SAFE" texted from a relative's house
+            safe += [{"c": c.id, "t": t} for c in members if c is not by_sms]
+            if by_sms is not None:
+                texts.append({"e": em.id, "at": t, "phone": by_sms.phone, "kind": "text", "body": "SAFE", "data": None})
         if fate == "stay" and zone and rnd.random() < 0.65:
             # SOS waves: Velachery first, then Pallikaranai / Madipakkam, then the southern suburbs
             n = zone[0]
@@ -323,22 +366,44 @@ def start_reporting(db: Session) -> dict:
             t = t0 + timedelta(hours=base, minutes=rnd.randint(0, 50))
             who = rnd.choice(phones or members)
             what = rnd.choice(["water rising", "trapped", "water rising", "medical"])
-            sos.append({"c": who.id, "t": t, "n": f"[app] [{what}] {len(members)} {'person' if len(members) == 1 else 'people'}"})
+            note = f"[{what}] {len(members)} {'person' if len(members) == 1 else 'people'}"
+            if data_until and t >= data_until and who.smartphone:
+                # no data any more: the help request goes as an S2 text with the SOS flag
+                texts.append({"e": em.id, "at": t, "phone": who.phone, "kind": "wire", "body": "",
+                              "data": json.dumps({"lat": home[0], "lon": home[1], "b": max(5, bat[who.id] - 25),
+                                                  "sos": True, "note": note})})
+            else:
+                sos.append({"c": who.id, "t": t, "n": f"[app] {note}"})
         if fate == "keypad" and members:
-            t = t0 + timedelta(hours=rnd.uniform(4, 10))
-            sos.append({"c": members[-1].id, "t": t, "n": "[SMS] HELP water inside house"})
+            # a keypad phone: asks for its shelter by PIN code, maybe its status, then texts HELP
+            pin = members[0].home_pincode or "600042"
+            texts.append({"e": em.id, "at": t0 + timedelta(minutes=rnd.randint(20, 70)), "phone": kp.phone, "kind": "text",
+                          "body": f"SHELTER {pin}", "data": None})
+            if rnd.random() < 0.5:
+                texts.append({"e": em.id, "at": t0 + timedelta(minutes=rnd.randint(90, 200)), "phone": kp.phone,
+                              "kind": "text", "body": "STATUS", "data": None})
+            texts.append({"e": em.id, "at": t0 + timedelta(hours=rnd.uniform(4, 10)), "phone": kp.phone, "kind": "text",
+                          "body": f"HELP water inside house {len(members)} people", "data": None})
     if pings:
         db.execute(text("INSERT INTO pings (citizen_id, emergency_id, location, battery_pct, source, sent_at, received_at) "
                         "VALUES (:c, :e, ST_SetSRID(ST_MakePoint(:lon, :lat), 4326), :b, 'app', :t, :t)"), pings)
     if checkins:
         db.execute(text("INSERT INTO checkins (emergency_id, citizen_id, shelter_id, method, at) VALUES (:e, :c, :s, 'auto', :t)"), checkins)
+    for i, (h, body) in enumerate(FEATURE_TEXTS):
+        texts.append({"e": em.id, "at": t0 + timedelta(hours=h, minutes=rnd.randint(0, 20)), "phone": f"{FEATURE_PREFIX}{i:05d}",
+                      "kind": "text", "body": body, "data": None})
+    if texts:
+        db.execute(text("INSERT INTO demo_sms (emergency_id, at, phone, kind, body, data, done) "
+                        "VALUES (:e, :at, :phone, :kind, :body, CAST(:data AS json), false)"), texts)
     for s in sos:
         db.execute(text("UPDATE citizens SET sos_at = :t, sos_note = :n WHERE id = :c"), s)
     for s in safe:
         db.execute(text("UPDATE citizens SET marked_safe_at = :t WHERE id = :c"), s)
     db.commit()
     live.publish("demo", {"reporting": True})
-    return {"households": len(homes) - outside, "outside_boundary": outside, "fates": fates, "pings": len(pings), "checkins": len(checkins), "sos": len(sos),
+    return {"households": len(homes) - outside, "outside_boundary": outside, "fates": fates, "pings": len(pings),
+            "checkins": len(checkins), "sms": len(texts), "sms_fallback_households": sms_fallback,
+            "sos": len(sos) + sum(1 for x in texts if x["body"].startswith("HELP") or '"sos": true' in (x["data"] or "")),
             "first_sos_at": min((s["t"] for s in sos), default=None), "outage_at": outage_at}
 
 
@@ -438,13 +503,80 @@ def _events(db: Session, t: m.RescueTask) -> dict:
     return out
 
 
+def _send_sms(db: Session, phone: str, body: str) -> dict:
+    """Exactly what the gateway phone does with an incoming text (routers/gateway.py sms_inbound)."""
+    from ..config import settings
+    from ..routers.gateway import SmsIn, sms_inbound
+    return sms_inbound(SmsIn(from_number=phone, body=body, secret=settings.sms_gateway_secret), db)
+
+
+def deliver_sms(db: Session, em: m.Emergency, limit: int = 60) -> int:
+    """The simulated people's texts that are due (replay clock), each handled at its own time, so a
+    jump of 6 h still shows them spread over those hours in the SMS log."""
+    now = clock.now()
+    due = db.scalars(select(m.DemoSms).where(m.DemoSms.emergency_id == em.id, m.DemoSms.done.is_(False),
+                                             m.DemoSms.at <= now).order_by(m.DemoSms.at).limit(limit)).all()
+    for ev in due:
+        ev.done = True
+        db.commit()
+        try:
+            with clock.at(ev.at):
+                body = ev.body
+                if ev.kind == "wire":
+                    c = db.scalars(select(m.Citizen).where(m.Citizen.phone == ev.phone)).first()
+                    if c is None:
+                        continue
+                    d = ev.data or {}
+                    u = wire.Uplink(seq=(c.uplink_seq or 0) + 1, fixes=[wire.Fix(ev.at, d["lat"], d["lon"])],
+                                    battery_pct=d.get("b"), sos=bool(d.get("sos")), note=d.get("note", ""))
+                    body = " ".join(wire.uplink_sms(u))        # one or more "S2 ..." texts, joined as phones do
+                _send_sms(db, ev.phone, body)
+            if ev.phone.startswith(FEATURE_PREFIX):            # a new feature-phone record: simulated too
+                db.execute(text("UPDATE citizens SET sim = true WHERE phone = :p AND sim IS NOT TRUE"), {"p": ev.phone})
+                db.commit()
+        except Exception:
+            db.rollback()
+            log.exception("demo SMS %s failed", ev.id)
+    return len(due)
+
+
+def sms_burst(db: Session) -> int:
+    """Director: a burst of texts right now (keypad HELP, a SHELTER query, a SAFE, S2 help packets)."""
+    em = engine.active_emergency(db)
+    if em is None:
+        raise ValueError("declare the emergency first")
+    now = clock.now()
+    rnd = random.Random()
+    hz = _hazard_polys()
+    stay = []
+    for c in db.scalars(select(m.Citizen).where(m.Citizen.sim.is_(True), m.Citizen.sos_at.is_(None),
+                                                m.Citizen.marked_safe_at.is_(None), m.Citizen.home_lat.is_not(None))).all():
+        pt = Point(c.home_lon, c.home_lat)
+        if any(poly.contains(pt) for _, poly, _ in hz) and c.id not in engine.checked_in(db, em):
+            stay.append(c)
+    rnd.shuffle(stay)
+    keypad = [c for c in stay if not c.smartphone][:2]
+    apps = [c for c in stay if c.smartphone][:2]
+    rows = [{"phone": c.phone, "kind": "text", "body": f"HELP water rising {rnd.randint(2, 5)} people", "data": None} for c in keypad]
+    rows += [{"phone": c.phone, "kind": "wire", "body": "",
+              "data": {"lat": c.home_lat, "lon": c.home_lon, "b": rnd.randint(8, 30), "sos": True,
+                       "note": f"[trapped] {rnd.randint(2, 6)} people"}} for c in apps]
+    n = db.scalar(text(f"SELECT count(*) FROM citizens WHERE phone LIKE '{FEATURE_PREFIX}%'")) or 0
+    rows += [{"phone": f"{FEATURE_PREFIX}{90 + n:05d}", "kind": "text", "body": "HELP 600100 water in house 3 people", "data": None},
+             {"phone": f"{FEATURE_PREFIX}{91 + n:05d}", "kind": "text", "body": "SHELTER 600042", "data": None}]
+    for i, x in enumerate(rows):
+        db.add(m.DemoSms(emergency_id=em.id, at=now + timedelta(seconds=i), **x))
+    db.commit()
+    return len(rows)
+
+
 def tick(db: Session) -> int:
-    """Move the simulated teams through their tasks on the replay clock; simulated people confirm."""
+    """Move the simulated teams through their tasks on the replay clock; simulated people text and confirm."""
     now = clock.now()
     em = engine.active_emergency(db)
     if em is None:
         return 0
-    acted = 0
+    acted = deliver_sms(db, em)
     for team in db.scalars(select(m.Team).where(m.Team.sim.is_(True))).all():
         mem = db.scalars(select(m.TeamMember).where(m.TeamMember.team_id == team.id)).first()
         if mem is None:
@@ -478,7 +610,8 @@ def tick(db: Session) -> int:
                 mem.last_lat, mem.last_lon = lat, lon
                 act("on_scene")
                 acted += 1
-            live.publish("team", {"id": team.id, "lat": mem.last_lat, "lon": mem.last_lon})
+            live.publish("team_pos", {"id": team.id, "lat": mem.last_lat, "lon": mem.last_lon},
+                         wake=set(work.citizen_ids or []))
         elif work.status == "on_scene" and now - ev.get("on_scene", now) >= timedelta(minutes=ON_SCENE_MIN):
             people = len(work.citizen_ids or [])
             real = db.scalar(select(m.Citizen.id).where(m.Citizen.id.in_(work.citizen_ids or [-1]), m.Citizen.sim.is_(False)))
@@ -494,7 +627,11 @@ def tick(db: Session) -> int:
         sims = db.scalars(select(m.Citizen).where(m.Citizen.id.in_(t.citizen_ids or [-1]), m.Citizen.sim.is_(True))).all()
         real = db.scalar(select(m.Citizen.id).where(m.Citizen.id.in_(t.citizen_ids or [-1]), m.Citizen.sim.is_(False)))
         if sims and not real:
-            rescue.citizen_uplink(db, sims[0], em, wire.Uplink(seq=0, reply=1, reply_task=t.id), "app")
+            if all(not c.smartphone for c in sims):
+                _send_sms(db, sims[0].phone, "YES")          # a keypad phone answers "have you been rescued?" by SMS
+            else:
+                rescue.citizen_uplink(db, next(c for c in sims if c.smartphone), em,
+                                      wire.Uplink(seq=0, reply=1, reply_task=t.id), "app")
             acted += 1
     if acted:
         db.commit()
@@ -524,6 +661,7 @@ def status(db: Session) -> dict:
            "people": sims, "teams_sim": db.scalar(text("SELECT count(*) FROM teams WHERE sim")),
            "teams_real": db.scalar(text("SELECT count(*) FROM teams WHERE NOT sim")),
            "victim_place": VICTIM_PLACE, "real_team_base": REAL_TEAM_BASE,
+           "sms_paused": bool((getattr(db.get(m.AppState, "sms_paused"), "value", None) or {}).get("paused")),
            "real_teams": [{"id": t.id, "name": t.name, "code": t.code, "status": t.status}
                           for t in db.scalars(select(m.Team).where(m.Team.sim.is_not(True)).order_by(m.Team.id)).all()]}
     if em:
@@ -535,6 +673,9 @@ def status(db: Session) -> dict:
             "sheltered": len(engine.checked_in(db, em)),
             "tasks_open": db.scalar(text("SELECT count(*) FROM rescue_tasks WHERE emergency_id = :e AND status = 'open'"), {"e": em.id}),
             "next_sos_at": db.scalar(text("SELECT min(sos_at) FROM citizens WHERE sim AND sos_at > :t"), {"t": now}),
+            "sms_in": db.scalar(text("SELECT count(*) FROM demo_sms WHERE emergency_id = :e AND done"), {"e": em.id}),
+            "sms_later": db.scalar(text("SELECT count(*) FROM demo_sms WHERE emergency_id = :e AND NOT done"), {"e": em.id}),
+            "next_sms_at": db.scalar(text("SELECT min(at) FROM demo_sms WHERE emergency_id = :e AND NOT done"), {"e": em.id}),
             "tasks_active": db.scalar(text("SELECT count(*) FROM rescue_tasks WHERE emergency_id = :e AND status = ANY(:a)"),
                                       {"e": em.id, "a": sorted(rr.ACTIVE)}),
             # the real phones in the demo (the victim): when last heard, SOS / safe

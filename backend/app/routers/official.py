@@ -13,6 +13,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from .. import models as m
+from ..core.wire_explain import explain, explain_reply
 from ..core import road_risk as rr
 from ..core import roadblock as rb
 from ..core import stranded as st
@@ -91,7 +92,8 @@ def declare(body: EmergencyIn, db: Session = Depends(get_db)):
         db.rollback()
     live.publish("emergency_declared", {"id": em.id, "name": em.name, "kind": em.kind, "sms": texts})
     if summary is not None:
-        live.publish("allocation", {**summary, "reason": "emergency declared"})
+        woken = summary.pop("woken", ())
+        live.publish("allocation", {**summary, "reason": "emergency declared"}, wake=woken)
     return {"id": em.id, "sms_queued": texts, "shelters_opened": opened["shelters"], "places": opened["places"],
             "households_placed": (summary["units"] - summary["unassigned"]) if summary else 0,
             "households_unplaced": summary["unassigned"] if summary else 0}
@@ -744,7 +746,7 @@ def _need_emergency(db: Session) -> m.Emergency:
 @router.post("/ops/allocate", dependencies=OFFICIAL)
 def allocate_now(db: Session = Depends(get_db)):
     summary = engine.run_allocation(db, _need_emergency(db))
-    live.publish("allocation", summary)
+    live.publish("allocation", summary, wake=summary.pop("woken", ()))
     return summary
 
 
@@ -940,7 +942,8 @@ def live_feed(limit: int = Query(40, ge=1, le=200), db: Session = Depends(get_db
     for x in db.scalars(select(m.SmsLog).where(m.SmsLog.at <= now)
                         .order_by(m.SmsLog.at.desc(), m.SmsLog.id.desc()).limit(limit)).all():
         items.append({"type": "sms", "id": f"sms{x.id}", "at": x.at, "phone": x.phone, "body": x.body,
-                      "kind": x.kind, "reply": x.reply, "citizen_id": x.citizen_id})
+                      "kind": x.kind, "reply": x.reply, "citizen_id": x.citizen_id,
+                      "means": explain(x.body), "reply_means": explain_reply(x.reply)})
     nodes = {n.id: n for n in db.scalars(select(m.SensorNode)).all()}
     for x in db.scalars(select(m.SensorReading).where(m.SensorReading.at <= now)
                         .order_by(m.SensorReading.at.desc(), m.SensorReading.id.desc()).limit(limit)).all():
@@ -1026,6 +1029,7 @@ def route_changes(limit: int = Query(50, ge=1, le=500), db: Session = Depends(ge
 def reconciliation(db: Session = Depends(get_db)):
     r = engine.reconciliation(db, _need_emergency(db))
     return {"total": r.total, "households": r.households, "counts": r.counts, "split_groups": r.split_groups,
+            "outside_area": getattr(r, "outside_area", 0),
             "by_area": [a.__dict__ for a in r.by_area]}
 
 
@@ -1044,8 +1048,18 @@ class ClockIn(BaseModel):
     speed: float = Field(default=1.0, gt=0, le=3600)
 
 
+@router.get("/ops/perf", dependencies=OFFICIAL)
+async def perf(reset: bool = False):
+    """Server-side latency per route since the start (or the last reset): p50 / p95 / p99 ms."""
+    from ..http_cache import PERF, perf_summary
+    out = perf_summary()
+    if reset:
+        PERF.clear()
+    return out
+
+
 @router.get("/ops/clock")
-def get_clock():
+async def get_clock():                 # no DB: answered on the event loop, never queued behind the thread pool
     return clock.status()
 
 

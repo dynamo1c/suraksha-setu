@@ -141,6 +141,9 @@ def overview(db: Session) -> dict:
 def delete_citizen(db: Session, c: m.Citizen) -> dict:
     """Right to erasure: the person and everything about them. Rescue history keeps only a gap."""
     cid = c.id
+    # Lock the person first: a packet arriving from the phone at this moment would otherwise add a
+    # fix after the fixes were deleted and the delete would fail on it (scripts/stress_test.py).
+    db.execute(select(m.Citizen.id).where(m.Citizen.id == cid).with_for_update())
     out = {
         "fixes": db.execute(delete(m.Ping).where(m.Ping.citizen_id == cid)).rowcount,
         "zone_stays": db.execute(delete(m.HazardPresence).where(m.HazardPresence.citizen_id == cid)).rowcount,

@@ -209,6 +209,8 @@ export function SheltersTab({ shelters, scenario, emergency, onDeploy, refresh, 
         <div style={{ borderTopColor: 'var(--blue)' }}><b>{sum('assigned').toLocaleString('en-IN')}</b><span>allocated</span></div>
         <div style={{ borderTopColor: 'var(--green)' }}><b>{sum('checked_in').toLocaleString('en-IN')}</b><span>checked in</span></div>
       </div>
+      {scenario?.id === 'michaung_2023' && <p className="muted small" style={{ margin: 0 }}>
+        Demo shelter set for the replay: real schools and halls at approximate locations and capacities, not Chennai's official list.</p>}
       {emergency && <ShelterOpsCard onPick={(id) => onSelect({ layer: 'shelters', id })} />}
       <div className="row">
         <div className="input row" style={{ gap: 6, padding: '0 8px' }}>
@@ -552,7 +554,9 @@ export function FeedTab({ sensors, feed, reports, hazards, shelters, emergency, 
               <span className="muted mono">{timeIST(i.at)}</span>
             </div>
             <div className="feed-body">“{i.body}”</div>
+            {i.means && <div className="feed-means"><Icon name="sms" size={11} /> {i.means}</div>}
             {i.reply && <div className="feed-reply">↳ {i.reply}</div>}
+            {i.reply_means && <div className="feed-means reply">↳ {i.reply_means}</div>}
           </div>
         ) : (
           <div key={i.id} className={`feed-item sensor ${i.over ? 'over' : ''}`}>
@@ -564,7 +568,39 @@ export function FeedTab({ sensors, feed, reports, hazards, shelters, emergency, 
           </div>
         ))}
       </Section>
+      <OutboxList tick={items.length} />
       <PrivacyPanel />
     </>
+  )
+}
+
+const OUT_TONE = { sent: 'green', sending: 'blue', queued: 'neutral', sim: 'violet', blocked: 'amber', expired: 'neutral', failed: 'red' }
+const OUT_LABEL = { sim: 'SIMULATED', blocked: 'NOT ALLOWED' }
+
+/** Texts the command center sends (route changes, alerts, rescue updates, receipts by the gateway path). */
+function OutboxList({ tick }) {
+  const [rows, setRows] = useState(null)
+  useEffect(() => {
+    let on = true
+    const load = () => api('GET', '/api/ops/sms-outbox?limit=30').then((x) => on && setRows(x)).catch(() => {})
+    load()
+    const id = setInterval(load, 10000)
+    return () => { on = false; clearInterval(id) }
+  }, [tick])
+  if (!rows) return null
+  return (
+    <Section title={`Outgoing SMS (${rows.length})`}>
+      {rows.length === 0 && <Empty>Nothing sent yet. Route changes, emergency alerts and rescue updates go out here for phones without data.</Empty>}
+      {rows.map((o) => (
+        <div key={o.id} className="feed-item out">
+          <div className="feed-head">
+            <span><Badge tone={OUT_TONE[o.status] || 'neutral'}>{OUT_LABEL[o.status] || o.status.toUpperCase()}</Badge> <span className="mono">{o.phone}</span></span>
+            <span className="muted mono">{timeIST(o.at)}</span>
+          </div>
+          <div className="feed-body">“{o.body}”</div>
+          {o.means && <div className="feed-means"><Icon name="sms" size={11} /> {o.means}</div>}
+        </div>
+      ))}
+    </Section>
   )
 }

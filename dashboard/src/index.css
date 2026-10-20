@@ -294,6 +294,8 @@ body.resizing .cc-map { pointer-events: none; }
 .feed-head span { display: flex; align-items: center; gap: 6px; }
 .feed-body { color: var(--ink-2); }
 .feed-reply { color: var(--muted-2); font-size: 11.5px; }
+.feed-means { font-size: 11.5px; color: var(--ink); background: #F1F5FF; border-left: 2px solid #6366F1; padding: 3px 6px; border-radius: 4px; display: flex; gap: 5px; align-items: flex-start; }
+.feed-means.reply { background: #F0FDF4; border-left-color: #059669; }
 
 .telecard { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
 .telecard > div { padding: 8px; border-radius: 7px; background: var(--surface-2); border: 1px solid var(--line); }
