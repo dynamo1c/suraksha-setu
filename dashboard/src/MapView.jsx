@@ -648,14 +648,15 @@ export default function MapView({ data, focus, tool, onMapClick, onSelect, selec
     const apply = () => {
       if (!ready.current) return
       for (const [group, layers] of Object.entries(LAYER_GROUPS)) {
-        const off = hidden[group] || (planning && (group === 'shelters' || group === 'facilities'))
+        // The directory is off by default (hundreds of hospital dots), but the Add-shelter tool always shows it.
+        const off = (hidden[group] && !(group === 'facilities' && tool === 'shelter')) || (planning && (group === 'shelters' || group === 'facilities'))
         layers.forEach((l) => m.getLayer(l) && m.setLayoutProperty(l, 'visibility', off ? 'none' : 'visible'))
       }
     }
     apply()
     m.on('suraksha:data', apply)
     return () => m.off('suraksha:data', apply)
-  }, [hidden, planning])
+  }, [hidden, planning, tool])
 
   // Add-shelter tool: hospitals hidden (never shelters), possible shelters drawn bigger.
   useEffect(() => {

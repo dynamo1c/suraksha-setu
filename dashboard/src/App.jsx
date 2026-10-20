@@ -58,7 +58,7 @@ export default function App() {
   const [focus, setFocus] = useState(null)
   const [selected, setSelectedState] = useState(null)
   const [tab, setTab] = useState('live')
-  const [hidden, setHidden] = useState({ grid: true })
+  const [hidden, setHidden] = useState({ grid: true, facilities: true })
   const [weather, setWeather] = useState('wind')
   const [map, setMap] = useState(null)
   const dock = useDock(map)
