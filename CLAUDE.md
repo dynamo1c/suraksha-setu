@@ -570,6 +570,29 @@ Known gaps / to do:
   on the way · 1.2 km away". Not verified: the real 3-phone run (phones on Wi-Fi need the new APKs over USB: the Moto
   rescue app still reports from Bangalore in real 2026 time), SMS in this flow (tested 19 Oct), the dashboard at a
   real 1920 px screen (pane is ~860 px).
+- 20 Oct night **stress test + SMS timeline** (docs/TESTING.md has the numbers). scripts/stress_test.py (resets the demo,
+  N load phones 97000xxxxx, long-polls, Wire packets, dashboards, SMS, official actions; server-side times from
+  GET /api/ops/perf = http_cache.TimingMiddleware; pauses real SMS while running). Fixes: live.MINOR events (pings,
+  sms, team_pos) bump no version; live.phone_version + live.woken(cid) for long-polls, decided by services/wake.py
+  (city-wide vs household / task people / team people; allocation passes `wake=` the households whose shelter, route
+  or notice changed: engine.run_allocation -> "woken"); memo.cached single flight + eviction + tag/versioned
+  params; uplink.sync_state cached per phone 2 min; engine.checked_in cached; anyio threads 80, DB pool 30+50;
+  dashboard WS ignores minor events, refresh ≤ every 2 s; uvicorn keep-alive 75. Bugs: detector advisory lock
+  (duplicate tasks), privacy.delete_citizen row lock, person_statuses only people in the area (heard here or home
+  in boundary + 3 km; reconciliation `outside_area`), HELP reply honest without a location, SHELTER <pin>
+  fallback to the shelter nearest that PIN's registered homes, STATUS reply for unknown numbers. Smoke test
+  updated (zone sweeps, team workflow): 49/49 on a throwaway stack (scratchpad teststack: compose project
+  suraksha-test, API :8001, GH via host.docker.internal). Demo SMS: table demo_sms (kind text | wire), planned in
+  demo.start_reporting (keypad households SHELTER/STATUS/HELP, unregistered 90000xxxxx feature phones, SAFE from
+  relatives, Pallikaranai "stay" households' apps -> S2 every ~45 min after the outage incl. their SOS),
+  delivered by demo.tick -> deliver_sms through routers.gateway.sms_inbound inside clock.at(ev.at) (ContextVar
+  override, so each text is stamped at its own replay time); keypad sims answer YES by SMS; /api/demo/sms-burst;
+  SmsOutbox before_insert marks texts to sim citizens status "sim". core/wire_explain.py (+3 tests) -> feed
+  `means` / `reply_means`, outbox `means`; dashboard Outgoing SMS list. App state "sms_paused" (POST
+  /api/ops/sms-pause; the gateway poll returns nothing while paused; Director toggle). Found: every test
+  declaration texted the user's Samsung (S2E via the online Moto), 8 texts on 20 Oct. Demo reset strips "DEMO "
+  from Chennai official shelter names and deletes the replay window's SMS log / outbox. Backend 133 tests,
+  Android 108.
 - Dashboard map canvas does not repaint while the browser pane is hidden, so screenshots of the map can be stale; verify map state with `window.__map` (dev) / queryRenderedFeatures instead.
 
 ## Schedule (deadline 24 Oct)

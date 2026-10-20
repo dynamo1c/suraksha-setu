@@ -15,6 +15,7 @@ parts a judge can touch.
 | Phone 1, victim (Samsung M56) | Citizen app, server `http://<laptop IP>:8000`, registered. **Settings → Demo location → Velachery (victim, inside the flood zone).** SMS gateway number = Moto's number. |
 | Phone 2, SMS gateway (Moto Edge 70) | Same APK, role "SMS gateway" (Welcome link or Settings). Data ON. Gateway screen shows "online". |
 | Phone 3, rescue team | Rescue app, signed in to team **Alpha** with the code shown in the director panel. **Settings → Demo location → Guindy (rescue team base).** |
+| Real SMS | Director → **Real SMS: Pause** during rehearsals (every declare texts the registered real phones through the Moto); **Resume** before the take that shows SMS. |
 | Reset | Dashboard: press **D** → Director → **Reset demo** (tap twice). Clock goes to 3 Dec 08:00 IST, no emergency, 500 people at home, the 36 official shelters on standby. |
 | Screen layout | Dashboard left ~70 %, phone mirror (scrcpy / Phone Link) of the victim phone on the right for the split-screen shots. |
 
@@ -92,7 +93,16 @@ Keep the director panel closed while filming (press D to open / close it between
 - Victim phone: turn mobile data OFF. Tap **I'M SAFE**. It goes as one short SMS ("S2 AQIG…") to
   the gateway phone, which forwards it; the dashboard marks the person safe; the
   phone shows "SMS only · delivered" from the S2A receipt.
-- Reports & SMS tab: gateway health (battery, signal, sent/failed), the SMS log.
+- Reports & SMS tab: gateway health (battery, signal, sent/failed) and the SMS log. By now the
+  simulated phones have texted all day through the same gateway code: keypad phones asked
+  `SHELTER 600042` (answered with a shelter) and `STATUS`, texted `HELP water inside house 4 people`
+  and later `YES` to "have you been rescued?"; unregistered feature phones texted `HELP 600100 roof
+  4 people` (no location: they land in SMS call-backs, and are told a call is coming); Pallikaranai
+  phones whose data died sent Wire `S2` texts every ~45 min, and the server answered with receipts and
+  one-text route updates. Every Wire text shows underneath what it carried ("app packet #5 · 1
+  location fix · HELP “[trapped] 3 people” · battery 22 % (37 bytes)"). Outgoing SMS lists what the
+  command center sent (texts to simulated people show SIMULATED). Director → **SMS burst** sends a
+  fresh batch on camera.
 - Say: 20 GPS fixes = 132 bytes vs 2.2 KB JSON; one SMS carries a route update; feature phones
   text SAFE / HELP / SHELTER <pincode>. Works with no data at all.
 - End on `/report` (situation report) or the reconciliation KPIs: registered vs sheltered vs
