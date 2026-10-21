@@ -45,6 +45,7 @@ SCALE = 100_000                    # 1e-5 degree
 SMS_UP_PREFIX = "S2 "              # uplink packet in an SMS:  "S2 <base64url>"
 SMS_DOWN_PREFIX = "S2R "           # route update in an SMS:   "S2R <base64url>"
 SMS_EMERGENCY_PREFIX = "S2E "      # emergency declared:       "S2E <base64url>"
+SMS_END_PREFIX = "S2X "            # emergency over:           "S2X <base64url>"
 SMS_ACK_PREFIX = "S2A "            # "your SMS packet arrived":  "S2A <base64url>"
 SMS_TASK_PREFIX = "S2T "           # rescue task status:       "S2T <base64url>"  (citizen)
 SMS_MSG_PREFIX = "S2M "            # a message in a thread:    "S2M <base64url>"  (citizen or team)
@@ -476,6 +477,22 @@ def parse_emergency_sms(text: str) -> EmergencySms:
         raise WireError("unknown version")
     eid, code = r.varint(), r.u8()
     return EmergencySms(eid, EMERGENCY_KINDS.get(code, "other"), r.take(len(r.data) - r.i).decode("ascii", errors="replace"))
+
+
+def end_sms(emergency_id: int) -> str:
+    """'S2X <base64url>': u8 version, varint emergency id. The emergency is over (or switched off)."""
+    out = bytearray([VERSION])
+    put_varint(out, emergency_id)
+    return SMS_END_PREFIX + b64e(bytes(out))
+
+
+def parse_end_sms(text: str) -> int:
+    if not text.startswith(SMS_END_PREFIX):
+        raise WireError("not an emergency-over SMS")
+    r = Reader(b64d(text[len(SMS_END_PREFIX):]))
+    if r.u8() != VERSION:
+        raise WireError("unknown version")
+    return r.varint()
 
 
 # ---------- delivery receipt for an SMS uplink ----------

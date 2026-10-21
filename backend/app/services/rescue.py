@@ -303,9 +303,10 @@ def notify(db: Session, t: m.RescueTask, who: Iterable[str], kind: str) -> None:
             label = (people[0].name if people else "") + (f" +{len(people) - 1}" if len(people) > 1 else "")
             _text_team(db, team.id, wire.assign_sms(t.id, t.kind or "cluster", (t.priority or 0) + (t.priority_boost or 0),
                                                     lat, lon, len(t.citizen_ids or []), label or f"Task {t.id}"))
-        elif t.reply and kind.startswith(("rescued_no", "see_team", "cancel", "rescued_yes")):
+        elif kind == "marked_safe" or (t.reply and kind.startswith(("rescued_no", "see_team", "cancel", "rescued_yes"))):
             what = {"rescued_no": "says NOT rescued", "see_team_no": "cannot see you", "see_team_yes": "is safe",
-                    "rescued_yes": "confirmed the rescue", "cancel_sos": "cancelled the request"}.get(kind, kind)
+                    "rescued_yes": "confirmed the rescue", "cancel_sos": "cancelled the request",
+                    "marked_safe": "pressed I'M SAFE"}.get(kind, kind)
             why = REASON_TEXT.get(t.reply_reason or "", "")
             extra = f" ({why})" if why else ""
             ppl = f", {_people_text(t.reply_people)} still there" if t.reply_people else ""
@@ -351,7 +352,10 @@ def team_state(db: Session, mem: m.TeamMember) -> dict:
     em = db.scalars(select(m.Emergency).where(m.Emergency.active.is_(True))).first()
     now = clock.now()
     tasks = []
-    for t in db.scalars(select(m.RescueTask).where(m.RescueTask.team_id == team.id, m.RescueTask.status.in_(rr.ACTIVE))
+    # Only the active emergency's tasks: a task left open when an emergency was ended or switched off
+    # must not stay on the team's phone.
+    for t in db.scalars(select(m.RescueTask).where(m.RescueTask.team_id == team.id, m.RescueTask.status.in_(rr.ACTIVE),
+                                                   m.RescueTask.emergency_id == (em.id if em else -1))
                         .order_by((m.RescueTask.priority + m.RescueTask.priority_boost).desc())).all():
         lat, lon = task_target(db, t)
         ppl = []
@@ -523,6 +527,20 @@ def on_checkin(db: Session, c: m.Citizen) -> None:
             o = rr.checked_in(view(t))
             if o:
                 apply(db, t, o, "system", None, citizen=c.id)
+
+
+def on_safe(db: Session, c: m.Citizen, source: str) -> None:
+    """I'M SAFE during a rescue: the person's own task closes (team freed, dashboard told); a task for
+    several people stays open and the team reads who is safe in its thread."""
+    for t in tasks_with(db, c.id):
+        if t.status not in rr.ACTIVE:
+            continue
+        if len(t.citizen_ids or []) <= 1:
+            o = rr.marked_safe(view(t))
+            if o:
+                apply(db, t, o, "citizen", c.id, via=source)
+        else:
+            post_message(db, "system", None, "System", f"{c.name or 'A person'} pressed I'M SAFE", source, task=t)
 
 
 def on_heard(db: Session, c: m.Citizen, em: m.Emergency, heard_at: datetime, sheltered: bool) -> None:

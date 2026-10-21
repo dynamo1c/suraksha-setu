@@ -195,6 +195,9 @@ class WireTest {
     @Test fun emergencySmsMatchesPython() {
         val t = Wire.emergencySms(3, "cyclone", "Cyclone Michaung - Chennai (DEMO replay)")
         assertEquals("S2E AQMBQ3ljbG9uZSBNaWNoYXVuZyAtIENoZW5uYWkgKERFTU8gcmVwbGF5KQ", t)
+        assertEquals("S2X AVs", Wire.endSms(91))          // same bytes as wire.end_sms (Python)
+        assertEquals("S2X AawC", Wire.endSms(300))
+        assertEquals(300L, Wire.parseEndSms("S2X AawC"))
         val e = Wire.parseEmergencySms(t)
         assertEquals(listOf<Any>(3L, "cyclone", "Cyclone Michaung - Chennai (DEMO replay)"), listOf<Any>(e.emergencyId, e.kind, e.name))
         assertEquals("S2E AQwCV2F5YW5hZCBsYW5kc2xpZGVzIC0gS2VyYWxh", Wire.emergencySms(12, "flood", "Wayanad landslides — Kerala"))

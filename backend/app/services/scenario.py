@@ -127,9 +127,21 @@ def select_scenario(db: Session, sid: str) -> dict:
     st = _state(db)
     target_em = None
     _remember_clock(st)
+    leaving = None                             # a live emergency this switch turns off
     if _current == "live":
         live_em = db.scalars(select(m.Emergency).where(m.Emergency.active.is_(True))).first()
         st["live_emergency"] = live_em.id if live_em is not None else None
+        if sid != "live":
+            leaving = live_em
+
+    def told(r: dict) -> dict:
+        # Phones that only hear SMS would stay in emergency mode: tell them it is off (after any demo
+        # reset, which expires queued texts).
+        if leaving is not None:
+            from .citizen_info import queue_end_sms
+            queue_end_sms(db, leaving)
+            db.commit()
+        return r
     if sid in ds.SPECS:
         # Every past disaster is a live demo (services/demo.py). Its simulated world not loaded: open it
         # fresh at its warning stage. Loaded but nothing declared yet: back to that warning stage.
@@ -137,7 +149,7 @@ def select_scenario(db: Session, sid: str) -> dict:
         if demo.loaded(db) != sid:
             _save(db, st)
             r = demo.reset(db, sid)
-            return {"current": sid, "clock": r["clock"], "emergency_id": None}
+            return told({"current": sid, "clock": r["clock"], "emergency_id": None})
         target_em = db.scalars(select(m.Emergency).where(m.Emergency.scenario == sid, m.Emergency.ended_at.is_(None))
                                .order_by(m.Emergency.declared_at.desc())).first()
         if target_em is None:
@@ -146,7 +158,7 @@ def select_scenario(db: Session, sid: str) -> dict:
             at = datetime.fromisoformat(saved["at"].replace("Z", "+00:00")) if saved else ds.SPECS[sid].warning_at
             enter_without_emergency(db, sid, at)
             db.commit()
-            return {"current": sid, "clock": clock.status(), "emergency_id": None}
+            return told({"current": sid, "clock": clock.status(), "emergency_id": None})
     elif sid != "live":
         target_em = scenario_emergency(db, sid)
         if target_em is None and not s.hazards:
@@ -159,6 +171,9 @@ def select_scenario(db: Session, sid: str) -> dict:
         em = db.get(m.Emergency, st.get("live_emergency")) if st.get("live_emergency") else None
         if em is not None and em.ended_at is None:
             em.active = True
+            if _current != "live":             # back on after a replay: SMS-only phones get the alert again
+                from .citizen_info import queue_emergency_sms
+                queue_emergency_sms(db, em)
     else:
         if target_em is None:
             target_em = _create_archive_emergency(db, s)
@@ -176,4 +191,4 @@ def select_scenario(db: Session, sid: str) -> dict:
     _save(db, st)
     _save_clock_row(db)
     db.commit()
-    return {"current": sid, "clock": clock.status(), "emergency_id": target_em.id if target_em else st.get("live_emergency")}
+    return told({"current": sid, "clock": clock.status(), "emergency_id": target_em.id if target_em else st.get("live_emergency")})

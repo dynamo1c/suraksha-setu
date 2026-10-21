@@ -133,6 +133,13 @@ def checked_in(t: TaskView) -> Optional[Outcome]:
     return None
 
 
+def marked_safe(t: TaskView) -> Optional[Outcome]:
+    """The person pressed I'M SAFE: for their own rescue that is the confirmation (or the end of it)."""
+    if t.status in ACTIVE:
+        return Outcome(True, CLOSED, "marked_safe", resolve_sos=True, notify=["team", "cc", "citizen"])
+    return None
+
+
 def should_reopen(status: str, closed_at: Optional[datetime], heard_at: datetime) -> bool:
     """A dismissed SOS comes back when the phone is heard again (outside a shelter) within the window."""
     return status == DISMISSED and closed_at is not None and closed_at < heard_at <= closed_at + REOPEN_WINDOW

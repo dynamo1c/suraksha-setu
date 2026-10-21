@@ -273,3 +273,19 @@ def queue_emergency_sms(db: Session, em: m.Emergency) -> int:
         n += 1
     return n
 
+
+def queue_end_sms(db: Session, em: m.Emergency) -> int:
+    """The emergency is over (ended, or switched off by a scenario change): a phone that only hears SMS
+    would otherwise stay in emergency mode. Texted to everyone who got its alert by SMS or reported by SMS."""
+    alert, plain = wire.emergency_sms(em.id, em.kind, em.name), f"EMERGENCY: {em.name}."
+    ids = set(db.scalars(select(m.SmsOutbox.citizen_id).where(
+        m.SmsOutbox.status == "sent", m.SmsOutbox.citizen_id.is_not(None),
+        (m.SmsOutbox.body == alert) | m.SmsOutbox.body.startswith(plain, autoescape=True)).distinct()).all())
+    ids |= set(db.scalars(select(m.Ping.citizen_id).where(m.Ping.emergency_id == em.id, m.Ping.source == "sms").distinct()).all())
+    n = 0
+    for c in db.scalars(select(m.Citizen).where(m.Citizen.id.in_(ids or {-1}), m.Citizen.sim.is_not(True))).all():
+        body = wire.end_sms(em.id) if c.smartphone else f"EMERGENCY OVER: {em.name}. Follow official advice. Call 112 if in danger."[:320]
+        db.add(m.SmsOutbox(at=clock.now(), phone=c.phone, body=body, citizen_id=c.id))
+        n += 1
+    return n
+

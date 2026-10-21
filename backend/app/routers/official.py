@@ -183,6 +183,7 @@ def end_emergency(eid: int, db: Session = Depends(get_db)):
         if stale:
             o.status = "expired"
             expired += 1
+    told = citizen_info.queue_end_sms(db, em)     # phones on SMS only leave emergency mode
     # A real (live) emergency is over: fixed shelters go back to standby, buildings and camps close.
     # Archive replays are only paused by switching scenarios, never ended this way.
     reset = 0
@@ -192,7 +193,7 @@ def end_emergency(eid: int, db: Session = Depends(get_db)):
             reset += 1
     db.commit()
     live.publish("emergency_ended", {"id": eid})
-    return {"ok": True, "sms_expired": expired, "shelters_reset": reset}
+    return {"ok": True, "sms_expired": expired, "shelters_reset": reset, "sms_over": told}
 
 
 @router.get("/emergencies/active")

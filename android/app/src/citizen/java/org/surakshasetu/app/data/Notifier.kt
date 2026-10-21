@@ -47,6 +47,9 @@ object Notifier {
 
     fun notice(ctx: Context, text: String) = show(ctx, ID_NOTICE, "Route update", text)
 
+    fun emergencyOver(ctx: Context, name: String) =
+        show(ctx, ID_EMERGENCY, "Emergency over: $name", "Location sharing has stopped. Follow official advice; call 112 if in danger.")
+
     fun reached(ctx: Context, shelter: String) =
         show(ctx, ID_REACHED, "Have you reached $shelter?", "Tap to confirm you are inside the shelter.")
 

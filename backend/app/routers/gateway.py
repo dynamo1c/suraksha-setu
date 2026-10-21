@@ -91,6 +91,7 @@ def sms_inbound(body: SmsIn, db: Session = Depends(get_db)):
         live.publish("sos", {"citizen_id": c.id, "name": c.name, "phone": phone, "note": cmd.text, "via": "sms"})
     elif cmd.kind == "SAFE" and c:
         c.marked_safe_at = clock.now()
+        rescue.on_safe(db, c, "sms")
         db.commit()
         live.publish("safe", {"citizen_id": c.id, "via": "sms"})
     elif cmd.kind == "SHELTER" and cmd.pincode:

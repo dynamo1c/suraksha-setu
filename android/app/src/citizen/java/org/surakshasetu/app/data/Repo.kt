@@ -657,13 +657,16 @@ class Repo(private val ctx: Context) {
     /** A one-SMS route update sent by the gateway phone. */
     fun onRouteSms(text: String): Boolean {
         val r = runCatching { Wire.parseRouteSms(text.trim()) }.getOrElse { return false }
+        val first = _smsRoute.value == null && _state.value.shelter == null
         val sr = SmsRoute(r.shelterId, r.distanceM, r.reason, Wire.encodePolyline(r.coords), System.currentTimeMillis())
         prefs.smsRouteJson = sr.toJson()
         _smsRoute.value = sr
         // Never the old shelter's name for a new shelter: the saved list, else the name from the gateway's text.
         val shelter = _shelters.value.firstOrNull { it.id == r.shelterId }?.name
             ?: _state.value.shelter?.takeIf { it.id == r.shelterId }?.name ?: prefs.smsShelterName ?: "a new shelter"
-        Notifier.notice(ctx, "ROUTE CHANGED (${r.reason}). New route to $shelter: ${"%.1f".format(r.distanceM / 1000.0)} km.")
+        val km = "%.1f".format(r.distanceM / 1000.0)
+        Notifier.notice(ctx, if (first) "YOUR SHELTER: $shelter, $km km. Follow the route on the map."
+                             else "ROUTE CHANGED (${r.reason}). New route to $shelter: $km km.")
         return true
     }
 
@@ -681,6 +684,27 @@ class Repo(private val ctx: Context) {
         prefs.etag = null
         _state.value = new
         onStateChanged?.invoke(old, new)
+        return true
+    }
+
+    /**
+     * "S2X ...": the emergency is over (or switched off). A phone on SMS only would otherwise stay in
+     * emergency mode, tracking. Back to normal mode; the next sync that gets through confirms it.
+     */
+    fun onEmergencyEndSms(text: String): Boolean {
+        val id = runCatching { Wire.parseEndSms(text.trim()) }.getOrElse { return false }
+        val old = _state.value
+        val em = old.emergency ?: return true
+        // One emergency at a time: "N is over" also ends an older one this phone missed the end of.
+        if (em.id > id) return true
+        val new = SyncState.EMPTY
+        forgetHelpIfNewEmergency(old, new)
+        clearSmsRoute()
+        prefs.etag = null
+        prefs.stateJson = null
+        _state.value = new
+        onStateChanged?.invoke(old, new)
+        Notifier.emergencyOver(ctx, em.name)
         return true
     }
 

@@ -124,6 +124,7 @@ def handle(db: Session, c: m.Citizen, u: wire.Uplink, source: str) -> dict:
                 c.sos_at, c.sos_note = clock.now(), (f"[{source}] " + u.note) if u.note else f"[{source}]"
             if u.safe:
                 c.marked_safe_at = clock.now()
+                rescue.on_safe(db, c, source)
             if u.at_shelter and db.get(m.Shelter, u.at_shelter):
                 db.add(m.CheckIn(emergency_id=em.id, citizen_id=c.id, shelter_id=u.at_shelter, method="confirm", at=clock.now()))
         report = _store_report(db, c, em, u, source) if u.report else None

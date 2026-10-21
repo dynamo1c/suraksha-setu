@@ -31,6 +31,7 @@ class SmsReceiver : BroadcastReceiver() {
             when {
                 t.startsWith(Wire.SMS_ACK_PREFIX) -> repo.onAckSms(t)               // our help / safe text arrived
                 t.startsWith(Wire.SMS_EMERGENCY_PREFIX) -> repo.onEmergencySms(t)   // emergency declared: switch now
+                t.startsWith(Wire.SMS_END_PREFIX) -> repo.onEmergencyEndSms(t)      // emergency over: back to normal mode
                 t.startsWith(Wire.SMS_DOWN_PREFIX) -> repo.onRouteSms(t)            // route changed
                 t.startsWith(Wire.SMS_TASK_PREFIX) -> repo.onTaskSms(t)             // my rescue: team assigned, have you been rescued? ...
                 t.startsWith(Wire.SMS_MSG_PREFIX) -> repo.onMsgSms(t)               // a message from my rescue team / command center

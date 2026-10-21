@@ -28,6 +28,13 @@ class RescueFlowTests(unittest.TestCase):
         self.assertEqual((o.status, o.boost, o.resolve_sos), (r.ASSIGNED, r.BOOST_NO, False))
         self.assertIn("team", o.notify)
 
+    def test_im_safe_closes_an_active_rescue_and_tells_the_team(self):
+        for s in (r.OPEN, r.EN_ROUTE, r.AWAITING):
+            o = r.marked_safe(r.TaskView(s, team=2))
+            self.assertEqual((o.status, o.resolve_sos), (r.CLOSED, True))
+            self.assertIn("team", o.notify)
+        self.assertIsNone(r.marked_safe(r.TaskView(r.CLOSED, team=2)))
+
     def test_zone_sweep_closes_on_the_teams_word(self):
         o = r.team_action(r.TaskView(r.ON_SCENE, kind="zone", team=1), "rescued", NOW)
         self.assertEqual((o.status, o.resolve_sos), (r.CLOSED, True))

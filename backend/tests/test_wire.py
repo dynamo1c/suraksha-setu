@@ -118,6 +118,12 @@ class EmergencySmsTests(unittest.TestCase):
         self.assertEqual(w.emergency_sms(12, "flood", "Wayanad landslides — Kerala"), "S2E AQwCV2F5YW5hZCBsYW5kc2xpZGVzIC0gS2VyYWxh")
         self.assertEqual(len(w.parse_emergency_sms(w.emergency_sms(1, "flood", "x" * 90)).name), w.MAX_EM_NAME)
 
+    def test_emergency_over_vectors(self):
+        self.assertEqual((w.end_sms(91), w.end_sms(300)), ("S2X AVs", "S2X AawC"))
+        self.assertEqual(w.parse_end_sms("S2X AawC"), 300)
+        with self.assertRaises(w.WireError):
+            w.parse_end_sms("S2E AVs")
+
     def test_rescue_uplink_vectors(self):
         t = datetime(2026, 10, 19, 6, 0, tzinfo=timezone.utc)
         cases = [

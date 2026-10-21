@@ -24,6 +24,7 @@ object Wire {
     const val SMS_UP_PREFIX = "S2 "               // uplink packet in an SMS:  "S2 <base64url>"
     const val SMS_DOWN_PREFIX = "S2R "            // route update in an SMS:   "S2R <base64url>"
     const val SMS_EMERGENCY_PREFIX = "S2E "       // emergency declared:       "S2E <base64url>"
+    const val SMS_END_PREFIX = "S2X "             // emergency over:           "S2X <base64url>"
     const val SMS_ACK_PREFIX = "S2A "             // receipt for an SMS packet: "S2A <base64url>"
     const val SMS_TASK_PREFIX = "S2T "            // rescue task status (citizen)
     const val SMS_MSG_PREFIX = "S2M "             // a message in a rescue thread (citizen or team)
@@ -403,6 +404,21 @@ object Wire {
         if (r.u8() != VERSION) throw WireException("unknown version")
         val id = r.varint(); val code = r.u8()
         return EmergencySms(id, EMERGENCY_KINDS[code] ?: "other", String(r.take(r.remaining()), Charsets.US_ASCII))
+    }
+
+    /** "S2X <base64url>": u8 version, varint emergency id. Mirror of wire.end_sms. */
+    fun endSms(emergencyId: Long): String {
+        val out = ByteBuf()
+        out.add(VERSION)
+        putVarint(out, emergencyId)
+        return SMS_END_PREFIX + b64e(out.toByteArray())
+    }
+
+    fun parseEndSms(text: String): Long {
+        if (!text.startsWith(SMS_END_PREFIX)) throw WireException("not an emergency-over SMS")
+        val r = Reader(b64d(text.substring(SMS_END_PREFIX.length)))
+        if (r.u8() != VERSION) throw WireException("unknown version")
+        return r.varint()
     }
 
     // ---------- receipt for an SMS packet (S2A) ----------

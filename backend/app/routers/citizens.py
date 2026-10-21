@@ -343,6 +343,7 @@ def sos(body: SosIn, c: m.Citizen = Depends(current_citizen), db: Session = Depe
 @router.post("/safe")
 def safe(c: m.Citizen = Depends(current_citizen), db: Session = Depends(get_db)):
     c.marked_safe_at = clock.now()
+    rescue.on_safe(db, c, "app")
     db.add(c)
     db.commit()
     live.publish("safe", {"citizen_id": c.id})
