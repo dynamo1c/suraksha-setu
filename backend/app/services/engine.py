@@ -119,7 +119,13 @@ def _pings_by_citizen(db: Session, em: m.Emergency):
 
 def _active_flag(at, other, em: m.Emergency, now) -> bool:
     """A SOS / safe flag counts if set during this emergency, up to now, and not overridden later."""
-    return at is not None and em.declared_at <= at <= now and not (other is not None and at < other <= now)
+    if at is None:
+        return False
+    if at < em.declared_at - timedelta(minutes=5) or at > now + timedelta(seconds=30):
+        return False
+    if other is not None and at < other <= now + timedelta(seconds=30):
+        return False
+    return True
 
 
 def _other_emergency_people(db: Session, em: m.Emergency) -> set[int]:
@@ -220,7 +226,7 @@ def run_allocation(db: Session, em: m.Emergency) -> dict:
     # Where each person is: their newest fix, else (no fix yet, e.g. the moment the emergency is
     # declared) the home pin they gave at registration with consent, if it is inside the boundary.
     # Tracking itself still starts only now; the home pin is what the citizen typed in themselves.
-    ring = to_ring(em.zone) if em.zone is not None else None
+    area = _scope_test(em)
     members: dict[str, list[st.PersonStatus]] = defaultdict(list)
     where: dict[str, list] = defaultdict(list)
     for c in db.scalars(select(m.Citizen)).all():
@@ -229,7 +235,7 @@ def run_allocation(db: Session, em: m.Emergency) -> dict:
             continue
         loc = p.last_location
         if loc is None and c.consent_at is not None and c.home_lat is not None and c.home_lon is not None \
-                and ring is not None and point_in_polygon((c.home_lat, c.home_lon), ring):
+                and area(c.home_lat, c.home_lon):
             loc = (c.home_lat, c.home_lon)
         if loc is None:
             continue

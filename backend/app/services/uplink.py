@@ -97,10 +97,10 @@ def handle(db: Session, c: m.Citizen, u: wire.Uplink, source: str) -> dict:
     c.last_via = "sms" if source == "sms" else "data"
     if not duplicate:
         if em is not None:
-            ring = to_ring(em.zone) if em.zone is not None else None
+            in_zone = engine._scope_test(em)
             for f in u.fixes:
-                if ring is not None and not point_in_polygon((f.lat, f.lon), ring):
-                    continue                          # privacy by design: only inside the emergency zone
+                if not (u.sos or in_zone(f.lat, f.lon)):
+                    continue                          # privacy by design: inside emergency scope (+3km) or SOS
                 ci = engine.record_ping(db, em, c, f.lat, f.lon, u.battery_pct, f.at, source, commit=False)
                 checkin = checkin or ci
                 stored += 1
@@ -127,12 +127,12 @@ def handle(db: Session, c: m.Citizen, u: wire.Uplink, source: str) -> dict:
             if u.sos:
                 live.publish("sos", {"citizen_id": c.id, "name": c.name, "note": u.note,
                                      "lat": last.lat if last else None, "lon": last.lon if last else None, "via": source})
-                jobs.detect_soon()                   # the rescue task appears within seconds, not at the next minute
+                jobs.detect_soon(0.5)                # rescue task appears within half a second
             if u.safe:
                 live.publish("safe", {"citizen_id": c.id, "via": source})
             if checkin or u.at_shelter:
                 live.publish("checkin", {"citizen_id": c.id, "shelter_id": checkin.shelter_id if checkin else u.at_shelter})
-            if stored:
+            if stored or u.sos:
                 live.publish("ping_wire", {"citizen_id": c.id, "fixes": stored})
                 # First fix of a household with no shelter decision yet: place it within seconds.
                 if engine.assignment_for(db, em, c) is None:

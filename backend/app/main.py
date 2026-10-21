@@ -158,5 +158,5 @@ async def ws(websocket: WebSocket, key: str | None = None):
     try:
         while True:
             await websocket.receive_text()     # dashboards only listen; this keeps the socket open
-    except WebSocketDisconnect:
+    except (WebSocketDisconnect, Exception):
         live.disconnect(websocket)

@@ -15,8 +15,27 @@ export default defineConfig({
     port: 5173,
     host: true,              // reachable from phones on the same Wi-Fi (the shelter desk page /desk)
     proxy: {
-      '/api': API,
-      '/ws': { target: API.replace(/^http/, 'ws'), ws: true },
+      '/api': {
+        target: API,
+        changeOrigin: true,
+        configure: (proxy) => {
+          proxy.on('error', (err) => {
+            // absorb socket hangup / connection reset errors during dev polling
+            if (err?.code !== 'ECONNRESET') console.warn('[vite-proxy] api error:', err?.message || err)
+          })
+        },
+      },
+      '/ws': {
+        target: API.replace(/^http/, 'ws'),
+        ws: true,
+        changeOrigin: true,
+        configure: (proxy) => {
+          proxy.on('error', (err) => {
+            // absorb WS client disconnects
+            if (err?.code !== 'ECONNRESET') console.warn('[vite-proxy] ws error:', err?.message || err)
+          })
+        },
+      },
     },
   },
 })

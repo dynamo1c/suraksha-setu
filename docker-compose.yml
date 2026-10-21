@@ -23,6 +23,8 @@ services:
       SURAKSHA_WORKERS: "4"          # API processes (one Python process = one CPU core)
       DB_POOL: "20"
       DB_OVERFLOW: "30"
+    volumes:
+      - ./backend/app:/srv/app
     ports: ["8000:8000"]
     depends_on:
       db:

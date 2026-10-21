@@ -94,6 +94,8 @@ def register(body: RegisterIn, db: Session = Depends(get_db)):
     c = db.scalars(select(m.Citizen).where(m.Citizen.phone == body.phone)).first()
     if c is None:
         c = m.Citizen(phone=body.phone, token=secrets.token_urlsafe(32))
+    # A fresh install registers again and counts packets from 0: an old seq would drop them all as duplicates.
+    c.uplink_seq = 0
     for f in ("name", "language", "home_pincode", "elderly", "disabled", "pregnant", "smartphone", "age", "gender",
               "blood_group", "medical_notes", "address", "relation", "emergency_contact_name", "emergency_contact_phone",
               "home_lat", "home_lon"):
@@ -208,7 +210,7 @@ def _shelter_dict(s: m.Shelter) -> dict:
 
 
 def _in_zone(em: m.Emergency, lat: float, lon: float) -> bool:
-    return em.zone is None or point_in_polygon((lat, lon), to_ring(em.zone))
+    return em.zone is None or engine._scope_test(em)(lat, lon)
 
 
 @router.get("/me")
@@ -260,6 +262,8 @@ def _accept_pings(pings: list[PingIn], c: m.Citizen, db: Session, source: str):
         checkin = checkin or ci
     if checkin:
         live.publish("checkin", {"citizen_id": c.id, "shelter_id": checkin.shelter_id})
+    if stored and engine.assignment_for(db, em, c) is None:
+        jobs.rebalance_soon("new household reporting")
     return {"stored": stored, "tracking": True, "checked_in": bool(checkin),
             "next_ping_s": 15 * 60}
 
@@ -330,6 +334,9 @@ def sos(body: SosIn, c: m.Citizen = Depends(current_citizen), db: Session = Depe
         engine.record_ping(db, em, c, body.lat, body.lon, body.battery_pct, clock.now(), "app")
     db.commit()
     live.publish("sos", {"citizen_id": c.id, "name": c.name, "note": body.note, "lat": body.lat, "lon": body.lon})
+    jobs.detect_soon(0.5)
+    if engine.assignment_for(db, em, c) is None:
+        jobs.rebalance_soon("SOS pressed with no shelter")
     return {"ok": True, "message": "Help request received. Stay on high ground. Keep your phone on."}
 
 
