@@ -92,8 +92,24 @@ def refresh(db: Session, em: m.Emergency, rows: dict[str, m.Assignment], prev_sh
         else:
             row.route, row.route_m, row.route_s, row.route_edges, row.route_streets = None, None, None, [], []
         row.route_updated_at = now
+        if before is None and row.shelter_id and row.shelter_id in shelters:
+            # A first shelter: phones online get it on their next sync, those on SMS only would wait for
+            # their next packet's reply (up to 30 min), so text it now.
+            s = shelters[row.shelter_id]
+            for cid in unit_people.get(key, []):
+                c = citizens.get(cid)
+                if c is None or (c.smartphone and c.last_via != "sms"):
+                    continue
+                if c.smartphone and row.route is not None:
+                    db.add(m.SmsOutbox(at=now, phone=c.phone, citizen_id=cid, body=wire.route_sms(
+                        row.shelter_id, row.route_m or 0, "new shelter", [[x, y] for x, y in to_shape(row.route).coords])))
+                else:
+                    km = f"{(row.route_m or 0) / 1000:.1f} km" if row.route_m else "nearby"
+                    db.add(m.SmsOutbox(at=now, phone=c.phone, citizen_id=cid,
+                                       body=f"SHELTER: {s.name}, {km}. Go now if safe. Reply HELP if trapped."[:320]))
+            continue
         if before is None or (before == row.shelter_id and (line is None or not hits)):
-            continue                                  # a first shelter / first route / new start point: nothing to announce
+            continue                                  # a new start point: nothing to announce
 
         # Why it changed, in words the household understands.
         block = hits[0] if hits else None

@@ -95,6 +95,22 @@ def handle(db: Session, c: m.Citizen, u: wire.Uplink, source: str) -> dict:
     stored, checkin = 0, None
     errors: list[str] = []
     c.last_via = "sms" if source == "sms" else "data"
+    if duplicate and em is not None and u.fixes:
+        # SMS arrive out of order: an older packet landing after a newer one still carries the only
+        # copy of its fixes. Keep the ones not stored yet; its flags stay ignored (they are stale).
+        have = set(db.scalars(select(m.Ping.sent_at).where(
+            m.Ping.citizen_id == c.id, m.Ping.emergency_id == em.id,
+            m.Ping.sent_at.in_([f.at for f in u.fixes]))).all())
+        in_zone = engine._scope_test(em)
+        for f in u.fixes:
+            if f.at not in have and in_zone(f.lat, f.lon):
+                engine.record_ping(db, em, c, f.lat, f.lon, u.battery_pct, f.at, source, commit=False)
+                stored += 1
+        db.commit()
+        if stored:
+            live.publish("ping_wire", {"citizen_id": c.id, "fixes": stored})
+            if engine.assignment_for(db, em, c) is None:
+                jobs.rebalance_soon("new household reporting")
     if not duplicate:
         if em is not None:
             in_zone = engine._scope_test(em)
