@@ -12,7 +12,7 @@ import MapView from './MapView'
 import ReplayDock from './ReplayDock'
 import TopBar from './TopBar'
 import WeatherOverlay, { WeatherSwitcher } from './WeatherOverlay'
-import { api, getKey, inBbox, setKey, useLiveData, useLiveOverview } from './api'
+import { api, getKey, inBbox, REGIONS, setKey, useLiveData, useLiveOverview } from './api'
 import { Directory, OfficialListImport, ShelterPlan } from './Facilities'
 import { FeedTab, RescueTab, RoadsTab, SheltersTab } from './ops'
 import { IntelTab } from './panels'
@@ -91,7 +91,9 @@ export default function App() {
   const [firstMode, setFirstMode] = useState(true)
   useEffect(() => {
     if (!scenario) return
-    setFocus({ kind: 'bounds', bounds: bounds(scenario.bbox), instant: firstMode, t: Date.now() })
+    // the tactical replay opens on the city where the people are, not the whole storm region
+    const box = scenario.tactical ? REGIONS.find((r) => r[0] === 'chennai')[2] : scenario.bbox
+    setFocus({ kind: 'bounds', bounds: bounds(box), instant: firstMode, t: Date.now() })
     setFirstMode(false)
     setTab(DEFAULT_TAB[scenario.id] || 'intel')
     setSelectedState(null)

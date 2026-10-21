@@ -7,6 +7,17 @@ import org.surakshasetu.app.wire.Wire
 // Small helpers both apps (citizen, rescue team) use.
 
 /**
+ * A typed command center address made usable: spaces and a trailing "/" dropped, the scheme in
+ * lower case (phone keyboards write "Http://"), "http://" added when only "192.168.1.2:8000" was typed.
+ */
+fun normalizeServer(raw: String): String {
+    val s = raw.trim().trimEnd('/')
+    if (s.isEmpty()) return s
+    val i = s.indexOf("://")
+    return if (i < 0) "http://$s" else s.substring(0, i).lowercase() + s.substring(i)
+}
+
+/**
  * A shelter's name as citizens see it: the demo data's "DEMO " prefix (seed_demo.py) is dropped, as the
  * dashboard's hover cards do. Applied once where shelter names are parsed, so every screen, map label,
  * tap card, family status and notification uses the same text. Server-written notices are left as they are.

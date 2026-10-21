@@ -181,6 +181,12 @@ fun mmss(ms: Long): String {
 
 fun dist(m: Double): String = if (m < 1000) "${m.toInt()} m" else "%.1f km".format(m / 1000)
 
+/** "12 min", "1 h 35 min", "32 h" (a far-away team should not read "1955 min"). */
+fun duration(s: Double): String {
+    val m = (s / 60).toInt().coerceAtLeast(1)
+    return when { m < 90 -> "$m min"; m < 600 -> "${m / 60} h ${m % 60} min"; else -> "${m / 60} h" }
+}
+
 @Composable
 fun SectionTitle(text: String, modifier: Modifier = Modifier) =
     Text(text.uppercase(), modifier = modifier.padding(top = 14.dp, bottom = 6.dp), style = MaterialTheme.typography.labelMedium, color = P.muted)

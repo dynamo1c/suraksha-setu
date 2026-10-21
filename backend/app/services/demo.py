@@ -262,7 +262,8 @@ def start_reporting(db: Session) -> dict:
     if em is None:
         raise ValueError("declare the emergency first")
     t0 = clock.now()
-    rnd = random.Random(int(t0.timestamp()) // 3600)
+    # the same story on every rehearsal: fixed seed, households in a fixed order (by phone number)
+    rnd = random.Random(2023)
     hz = _hazard_polys()
     cits = db.scalars(select(m.Citizen).where(m.Citizen.sim.is_(True))).all()
     # wipe an earlier timeline of this emergency (pressing the button twice)
@@ -282,7 +283,8 @@ def start_reporting(db: Session) -> dict:
     # only households inside the declared boundary (+3 km, the emergency's scope) report: privacy by design
     scope_shape = to_shape(em.zone).buffer(0.027)
     outside = 0
-    for gid, members in homes.items():
+    pallikaranai_stay = 0
+    for gid, members in sorted(homes.items(), key=lambda kv: min(c.phone for c in kv[1])):
         home = (members[0].home_lat, members[0].home_lon)
         if gid is None or home[0] is None:
             continue                                   # a feature phone that only ever texted (no household, no home)
@@ -299,6 +301,14 @@ def start_reporting(db: Session) -> dict:
             fate = ("early" if r < 0.22 else "safe" if r < 0.62 else "stay" if r < 0.92 else "silent")
         if fate in ("early", "late") and (a is None or a.shelter_id is None):
             fate = "stay"
+        # the Wire-by-SMS shot needs a few Pallikaranai households who stay home through the outage
+        if zone and zone[0].startswith("Pallikaranai") and fate != "keypad" and pallikaranai_stay < 3:
+            fate = "stay"
+        if fate == "stay" and zone and zone[0].startswith("Pallikaranai"):
+            pallikaranai_stay += 1
+        # ... and the keypad-phone shot two households in a flood zone that text SHELTER / STATUS / HELP
+        elif zone and fate in ("silent", "stay") and fates.get("keypad", 0) < 2:
+            fate = "keypad"
         fates[fate] = fates.get(fate, 0) + 1
         kp = None
         if fate == "keypad":
@@ -341,9 +351,9 @@ def start_reporting(db: Session) -> dict:
                 t += timedelta(minutes=step)
         if data_until:
             sms_fallback += 1
-            for c in phones:
+            for c in phones[:1]:                      # one phone per household keeps the SMS feed readable
                 t, k = data_until + timedelta(minutes=rnd.randint(5, 35)), 0
-                while t < horizon and k < 10:
+                while t < horizon and k < 6:
                     b = max(5, bat[c.id] - int((t - t0).total_seconds() / 3600 * 4))
                     texts.append({"e": em.id, "at": t, "phone": c.phone, "kind": "wire", "body": "",
                                   "data": json.dumps({"lat": home[0] + rnd.uniform(-0.00005, 0.00005),
@@ -577,6 +587,7 @@ def tick(db: Session) -> int:
     if em is None:
         return 0
     acted = deliver_sms(db, em)
+    touched = False
     for team in db.scalars(select(m.Team).where(m.Team.sim.is_(True))).all():
         mem = db.scalars(select(m.TeamMember).where(m.TeamMember.team_id == team.id)).first()
         if mem is None:
@@ -586,6 +597,10 @@ def tick(db: Session) -> int:
         work = next((t for t in tasks if t.status in ("en_route", "on_scene", "searching")), None) or \
             next((t for t in tasks if t.status == "assigned"), None)
         if work is None:
+            # an idle simulated team still reports where it stands (else dispatch calls its position stale)
+            if mem.last_lat is not None and (mem.last_fix_at is None or now - mem.last_fix_at > timedelta(minutes=5)):
+                mem.last_fix_at = mem.last_seen_at = now
+                touched = True
             continue
         ev = _events(db, work)
         lat, lon = rescue.task_target(db, work)
@@ -633,7 +648,7 @@ def tick(db: Session) -> int:
                 rescue.citizen_uplink(db, next(c for c in sims if c.smartphone), em,
                                       wire.Uplink(seq=0, reply=1, reply_task=t.id), "app")
             acted += 1
-    if acted:
+    if acted or touched:
         db.commit()
     return acted
 

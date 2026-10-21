@@ -72,7 +72,7 @@ def outlook(db: Session, lat: float, lon: float) -> dict:
             if q is not None:
                 readings.append(sv.RiverReading(r.name, rl, q, r.normal_m3s))
             ratio = round(q / r.normal_m3s, 1) if q is not None and r.normal_m3s else None
-            rivers.append({"name": r.name, "river": r.name, "lat": rl[0], "lon": rl[1], "distance_km": _km(here, rl),
+            rivers.append({"name": r.name, "river": r.name.split(" (")[0], "lat": rl[0], "lon": rl[1], "distance_km": _km(here, rl),
                            "discharge_cms": q, "ratio_to_normal": ratio, "severity": _ratio_level(ratio),
                            "forecast_severity": None, "trend": None})
     else:
@@ -116,7 +116,7 @@ def _kt(kmh) -> Optional[float]:
 def _ratio_level(ratio: Optional[float]) -> Optional[str]:
     if ratio is None:
         return None
-    return "EXTREME_DANGER" if ratio >= 20 else "DANGER" if ratio >= 8 else "WARNING" if ratio >= 3 else "NORMAL"
+    return "EXTREME_DANGER" if ratio >= 20 else "DANGER" if ratio >= 8 else "WARNING" if ratio >= 2 else "NORMAL"
 
 
 def alerts_at(db: Session, here: LatLon, rivers: list[dict]) -> list[dict]:

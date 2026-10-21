@@ -1,6 +1,6 @@
 // Hover cards for everything on the map: what it is and the numbers that matter, without
 // clicking. The card follows the cursor; a pulsing ring marks the item it describes.
-import { GAUGE_COLORS, GAUGE_LABEL, LEVEL_COLORS, PERSON_COLORS, REPORT_LABEL, TREND_ARROW, fmtIST, lowSupplies, shelterFill, timeIST } from './api'
+import { GAUGE_COLORS, GAUGE_LABEL, LEVEL_COLORS, PERSON_COLORS, REPORT_LABEL, TREND_ARROW, agoText, fmtIST, lowSupplies, minsSince, shelterFill, timeIST } from './api'
 import { KIND_LABEL } from './Facilities'
 
 const fmt = (n) => (n === null || n === undefined ? '—' : Math.round(n).toLocaleString('en-IN'))
@@ -113,12 +113,12 @@ export function hoverInfo(layer, props, data, mode) {
     const t = find(data.teams)
     if (!t) return null
     const st = { available: 'AVAILABLE', busy: 'ON A TASK', off_duty: 'OFF DUTY', backup: 'NEEDS BACKUP', sos: 'TEAM SOS' }[t.status] || t.status
-    const seen = t.last_seen_at ? Math.round((Date.now() - new Date(t.last_seen_at).getTime()) / 60000) : null
+    const seen = minsSince(t.last_seen_at)
     return {
       kind: 'RESCUE TEAM', title: t.name, tone: t.status === 'sos' ? 'red' : t.status === 'backup' ? 'amber' : t.status === 'available' ? 'green' : 'blue',
       badges: [[st, t.status === 'sos' ? 'red' : t.status === 'backup' ? 'amber' : 'neutral'], [t.kind.toUpperCase(), 'neutral']],
       rows: [['Tasks', t.tasks.length ? t.tasks.map((x) => `#${x}`).join(', ') : 'none'], ['Members', t.members.map((m) => m.name).join(', ') || '—'],
-        ['Last seen', seen === null ? '—' : seen < 1 ? 'just now' : `${seen} min ago`],
+        ['Last seen', agoText(seen)],
         ['Battery', t.members.map((m) => m.battery).filter((b) => b !== null && b !== undefined).map((b) => `${b} %`).join(', ') || '—']],
       hint: 'Rescue tab → Rescue teams: channel, code',
     }

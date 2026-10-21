@@ -514,7 +514,7 @@ private fun ShelterPanel(
             free?.let { Pill("$it places free", if (it > 20) P.green else P.amber, if (it > 20) P.greenSoft else P.amberSoft) }
             if (reached) Pill("Checked in", P.green, P.greenSoft, icon = Icons.Outlined.CheckCircle)
         }
-        if (streets.isNotEmpty()) Text("Via ${streets.take(3).joinToString(", ")}", style = MaterialTheme.typography.bodySmall, color = P.muted,
+        if (streets.isNotEmpty()) Text("Via ${streets.distinct().take(3).joinToString(", ")}", style = MaterialTheme.typography.bodySmall, color = P.muted,
             modifier = Modifier.padding(top = 6.dp))
         Row(Modifier.padding(top = 10.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             if (!reached) Button(onClick = onReached, shape = RoundedCornerShape(12.dp),

@@ -11,7 +11,7 @@ class Prefs(context: Context) {
     /** Command center API, e.g. http://192.168.1.20:8000 (the laptop's LAN IP). 10.0.2.2 = the emulator's host. */
     var serverUrl: String
         get() = p.getString("server_url", DEFAULT_SERVER)!!
-        set(v) = p.edit { putString("server_url", v.trim().trimEnd('/')) }
+        set(v) = p.edit { putString("server_url", normalizeServer(v)) }
 
     /** Phone number of the SMS gateway phone (fills itself from the offline pack if the server knows it). */
     var gatewayNumber: String

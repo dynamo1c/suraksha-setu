@@ -5,7 +5,7 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.SnackbarResult
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import org.surakshasetu.app.R
@@ -16,7 +16,7 @@ import org.surakshasetu.app.R
  */
 @Composable
 fun EventSnackbars(vm: MainViewModel, host: SnackbarHostState) {
-    val retry = LocalContext.current.getString(R.string.retry)
+    val retry = stringResource(R.string.retry)
     LaunchedEffect(host) {
         vm.events.collect { e ->
             launch {

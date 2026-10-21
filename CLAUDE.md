@@ -606,6 +606,26 @@ Known gaps / to do:
   every 60 s 0 errors. A single-process run: SURAKSHA_WORKERS=1. Pitch deck (claude.ai Slides artifact
   https://claude.ai/artifact/HoDsjxger5Dx6PVGrdDhKV, 15 slides, placeholders in [brackets]: name, institute,
   costs, pilot size, video link, a dashboard screenshot) and docs/ABSTRACT.md (~280 words).
+- 21 Oct **full app review before the video** (dashboard at 1536x864 via headless Chrome + puppeteer-core in the
+  scratchpad `shot/walk.mjs`; citizen + rescue apps on Suraksha_SW driven by `scratchpad/ui.py` over adb).
+  Fixed: SMS fallback was OFF on Android 8-12 (`SmsSender.canSend` checked FEATURE_TELEPHONY_MESSAGING, which
+  exists only from API 33); Android lint errors (SIM number read without a permission check, Snackbars
+  resource read) -> lint now 0 errors; Reports & SMS tab overflowed 500 px past the dock (grid column sized to
+  the widest child + unbroken S2R strings: `.tab-body/.stack/.section` minmax(0,1fr), feed overflow-wrap);
+  /desk sign-in rows stretched to full height; Director covered the red alert card and the declare tool ->
+  alert card on the left, Director **minimize** (one strip: time skips + the story's next step); team "seen
+  1516368 min ago" + rescue countdowns used the real clock -> `api.minsSince/clockNowMs` on the replay clock;
+  idle simulated teams showed "position 683 min old" (demo.tick refreshes their fix); "Help sent" + the old
+  rescue card survived a reset into the next emergency (Repo.forgetHelpIfNewEmergency); rescue sign-in refused
+  "Http://" from the phone keyboard (`normalizeServer`, + CommonTest); rivers at 2.6x normal labelled NORMAL
+  (replay ratio WARNING from 2x) and "Adyar (Saidapet) · Adyar (Saidapet)"; duplicate street in "Via ...";
+  "~1955 min" -> "32 h". Demo SMS plan was different on every run (DB row order + hour seed) and sometimes had
+  no Wire-by-SMS households -> fixed seed 2023, households sorted by phone, at least 3 Pallikaranai "stay" and
+  2 keypad households, Wire texts 1 phone x 6 per household: 73 texts (52 Wire, SAFE 7, SHELTER 5, HELP 7,
+  STATUS 2), identical every run. UI: shelter & hospital directory layer off by default, lighter hazard fills
+  / route network when zoomed in, team badges by kind (boat / van / medical / supply) and status, pulsing ring
+  on SOS tasks still waiting, tactical replay opens on the city, citizen welcome hero. Phone APKs copied to
+  C:\dev\suraksha-apks (arm64 debug + release). Backend 133, Android 112 unit tests. Real SMS left PAUSED.
 - Dashboard map canvas does not repaint while the browser pane is hidden, so screenshots of the map can be stale; verify map state with `window.__map` (dev) / queryRenderedFeatures instead.
 
 ## Schedule (deadline 24 Oct)

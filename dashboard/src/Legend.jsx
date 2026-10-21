@@ -14,7 +14,7 @@ export default function Legend({ hidden, setHidden, data, isLive }) {
     ['grid', 'Severity grid', 'weather + rivers, 11 km cells', strips(Object.values(LEVEL_COLORS).map((c) => `${c}66`)), data.severity?.cells?.length],
     ['hazards', 'Official flood zones', null, sw({ background: '#EF444455', border: '1.5px solid #B91C1C' }), data.hazards?.length],
     ['shelters', 'Shelters', 'blue open · amber >80% · red full/closed', dots([C.blue, C.amber, C.red]), data.shelters?.length],
-    ['tasks', 'Rescue clusters', 'ring size = people', sw({ border: `2px solid ${C.red}`, borderRadius: '50%', width: 11, height: 11 }), data.tasks?.length],
+    ['tasks', 'Rescue tasks & teams', 'ring size = people · pulsing = SOS waiting · badges = boat / van / medical / supply teams', sw({ border: `2px solid ${C.red}`, borderRadius: '50%', width: 11, height: 11 }), data.tasks?.length],
     ['people', 'Citizen pings', 'red rescue · amber watch · green safe', dots([PERSON_COLORS.RESCUE, PERSON_COLORS.WATCH, PERSON_COLORS.SAFE]), data.people?.length],
     ['facilities', 'Shelter & hospital directory', 'off by default · zoom in: blue-ring hospitals · green official list · teal cyclone shelters · grey candidates',
       dots([C.blue, C.green, C.teal, '#94A3B8']), data.facilities?.length || 0],

@@ -155,7 +155,7 @@ fun TaskScreen(vm: RescueViewModel, taskId: Long, onBack: () -> Unit, onThread: 
             Spacer(Modifier.width(8.dp))
             val straight = here?.let { TeamLogic.distanceM(it.lat, it.lon, task.lat, task.lon) }
             Text(when {
-                route != null && route.distanceM > 0 -> "${dist(route.distanceM)} · ~${(route.timeS / 60).toInt().coerceAtLeast(1)} min" +
+                route != null && route.distanceM > 0 -> "${dist(route.distanceM)} · ~${duration(route.timeS)}" +
                     (if (straight != null && !boat) " (straight ${dist(straight)})" else "")
                 straight != null -> "Straight line ${dist(straight)}"
                 else -> "Waiting for the team's location"

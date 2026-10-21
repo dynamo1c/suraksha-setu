@@ -60,11 +60,16 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import org.surakshasetu.app.data.DemoPlace
 import org.surakshasetu.app.data.Repo
 import org.surakshasetu.app.ui.theme.AppCard
 import org.surakshasetu.app.ui.theme.Eyebrow
@@ -72,7 +77,6 @@ import org.surakshasetu.app.ui.theme.IconBadge
 import org.surakshasetu.app.ui.theme.P
 import org.surakshasetu.app.ui.theme.PrimaryButton
 import org.surakshasetu.app.ui.theme.SecondaryButton
-import org.surakshasetu.app.data.DemoPlace
 
 /**
  * First start: Welcome + privacy promise -> your details -> permissions, one at a time, each saying
@@ -123,9 +127,7 @@ private fun Welcome(onGateway: () -> Unit, next: () -> Unit) {
             }
         },
     ) {
-        Box(Modifier.fillMaxWidth().padding(vertical = 8.dp), contentAlignment = Alignment.Center) {
-            IconBadge(Icons.Outlined.Shield, P.blue, P.blueSoft, 88.dp)
-        }
+        WelcomeHero()
         Eyebrow("Our promise")
         Promise(Icons.Outlined.Lock, "Location only during an emergency",
             "Your location is shared only while the government has declared an emergency for your area, and only to rescue teams. At other times it never leaves your phone.")
@@ -135,6 +137,40 @@ private fun Welcome(onGateway: () -> Unit, next: () -> Unit) {
             "Maps and shelters are saved on your phone. With no data, the app uses SMS; with nothing at all, it waits and sends later.")
         Promise(Icons.Outlined.Shield, "Your details help rescue",
             "Age, medical notes and blood group are seen only by officials and shelter staff, to bring the right help and supplies.")
+    }
+}
+
+/** The first screen's banner: the bridge between the command center and this phone, and what keeps it up. */
+@Composable
+private fun WelcomeHero() {
+    Column(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp))
+            .background(Brush.linearGradient(listOf(Color(0xFF0F172A), Color(0xFF1D4ED8))))
+            .padding(20.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.size(52.dp).clip(RoundedCornerShape(14.dp)).background(Color.White.copy(alpha = 0.14f)), contentAlignment = Alignment.Center) {
+                Icon(Icons.Outlined.Shield, null, tint = Color.White, modifier = Modifier.size(30.dp))
+            }
+            Spacer(Modifier.width(14.dp))
+            Column {
+                Text("SURAKSHA SETU", color = Color(0xFF93C5FD), fontSize = 12.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.5.sp)
+                Text("A safety bridge to your phone", color = Color.White, fontSize = 19.sp, fontWeight = FontWeight.Bold)
+            }
+        }
+        Text("Cyclone and flood alerts, your shelter and a safe route, and help that knows where you are.",
+            color = Color(0xFFDBEAFE), fontSize = 14.sp, lineHeight = 20.sp)
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            listOf(Icons.Outlined.WifiOff to "Offline", Icons.Outlined.Sms to "SMS", Icons.Outlined.FamilyRestroom to "Families").forEach { (ic, t) ->
+                Row(Modifier.clip(RoundedCornerShape(50)).background(Color.White.copy(alpha = 0.12f)).padding(horizontal = 10.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically) {
+                    Icon(ic, null, tint = Color.White, modifier = Modifier.size(15.dp))
+                    Spacer(Modifier.width(5.dp))
+                    Text(t, color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                }
+            }
+        }
     }
 }
 

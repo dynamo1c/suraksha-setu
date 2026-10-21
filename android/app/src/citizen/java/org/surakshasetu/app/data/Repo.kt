@@ -459,10 +459,22 @@ class Repo(private val ctx: Context) {
         if (overlay.task != null || overlay.smsMsgs.isNotEmpty()) setOverlay(overlay.copy(task = null, smsMsgs = emptyList()))
     }
 
+    /**
+     * A help request belongs to one emergency: when the phone sees a different one (a new
+     * declaration, or the emergency ended), the "help sent" chip and the old rescue card go.
+     */
+    private fun forgetHelpIfNewEmergency(old: SyncState, new: SyncState) {
+        val was = old.emergency?.id ?: return
+        if (new.emergency?.id == was) return
+        prefs.helpActive = false; prefs.helpSentAt = 0; prefs.helpSupersedes = 0; prefs.rescueAnswered = null
+        overlay = RescueOverlay.parse(null); prefs.rescueOverlayJson = overlay.toJson()
+    }
+
     private fun applyState(json: String) {
         val new = runCatching { SyncState.parse(json) }.getOrElse { Log.w(TAG, "bad state", it); return }
         val old = _state.value
         prefs.stateJson = json
+        forgetHelpIfNewEmergency(old, new)
         _state.value = new
         notifyOrders(new)
         // The server's state is the truth: SMS status / messages are in it now; my messages it shows are delivered.
@@ -665,6 +677,7 @@ class Repo(private val ctx: Context) {
         if (old.tracking && old.emergency?.id == e.emergencyId) return true
         // v = 0: the next sync / long-poll that gets through returns the server's full state at once.
         val new = old.copy(tracking = true, emergency = Emergency(e.emergencyId, e.name, e.kind), fromSms = true, v = 0)
+        forgetHelpIfNewEmergency(old, new)
         prefs.etag = null
         _state.value = new
         onStateChanged?.invoke(old, new)

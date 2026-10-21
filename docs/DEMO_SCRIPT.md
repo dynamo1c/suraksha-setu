@@ -23,7 +23,10 @@ Install the newest APKs on all three phones (older builds have no Demo location 
 the wrong clock). Open the victim app a minute before shot 2 so its GPS is warm: a phone gets its
 shelter at the declare from its first fix inside the boundary.
 
-Keep the director panel closed while filming (press D to open / close it between shots).
+Keep the director panel closed while filming (press D to open / close it between shots), or
+**minimize** it (chevron in its header): one dark strip at the top right with the replay time,
++15 min / +1 h / +2 h / +6 h and the story's next step (Phones start reporting → Mark hazard
+zones → Start rescue teams → SOS wave, SMS burst). The red alert card sits on the left, clear of it.
 
 ## Shots
 
@@ -114,3 +117,7 @@ Keep the director panel closed while filming (press D to open / close it between
 - Victim phone shows "outside its area": Settings → Demo location is Off, choose Velachery.
 - Phones not updating: same Wi-Fi as the laptop? Settings → server address; firewall rule.
 - Rescue phone not getting tasks: signed in with the Alpha code from the director panel.
+- Victim phone still shows "Help sent" from a rehearsal: it clears by itself when the phone sees a
+  new emergency (needs the 21 Oct APK); on older builds press **I'M SAFE** once before the take.
+- Map shows the real team far away (dashed line off the screen): the rescue phone has no Demo
+  location; Settings → Demo location → Guindy.

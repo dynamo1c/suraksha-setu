@@ -119,6 +119,18 @@ export const REPORT_LABEL = {
 // Events that need no refresh of their own (services/live.py MINOR): pings, logged SMS, team positions.
 const MINOR_EVENTS = new Set(['ping_wire', 'ping_sms', 'team_pos'])
 
+// "Now" on the replay clock (last /api/ops/clock answer moved on by its speed): a team or a phone
+// last seen in the replayed December 2023 is minutes ago, not years.
+let lastClock = null
+export const clockNowMs = () => (lastClock ? lastClock.at + (Date.now() - lastClock.got) * lastClock.speed : Date.now())
+/** Whole minutes since `iso` on the replay clock, or null (unknown, or stamped after "now"). */
+export const minsSince = (iso) => {
+  if (!iso) return null
+  const m = Math.round((clockNowMs() - new Date(iso).getTime()) / 60000)
+  return m < -1 ? null : Math.max(0, m)
+}
+export const agoText = (m) => (m === null ? '—' : m < 1 ? 'just now' : m < 120 ? `${m} min ago` : m < 2880 ? `${Math.round(m / 60)} h ago` : `${Math.round(m / 1440)} days ago`)
+
 export function useLiveData(everyMs = 5000, key = '') {
   const [data, setData] = useState({})
   const [error, setError] = useState(null)
@@ -134,6 +146,8 @@ export function useLiveData(everyMs = 5000, key = '') {
         Object.entries(SOURCES).map(async ([k, p]) => [k, key || !PRIVATE.has(k) ? await getFresh(p, key).catch(() => null) : null]),
       )
       // Keep the previous object when nothing at all changed: no re-render on a quiet poll.
+      const clk = entries.find(([k]) => k === 'clock')?.[1]
+      if (clk?.now) lastClock = { at: new Date(clk.now).getTime(), speed: clk.speed || 1, got: Date.now() }
       setData((old) => (entries.every(([k, v]) => old[k] === v) ? old : Object.fromEntries(entries)))
       setError(entries.every(([, v]) => v === null) ? 'API not reachable' : null)
     } finally {
@@ -262,7 +276,7 @@ export const GAUGE_RANK = { NORMAL: 0, WARNING: 1, DANGER: 2, EXTREME_DANGER: 3 
 // Camera presets for the region chips: [west, south, east, north].
 export const REGIONS = [
   ['india', 'All India', [68, 7, 97, 35]],
-  ['chennai', 'Chennai tactical', [79.95, 12.75, 80.4, 13.3]],
+  ['chennai', 'Chennai tactical', [80.0, 12.8, 80.33, 13.15]],
   ['kerala', 'Kerala', [74.8, 8.2, 77.5, 12.9]],
   ['karnataka', 'Karnataka', [74.0, 11.5, 78.6, 18.5]],
   ['odisha', 'Odisha coast', [84.5, 19.0, 87.6, 22.6]],

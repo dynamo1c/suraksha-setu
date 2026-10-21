@@ -81,6 +81,11 @@ class MainViewModel : ViewModel() {
                 if (moved) { last = h; repo.fetchOutlook(); repo.fetchArea() }
             }
         }
+        // A different emergency (a new declaration, or it ended): the repo forgot the old help request.
+        viewModelScope.launch {
+            var em = repo.state.value.emergency?.id
+            repo.state.collect { st -> if (st.emergency?.id != em) { em = st.emergency?.id; helpActive = repo.prefs.helpActive } }
+        }
         // My rescue finished (rescued / closed by the team / cancelled): the "help sent" chip goes.
         viewModelScope.launch {
             var prev = repo.rescue.value?.let { it.id to it.status }

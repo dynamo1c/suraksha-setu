@@ -49,7 +49,7 @@ fun SignInScreen(vm: RescueViewModel) {
     val reason by vm.signOutReason.collectAsStateWithLifecycle()
     val queued = vm.repo.outbox.pendingItems().size
     val phoneOk = phone.filter(Char::isDigit).length >= 10
-    val ok = code.trim().length >= 4 && name.isNotBlank() && phoneOk && server.startsWith("http")
+    val ok = code.trim().length >= 4 && name.isNotBlank() && phoneOk && server.isNotBlank()
 
     Column(Modifier.fillMaxSize().background(P.bg).verticalScroll(rememberScrollState()).padding(20.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {

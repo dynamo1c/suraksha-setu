@@ -29,7 +29,10 @@ object SmsSender {
 
     fun canSend(ctx: Context): Boolean =
         ContextCompat.checkSelfPermission(ctx, Manifest.permission.SEND_SMS) == PackageManager.PERMISSION_GRANTED &&
-            ctx.packageManager.hasSystemFeature(PackageManager.FEATURE_TELEPHONY_MESSAGING)
+            // FEATURE_TELEPHONY_MESSAGING exists only from Android 13; older phones declare plain telephony.
+            ctx.packageManager.hasSystemFeature(
+                if (Build.VERSION.SDK_INT >= 33) PackageManager.FEATURE_TELEPHONY_MESSAGING else PackageManager.FEATURE_TELEPHONY,
+            )
 
     /**
      * Sends the texts in order. "" = all sent; otherwise the error. On a dual-SIM phone the SIM with
@@ -57,7 +60,9 @@ object SmsSender {
         val sm = ctx.getSystemService(SubscriptionManager::class.java)
         val active = try { sm?.activeSubscriptionInfoList?.map { it.subscriptionId } ?: emptyList() } catch (e: SecurityException) { emptyList() }
         if (active.isEmpty()) return listOf(default)
-        val mine = preferNumber?.let { want ->
+        val canRead = listOf(Manifest.permission.READ_PHONE_NUMBERS, Manifest.permission.READ_PHONE_STATE)
+            .all { ContextCompat.checkSelfPermission(ctx, it) == PackageManager.PERMISSION_GRANTED }
+        val mine = preferNumber?.takeIf { canRead }?.let { want ->
             active.firstOrNull { id ->
                 val n = try { if (Build.VERSION.SDK_INT >= 33) sm.getPhoneNumber(id) else sm.getActiveSubscriptionInfo(id)?.number } catch (e: Exception) { null }
                 n != null && samePhone(n, want)

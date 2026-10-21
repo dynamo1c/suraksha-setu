@@ -2,6 +2,7 @@ package org.surakshasetu.app.rescue.data
 
 import android.content.Context
 import androidx.core.content.edit
+import org.surakshasetu.app.data.normalizeServer
 
 /** The team app's small settings (SharedPreferences "rescue"; the queue and the state live in their own files). */
 class TeamPrefs(context: Context) {
@@ -10,7 +11,7 @@ class TeamPrefs(context: Context) {
     /** Command center API. Default 127.0.0.1:8000 works over USB with `adb reverse tcp:8000 tcp:8000`. */
     var serverUrl: String
         get() = p.getString("server_url", DEFAULT_SERVER)!!
-        set(v) = p.edit { putString("server_url", v.trim().trimEnd('/')) }
+        set(v) = p.edit { putString("server_url", normalizeServer(v)) }
 
     var token: String?
         get() = p.getString("token", null)

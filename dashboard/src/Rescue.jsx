@@ -1,7 +1,7 @@
 // The rescue workflow on the dashboard (docs/RESCUE_WORKFLOW.md): task lifecycle controls, live
 // threads (citizen <-> team <-> command center), the task timeline, and the rescue teams.
 import { useEffect, useRef, useState } from 'react'
-import { api, timeIST } from './api'
+import { agoText, api, clockNowMs, minsSince, timeIST } from './api'
 import { Badge, ConfirmButton, Empty, ErrorLine, Icon, Section, useAction } from './ui'
 
 export const TASK_STATUS = {
@@ -44,10 +44,11 @@ export function StatusChip({ t }) {
 }
 
 function useCountdown(deadline) {
-  const [now, setNow] = useState(Date.now())
+  // deadlines are on the replay clock
+  const [now, setNow] = useState(clockNowMs())
   useEffect(() => {
     if (!deadline) return undefined
-    const i = setInterval(() => setNow(Date.now()), 1000)
+    const i = setInterval(() => setNow(clockNowMs()), 1000)
     return () => clearInterval(i)
   }, [deadline])
   if (!deadline) return null
@@ -216,14 +217,14 @@ export function TeamsPanel({ teams, refresh, onFly }) {
       {list.length === 0 && <Empty>No teams yet. Add one, then sign in on the team's phone with its code.</Empty>}
       {list.map((x) => {
         const [label, tone] = TEAM_STATUS[x.status] || [x.status, 'neutral']
-        const seen = x.last_seen_at ? Math.round((Date.now() - new Date(x.last_seen_at).getTime()) / 60000) : null
+        const seen = minsSince(x.last_seen_at)
         return (
           <div key={x.id} className="card">
             <div className="card-head">
               <div className="grow">
                 <div className="card-title">{x.name} <span className="muted small">· {x.kind} · {x.capacity} places</span></div>
                 <div className="card-sub">Code <b className="mono">{x.code}</b> · {x.members.length} signed in
-                  {seen !== null ? ` · seen ${seen < 1 ? 'just now' : `${seen} min ago`}` : ''}
+                  {seen !== null ? ` · seen ${agoText(seen)}` : ''}
                   {x.members.some((mm) => mm.via === 'sms') ? ' · on SMS' : ''}</div>
               </div>
               <Badge tone={tone}>{label}</Badge>

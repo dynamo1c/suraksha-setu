@@ -97,7 +97,10 @@ const SOURCES = {
     id: p.id, status: p.status, score: p.score, battery: p.battery ?? '', last: p.last_ping_at || '',
     reasons: p.reasons.map(esc).join('<br>'),
   })))],
-  tasks: [(d) => [d.tasks], (d) => fc((d.tasks || []).map((t) => pt(t.lon, t.lat, { id: t.id, people: t.people.length, status: t.status })))],
+  tasks: [(d) => [d.tasks], (d) => fc((d.tasks || []).map((t) => pt(t.lon, t.lat, {
+    id: t.id, people: t.people.length, status: t.status, kind: t.kind || 'cluster',
+    sos: (t.reasons || []).some((r) => /SOS/.test(r)),
+  })))],
   reports: [(d) => [d.reports], (d) => fc((d.reports || []).map((r) => pt(r.lon, r.lat, { id: r.id, kind: r.kind, status: r.status })))],
   // Rescue teams where their phones last reported, and a dashed line to each task they are working on.
   teams: [(d) => [d.teams], (d) => fc((d.teams || []).filter((t) => t.lat !== null).map((t) => pt(t.lon, t.lat, {
@@ -143,7 +146,33 @@ const levelColor = ['match', ['get', 'level'], ...Object.entries(LEVEL_COLORS).f
 const toneColor = ['match', ['get', 'tone'], 'red', C.red, 'amber', C.amber, C.blue]
 const roadColor = ['match', ['get', 'status'], 'flooded', C.blue, 'risky', C.amber, C.ink]
 
+// Rescue team markers: a round badge in the team's status colour with its kind drawn inside
+// (boat, vehicle, medical cross, supply box), drawn once on a canvas per kind x status.
+const TEAM_STATUS_COLOR = { sos: C.red, backup: C.amber, available: C.green, off_duty: '#94A3B8', busy: C.violet }
+const TEAM_GLYPHS = {
+  boat: (g) => { g.beginPath(); g.moveTo(-9, 1); g.lineTo(9, 1); g.lineTo(6, 7); g.lineTo(-6, 7); g.closePath(); g.fill()
+    g.fillRect(-1, -9, 2, 10); g.beginPath(); g.moveTo(1, -9); g.lineTo(8, -1); g.lineTo(1, -1); g.closePath(); g.fill() },
+  vehicle: (g) => { g.fillRect(-9, -3, 18, 7); g.fillRect(-5, -8, 10, 6); g.beginPath(); g.arc(-5, 6, 2.6, 0, 7); g.arc(5, 6, 2.6, 0, 7); g.fill() },
+  medical: (g) => { g.fillRect(-2.6, -8, 5.2, 16); g.fillRect(-8, -2.6, 16, 5.2) },
+  supply: (g) => { g.fillRect(-8, -6, 16, 13); g.clearRect(-1, -6, 2, 13); g.clearRect(-8, -1.5, 16, 2) },
+}
+function addTeamIcons(map) {
+  const px = 2, R = 15
+  for (const [kind, draw] of Object.entries(TEAM_GLYPHS)) {
+    for (const [status, color] of Object.entries(TEAM_STATUS_COLOR)) {
+      const c = document.createElement('canvas'); c.width = c.height = (R * 2 + 6) * px
+      const g = c.getContext('2d'); g.scale(px, px); g.translate(R + 3, R + 3)
+      g.shadowColor = 'rgba(15,23,42,0.35)'; g.shadowBlur = 4; g.shadowOffsetY = 1
+      g.fillStyle = '#fff'; g.beginPath(); g.arc(0, 0, R + 1.5, 0, 7); g.fill(); g.shadowColor = 'transparent'
+      g.fillStyle = color; g.beginPath(); g.arc(0, 0, R - 1, 0, 7); g.fill()
+      g.fillStyle = '#fff'; draw(g)
+      map.addImage(`team-${kind}-${status}`, g.getImageData(0, 0, c.width, c.height), { pixelRatio: px })
+    }
+  }
+}
+
 function addLayers(map) {
+  addTeamIcons(map)
   ;['cells', 'zone', 'hazards', 'roads', 'risk', 'route', 'track', 'trackPoints', 'shelters', 'sensors', 'people',
     'tasks', 'draft', 'roadDots', 'selected', 'blockLines', 'routenet', 'highlight', 'pick', 'facilities', 'reports', 'teams', 'teamLinks'].forEach((id) => map.addSource(id, { type: 'geojson', data: fc([]) }))
   // The routing graph's own roads (GraphHopper vector tiles via the API): what officials click to block.
@@ -158,17 +187,19 @@ function addLayers(map) {
 
   map.addLayer({
     id: 'hazards', type: 'fill', source: 'hazards',
-    paint: { 'fill-color': ['interpolate', ['linear'], ['get', 'severity'], 0.2, '#FCA5A5', 0.6, '#EF4444', 1, '#B91C1C'], 'fill-opacity': 0.3 },
+    paint: { 'fill-color': ['interpolate', ['linear'], ['get', 'severity'], 0.2, '#FCA5A5', 0.6, '#EF4444', 1, '#B91C1C'],
+      // lighter when zoomed in, so the streets and the people inside stay readable
+      'fill-opacity': ['interpolate', ['linear'], ['zoom'], 10, 0.3, 13, 0.16, 15, 0.1] },
   })
-  map.addLayer({ id: 'hazards-line', type: 'line', source: 'hazards', paint: { 'line-color': '#B91C1C', 'line-width': 1.4, 'line-opacity': 0.8 } })
+  map.addLayer({ id: 'hazards-line', type: 'line', source: 'hazards', paint: { 'line-color': '#B91C1C', 'line-width': ['interpolate', ['linear'], ['zoom'], 10, 1.4, 14, 2.4], 'line-opacity': 0.85 } })
   map.addLayer({ id: 'zone', type: 'line', source: 'zone', paint: { 'line-color': C.red, 'line-width': 2, 'line-dasharray': [3, 2], 'line-opacity': 0.7 } })
 
   // Evacuation route network: every road people were told to walk, wider = more people on it.
   map.addLayer({
     id: 'routenet', type: 'line', source: 'routenet', layout: { 'line-cap': 'round', 'line-join': 'round' },
     paint: {
-      'line-color': C.teal, 'line-opacity': 0.75,
-      'line-width': ['interpolate', ['linear'], ['get', 'people'], 1, 1.5, 10, 4, 40, 9, 120, 14],
+      'line-color': C.teal, 'line-opacity': 0.5,
+      'line-width': ['interpolate', ['linear'], ['get', 'people'], 1, 1.2, 10, 3, 40, 6, 120, 10],
     },
   })
   map.addLayer({ id: 'roads', type: 'fill', source: 'roads', paint: { 'fill-color': roadColor, 'fill-opacity': 0.55 } })
@@ -271,6 +302,12 @@ function addLayers(map) {
       'circle-stroke-width': ['case', ['==', ['get', 'status'], 'standby'], 2.5, ['==', ['get', 'kind'], 'camp'], 3, 2],
     },
   })
+  // SOS still waiting for help: an expanding ring that keeps the eye on it (animated in MapView).
+  map.addLayer({
+    id: 'tasks-pulse', type: 'circle', source: 'tasks',
+    filter: ['all', ['get', 'sos'], ['in', ['get', 'status'], ['literal', ['open', 'assigned']]]],
+    paint: { 'circle-radius': 12, 'circle-color': 'rgba(0,0,0,0)', 'circle-stroke-color': C.red, 'circle-stroke-width': 2.5, 'circle-stroke-opacity': 0.6 },
+  })
   map.addLayer({
     id: 'tasks', type: 'circle', source: 'tasks',
     paint: {
@@ -303,10 +340,12 @@ function addLayers(map) {
     paint: { 'line-color': C.violet, 'line-width': 2, 'line-dasharray': [2, 1.5], 'line-opacity': 0.8 },
   })
   map.addLayer({
-    id: 'teams', type: 'circle', source: 'teams',
-    paint: {
-      'circle-radius': 8, 'circle-stroke-color': '#fff', 'circle-stroke-width': 3,
-      'circle-color': ['match', ['get', 'status'], 'sos', C.red, 'backup', C.amber, 'available', C.green, 'off_duty', '#94A3B8', C.violet],
+    id: 'teams', type: 'symbol', source: 'teams',
+    layout: {
+      'icon-image': ['concat', 'team-', ['match', ['get', 'kind'], ['boat', 'vehicle', 'medical', 'supply'], ['get', 'kind'], 'vehicle'], '-',
+        ['match', ['get', 'status'], ['sos', 'backup', 'available', 'off_duty'], ['get', 'status'], 'busy']],
+      'icon-size': ['interpolate', ['linear'], ['zoom'], 10, 0.75, 14, 1.05],
+      'icon-allow-overlap': true, 'icon-ignore-placement': true,
     },
   })
 
@@ -425,7 +464,7 @@ export const LAYER_GROUPS = {
   grid: ['cells', 'cells-line'],
   hazards: ['hazards', 'hazards-line'],
   shelters: ['shelters'],
-  tasks: ['tasks', 'teams', 'team-links'],
+  tasks: ['tasks', 'tasks-pulse', 'teams', 'team-links'],
   people: ['people'],
   roads: ['roads', 'road-dots', 'block-lines', 'block-lines-casing'],
   routes: ['routenet'],
@@ -476,6 +515,16 @@ export default function MapView({ data, focus, tool, onMapClick, onSelect, selec
       addLayers(m)
       ready.current = true
       m.fire('suraksha:data')
+      // SOS pulse: ~12 updates a second is smooth enough and costs nothing; the map repaints only that layer.
+      const t0 = performance.now()
+      const pulse = () => {
+        if (!m.getLayer('tasks-pulse')) return
+        const f = ((performance.now() - t0) % 1600) / 1600
+        m.setPaintProperty('tasks-pulse', 'circle-radius', 10 + f * 22)
+        m.setPaintProperty('tasks-pulse', 'circle-stroke-opacity', 0.75 * (1 - f))
+      }
+      const id = setInterval(pulse, 80)
+      m.once('remove', () => clearInterval(id))
     })
     m.on('click', (e) => {
       if (!ready.current) return

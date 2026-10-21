@@ -328,7 +328,7 @@ private fun RiversCard(rivers: List<River>) {
     SectionHeader("Rivers near you")
     AppCard {
         rivers.forEach { r ->
-            ListRow(Icons.Outlined.Waves, levelColor(r.severity), "${r.river} · ${r.name}",
+            ListRow(Icons.Outlined.Waves, levelColor(r.severity), if (r.river.isBlank() || r.name.startsWith(r.river)) r.name else "${r.river} · ${r.name}",
                 "${fmt(r.distanceKm)} km away · ${r.ratio?.let { "${fmt(it, 1)}× normal flow" } ?: "no reading"}" +
                     (r.forecastSeverity?.takeIf { it != r.severity }?.let { " · forecast ${it.lowercase().replace('_', ' ')}" } ?: "")) {
                 Column(horizontalAlignment = Alignment.End) {
@@ -377,7 +377,7 @@ private fun CycloneCard(o: Outlook) {
         o.cyclones.forEach { c ->
             val lvl = when { c.distanceKm < 200 -> "SEVERE"; c.distanceKm < 500 -> "HIGH"; else -> "MODERATE" }
             ListRow(Icons.Outlined.Cyclone, levelColor(lvl), c.name.lowercase().split(' ').joinToString(" ") { it.replaceFirstChar(Char::uppercase) },
-                "${gradeName(c.grade)} · ${fmt(c.windKt)} kt (${fmt((c.windKt ?: 0.0) * 1.852)} km/h) · ${fmt(c.distanceKm)} km from you") {
+                "${gradeName(c.grade)} · ${fmt(c.windKt)} kt (${fmt((c.windKt ?: 0.0) * 1.852)} km/h)") {
                 LevelPill(lvl, "${fmt(c.distanceKm)} km")
             }
         }

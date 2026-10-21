@@ -32,6 +32,9 @@ export default function Director({ open, onClose, refresh, locked }) {
   const [msg, setMsg] = useState(null)
   const [wave, setWave] = useState(6)
   const [tick, setTick] = useState(0)
+  // Minimized: one line with the clock and the time skips, so the map and the alert card stay visible.
+  const [mini, setMini] = useState(() => { try { return localStorage.getItem('suraksha.director.mini') === '1' } catch { return false } })
+  const toggleMini = () => setMini((v) => { try { localStorage.setItem('suraksha.director.mini', v ? '0' : '1') } catch { /* private tab */ } return !v })
   const { busy, error, run } = useAction(() => { refresh(); setTick((x) => x + 1) })
 
   useEffect(() => {
@@ -52,14 +55,37 @@ export default function Director({ open, onClose, refresh, locked }) {
     : !s.zones ? '3 · Phones reporting: skip time, then mark hazard zones' : !s.teams_sim ? '4 · SOS coming in: start rescue teams' : '5 · Rescue under way'
 
   return (
-    <div className="director" role="dialog" aria-label="Demo director">
+    <div className={`director ${mini ? 'mini' : ''}`} role="dialog" aria-label="Demo director">
       <div className="dir-head">
         <Icon name="activity" size={14} />
-        <b className="grow">Demo director</b>
-        <span className="muted small">key D</span>
+        <b className="grow">{mini && now ? <span className="mono">{ist(now)} IST</span> : 'Demo director'}</b>
+        {!mini && <span className="muted small">key D</span>}
+        <button className="icon-btn" title={mini ? 'Show all steps' : 'Minimize'} onClick={toggleMini}>
+          <Icon name={mini ? 'chevronDown' : 'chevronUp'} size={14} />
+        </button>
         <button className="icon-btn" title="Close (D)" onClick={onClose}><Icon name="close" size={14} /></button>
       </div>
-      {locked ? <p className="small muted">Enter the official passcode first.</p> : (
+      {locked ? <p className="small muted">Enter the official passcode first.</p> : mini ? (
+        <div className="dir-step">
+          {[15, 60, 120, 360].map((m) => (
+            <button key={m} className="btn sm" disabled={busy || !em}
+                    onClick={() => go('/api/demo/skip', { minutes: m }, (r) => `Now ${ist(r.now)} IST`)}>+{m < 60 ? `${m} min` : `${m / 60} h`}</button>
+          ))}
+          <span className="small muted grow" style={{ textAlign: 'right' }}>{stage.split(' · ')[0]} / 5</span>
+          {/* the story's next step, so a minimized director never hides it */}
+          {em && !s.reporting && <button className="btn sm primary" disabled={busy}
+            onClick={() => go('/api/demo/start-reporting', undefined, (r) => `${r.households} households reporting`)}>Phones start reporting</button>}
+          {em && s.reporting && !s.zones && <button className="btn sm primary" disabled={busy}
+            onClick={() => go('/api/demo/zones', undefined, (r) => `${r.added} hazard zones marked`)}>Mark hazard zones</button>}
+          {em && s.reporting && s.zones && !s.teams_sim && <button className="btn sm primary" disabled={busy}
+            onClick={() => go('/api/demo/teams', undefined, (r) => `${r.teams.length} simulated teams on duty`)}>Start rescue teams</button>}
+          {em && s.teams_sim > 0 && <button className="btn sm danger-soft" disabled={busy}
+            onClick={() => go('/api/demo/sos-wave', { n: wave }, (r) => `${r.sos} SOS sent now`)}>SOS wave</button>}
+          {em && s.reporting && <button className="btn sm" disabled={busy}
+            onClick={() => go('/api/demo/sms-burst', undefined, (r) => `${r.sms} SMS on their way`)}>SMS burst</button>}
+          {msg && <span className="small muted" style={{ flexBasis: '100%' }}>{msg}</span>}
+        </div>
+      ) : (
         <>
           <div className="dir-clock">
             <span className="mono">{ist(now)} IST</span>
