@@ -214,6 +214,14 @@ body.resizing .cc-map { pointer-events: none; }
 .storm-marker { display: flex; flex-direction: column; align-items: center; pointer-events: none; }
 .storm-eye { width: 30px; height: 30px; border-radius: 50%; border: 3px solid var(--violet); border-top-color: transparent; animation: spin 2.4s linear infinite; }
 .storm-label { margin-top: 3px; background: var(--violet); color: #fff; font-size: 10.5px; font-weight: 700; padding: 1px 6px; border-radius: 4px; white-space: nowrap; }
+/* Cyclone.js: the clouds are one image turned by the GPU (transform only, no layout, no JS per frame) */
+.cyclone { position: relative; width: 0; height: 0; pointer-events: none; }
+.cyclone-clouds { position: absolute; left: 0; top: 0; translate: -50% -50%; background: center / contain no-repeat;
+  animation: spin 24s linear infinite; will-change: transform; }
+.cyclone-eye { position: absolute; left: -7px; top: -7px; width: 14px; height: 14px; border-radius: 50%; border: 2.5px solid var(--violet);
+  background: rgba(255, 255, 255, 0.5); box-shadow: 0 0 0 4px rgba(124, 58, 237, 0.18); }
+.cyclone-label { position: absolute; top: 12px; left: 0; translate: -50% 0; background: var(--violet); color: #fff; font-size: 10.5px; font-weight: 700;
+  padding: 1px 6px; border-radius: 4px; white-space: nowrap; box-shadow: 0 1px 3px rgba(15, 23, 42, 0.25); }
 @keyframes spin { to { transform: rotate(-360deg); } }
 .maplibregl-popup-content { border-radius: 8px !important; padding: 10px 12px !important; box-shadow: var(--shadow-lg) !important; font: 12px/1.45 Inter, system-ui, sans-serif; color: var(--ink); }
 .maplibregl-ctrl-group { border-radius: 8px !important; box-shadow: var(--shadow) !important; }

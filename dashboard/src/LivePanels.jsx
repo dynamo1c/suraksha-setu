@@ -50,13 +50,12 @@ export function ScenarioMenu({ scenarios, officialKey, onSwitched }) {
           ))}
           <div className="scen-head">PAST DISASTERS · CLICK TO SIMULATE</div>
           {list.filter((s) => s.id !== 'live').map((s, i) => (
-            <button key={s.id} className={`scen-item ${s.id === scenarios.current ? 'on' : ''}`} disabled={busy || !s.ready} onClick={() => pick(s)}
-                    title={s.ready ? s.summary : 'Not loaded yet: run scripts/seed_demo.py'}>
+            <button key={s.id} className={`scen-item ${s.id === scenarios.current ? 'on' : ''}`} disabled={busy} onClick={() => pick(s)} title={s.summary}>
               <span className="scen-num num">{i + 1}</span>
               <span className="grow">
                 <b>{s.name} <span className="muted">({s.when})</span></b>
                 <small>{metricLine(s.metrics) || (s.metrics?.data_loaded ? '' : 'data not loaded: scripts/load_archive.py')}</small>
-                {s.tactical && <small className="scen-tac">Full Phase-2 simulation: shelters, road risk, citizens, rescue</small>}
+                {s.tactical && <small className="scen-tac">Live demo from the warning{s.victim_place ? ` · ${s.victim_place}` : ''}: 500 people, shelters, AI road risk, rescue</small>}
               </span>
               <Badge tone={s.badge === 'EXTREME' ? 'red' : 'amber'}>{s.badge}</Badge>
             </button>

@@ -5,6 +5,7 @@ import { LngLatBounds, Map, Marker, NavigationControl, Popup, ScaleControl } fro
 import 'maplibre-gl/dist/maplibre-gl.css'
 import { C, GAUGE_COLORS, IMD_GRADES, LEVEL_COLORS, PERSON_COLORS, TREND_ARROW, fmtIST, shelterFill } from './api'
 import { simplify } from './geo'
+import { cycloneElement, stormAt } from './Cyclone'
 
 export const CHENNAI = [80.2, 13.0] // [lon, lat]
 
@@ -146,6 +147,68 @@ const levelColor = ['match', ['get', 'level'], ...Object.entries(LEVEL_COLORS).f
 const toneColor = ['match', ['get', 'tone'], 'red', C.red, 'amber', C.amber, C.blue]
 const roadColor = ['match', ['get', 'status'], 'flooded', C.blue, 'risky', C.amber, C.ink]
 
+// People: a person seen for the first time springs in (all of them at once when the phones start
+// reporting); a person whose fix moved glides there instead of jumping. One rAF loop at ~30 fps while
+// something moves, nothing at all otherwise. The first data after the page opens is drawn as it is.
+const POP_MS = 1100, GLIDE_MS = 2800          // glide ~ one fast-replay refresh (3 s): motion looks continuous
+const springOut = (f) => 1 + Math.sin(f * Math.PI * 2.4) * Math.exp(-4.2 * f) * 0.9   // 0 -> overshoot -> settle at 1
+const dotScale = (f) => Math.max(0, 1 - Math.cos(f * Math.PI * 3) * Math.exp(-5 * f))   // 0 -> 1.3 -> 0.9 -> 1
+const peopleRadius = (k = 1) => ['interpolate', ['linear'], ['zoom'], 10, 1.8 * k, 15, 5 * k]
+function makePeopleAnimator() {
+  let pos = null                 // id -> [lon, lat] as last drawn
+  let raf = null, last = 0
+  let glide = null               // { t0, from: Map(id -> [lon,lat]), fc }
+  let pop = null                 // { t0, fc }
+  const frame = (m) => {
+    raf = null
+    const now = performance.now()
+    if (now - last < 30) { raf = requestAnimationFrame(() => frame(m)); return }
+    last = now
+    let busy = false
+    if (glide) {
+      const f = Math.min(1, (now - glide.t0) / GLIDE_MS), e = f   // linear: one glide runs into the next
+      const feats = glide.fc.features.map((ft) => {
+        const a = glide.from.get(ft.properties.id), b = ft.geometry.coordinates
+        if (!a) return ft
+        return { ...ft, geometry: { type: 'Point', coordinates: [a[0] + (b[0] - a[0]) * e, a[1] + (b[1] - a[1]) * e] } }
+      })
+      m.getSource('people')?.setData({ type: 'FeatureCollection', features: feats })
+      if (f >= 1) glide = null; else busy = true
+    }
+    if (pop) {
+      const f = Math.min(1, (now - pop.t0) / POP_MS)
+      const z = m.getZoom(), base = z <= 10 ? 1.8 : z >= 15 ? 5 : 1.8 + (z - 10) * 0.64
+      m.setPaintProperty('people-pop', 'circle-radius', base * (1.4 + 3.2 * f) * springOut(f))
+      m.setPaintProperty('people-pop', 'circle-stroke-opacity', 0.85 * (1 - f))
+      // the dots themselves jiggle: grow from nothing, overshoot, settle (only while everyone is new)
+      if (pop.all) m.setPaintProperty('people', 'circle-radius', peopleRadius(f >= 1 ? 1 : dotScale(f)))
+      if (f >= 1) { pop = null; m.getSource('peoplePop')?.setData({ type: 'FeatureCollection', features: [] }) } else busy = true
+    }
+    if (busy) raf = requestAnimationFrame(() => frame(m))
+  }
+  return {
+    update(m, fc) {
+      const next = new globalThis.Map(fc.features.map((f) => [f.properties.id, f.geometry.coordinates]))
+      if (pos === null) { pos = next; m.getSource('people')?.setData(fc); return }
+      const born = fc.features.filter((f) => !pos.has(f.properties.id))
+      const moved = fc.features.some((f) => {
+        const a = pos.get(f.properties.id), b = f.geometry.coordinates
+        return a && (a[0] !== b[0] || a[1] !== b[1]) && Math.abs(a[0] - b[0]) + Math.abs(a[1] - b[1]) < 0.05   // far jumps: no glide
+      })
+      // the glide starts from where each dot is drawn right now (a glide still running included)
+      const from = glide ? new globalThis.Map(pos) : pos
+      if (moved) glide = { t0: performance.now(), from, fc }
+      else { glide = null; m.getSource('people')?.setData(fc) }
+      if (born.length) {
+        pop = { t0: performance.now(), fc: { type: 'FeatureCollection', features: born }, all: born.length > fc.features.length * 0.8 }
+        m.getSource('peoplePop')?.setData(pop.fc)
+      }
+      pos = next
+      if ((glide || pop) && !raf) raf = requestAnimationFrame(() => frame(m))
+    },
+  }
+}
+
 // Rescue team markers: a round badge in the team's status colour with its kind drawn inside
 // (boat, vehicle, medical cross, supply box), drawn once on a canvas per kind x status.
 const TEAM_STATUS_COLOR = { sos: C.red, backup: C.amber, available: C.green, off_duty: '#94A3B8', busy: C.violet }
@@ -174,7 +237,7 @@ function addTeamIcons(map) {
 function addLayers(map) {
   addTeamIcons(map)
   ;['cells', 'zone', 'hazards', 'roads', 'risk', 'route', 'track', 'trackPoints', 'shelters', 'sensors', 'people',
-    'tasks', 'draft', 'roadDots', 'selected', 'blockLines', 'routenet', 'highlight', 'pick', 'facilities', 'reports', 'teams', 'teamLinks'].forEach((id) => map.addSource(id, { type: 'geojson', data: fc([]) }))
+    'tasks', 'draft', 'roadDots', 'selected', 'blockLines', 'routenet', 'highlight', 'pick', 'facilities', 'reports', 'teams', 'teamLinks', 'peoplePop'].forEach((id) => map.addSource(id, { type: 'geojson', data: fc([]) }))
   // The routing graph's own roads (GraphHopper vector tiles via the API): what officials click to block.
   map.addSource('ghroads', {
     type: 'vector', tiles: [`${location.origin}/api/roads/tiles/{z}/{x}/{y}.mvt`], minzoom: 12, maxzoom: 16,
@@ -198,7 +261,8 @@ function addLayers(map) {
   map.addLayer({
     id: 'routenet', type: 'line', source: 'routenet', layout: { 'line-cap': 'round', 'line-join': 'round' },
     paint: {
-      'line-color': C.teal, 'line-opacity': 0.5,
+      // hidden until people are on the map, then faded in (MapView: "routes appear after the people")
+      'line-color': C.teal, 'line-opacity': 0, 'line-opacity-transition': { duration: 1800, delay: 700 },
       'line-width': ['interpolate', ['linear'], ['get', 'people'], 1, 1.2, 10, 3, 40, 6, 120, 10],
     },
   })
@@ -283,10 +347,19 @@ function addLayers(map) {
       'circle-opacity': ['match', ['get', 'group'], 'candidate', 0.75, 0.95],
     },
   })
+  // People who just appeared: a dot that springs in (overshoots, settles) and a ring that spreads out.
+  map.addLayer({
+    id: 'people-pop', type: 'circle', source: 'peoplePop',
+    paint: {
+      'circle-radius': 0, 'circle-color': 'rgba(0,0,0,0)',
+      'circle-stroke-color': ['match', ['get', 'status'], ...Object.entries(PERSON_COLORS).flat(), '#94A3B8'],
+      'circle-stroke-width': 2, 'circle-stroke-opacity': 0,
+    },
+  })
   map.addLayer({
     id: 'people', type: 'circle', source: 'people',
     paint: {
-      'circle-radius': ['interpolate', ['linear'], ['zoom'], 10, 1.8, 15, 5],
+      'circle-radius': peopleRadius(),
       'circle-color': ['match', ['get', 'status'], ...Object.entries(PERSON_COLORS).flat(), '#94A3B8'],
       'circle-opacity': 0.85,
     },
@@ -465,7 +538,7 @@ export const LAYER_GROUPS = {
   hazards: ['hazards', 'hazards-line'],
   shelters: ['shelters'],
   tasks: ['tasks', 'tasks-pulse', 'teams', 'team-links'],
-  people: ['people'],
+  people: ['people', 'people-pop'],
   roads: ['roads', 'road-dots', 'block-lines', 'block-lines-casing'],
   routes: ['routenet'],
   facilities: ['facilities'],
@@ -634,7 +707,8 @@ export default function MapView({ data, focus, tool, onMapClick, onSelect, selec
         const now = inputs(data)
         if (sameInputs(now, built.current[id])) continue
         built.current[id] = now
-        m.getSource(id)?.setData(build(data))
+        if (id === 'people') peopleAnim.current.update(m, build(data))
+        else m.getSource(id)?.setData(build(data))
       }
       m.getSource('selected')?.setData(fc(selectedPoint(selected, data)))
     }
@@ -643,7 +717,45 @@ export default function MapView({ data, focus, tool, onMapClick, onSelect, selec
     return () => m.off('suraksha:data', apply)
   }, [data, selected])
 
-  // HTML markers (storm eye, river gauges, river tags): rebuilt only when what they show changes,
+  // People on the map: new ones spring in, moved ones glide to their new fix (see makePeopleAnimator);
+  // the evacuation routes fade in once somebody is on the map.
+  const peopleAnim = useRef(makePeopleAnimator())
+  const anyone = (data.people || []).length > 0
+  useEffect(() => {
+    const m = map.current
+    const apply = () => { if (ready.current && m.getLayer('routenet')) m.setPaintProperty('routenet', 'line-opacity', anyone ? 0.5 : 0) }
+    apply()
+    m.on('suraksha:data', apply)
+    return () => m.off('suraksha:data', apply)
+  }, [anyone])
+
+  // The cyclone: one marker kept for the whole session (its clouds keep turning smoothly), moved to
+  // where the track puts the storm at this moment of the replay (between two 3-hourly fixes).
+  const cyclone = useRef(null)
+  useEffect(() => {
+    const m = map.current
+    const apply = () => {
+      if (!ready.current) return
+      const s = hidden.storm ? null : stormAt(data.storm?.points, data.storm?.now) || data.storm?.latest
+      if (!s) { cyclone.current?.remove(); cyclone.current = null; return }
+      if (!cyclone.current) {
+        const el = cycloneElement()
+        const mk = new Marker({ element: el }).setLngLat([s.lon, s.lat]).addTo(m)
+        const onZoom = () => el.place(m, mk.storm)
+        m.on('zoom', onZoom)
+        mk.remove = ((rm) => () => { m.off('zoom', onZoom); return rm.call(mk) })(mk.remove)
+        cyclone.current = mk
+      }
+      cyclone.current.storm = s
+      cyclone.current.setLngLat([s.lon, s.lat])
+      cyclone.current.getElement().place(m, s)
+    }
+    apply()
+    m.on('suraksha:data', apply)
+    return () => m.off('suraksha:data', apply)
+  }, [data.storm, hidden.storm])
+
+  // HTML markers (river gauges, river tags): rebuilt only when what they show changes,
   // so a gauge being hovered is not torn down by the next poll.
   useEffect(() => {
     const m = map.current
@@ -651,13 +763,6 @@ export default function MapView({ data, focus, tool, onMapClick, onSelect, selec
       if (!ready.current) return
       markers.current.forEach((mk) => mk.remove())
       markers.current = []
-      const s = data.storm?.latest
-      if (s && !hidden.storm) {
-        const el = document.createElement('div')
-        el.className = 'storm-marker'
-        el.innerHTML = `<div class="storm-eye"></div><div class="storm-label">${esc(s.grade || 'LOW')} · ${s.wind_kt ?? '-'} kt</div>`
-        markers.current.push(new Marker({ element: el }).setLngLat([s.lon, s.lat]).addTo(m))
-      }
       // Live mode: All-India river gauges (Flood Hub style severity + trend), clickable.
       if (!hidden.gauges) {
         for (const g of data.live?.gauges || []) {
@@ -689,7 +794,7 @@ export default function MapView({ data, focus, tool, onMapClick, onSelect, selec
     apply()
     m.on('suraksha:data', apply)
     return () => m.off('suraksha:data', apply)
-  }, [data.storm?.latest, data.live?.gauges, data.rivers, hidden.rivers, hidden.storm, hidden.gauges]) // eslint-disable-line react-hooks/exhaustive-deps
+  }, [data.live?.gauges, data.rivers, hidden.rivers, hidden.gauges]) // eslint-disable-line react-hooks/exhaustive-deps
 
   // Layer switches from the legend.
   useEffect(() => {

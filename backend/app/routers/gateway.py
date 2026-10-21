@@ -302,8 +302,6 @@ def demo_sms(body: DemoSmsIn, db: Session = Depends(get_db)):
                              secret=settings.sms_gateway_secret), db)
 
 
-# A demo water-level node on Velachery Main Road (flooded in 2015 and 2023).
-DEMO_NODE = {"id": "DEMO-SN1", "name": "Velachery Main Rd subway (demo node)", "lat": 12.9878, "lon": 80.22307}
 
 
 class DemoSensorIn(BaseModel):
@@ -313,12 +311,15 @@ class DemoSensorIn(BaseModel):
 
 @router.post("/ops/demo/sensor", dependencies=OFFICIAL)
 def demo_sensor(body: DemoSensorIn, bg: BackgroundTasks, db: Session = Depends(get_db)):
-    """'Simulate spike / reset' on the dashboard: one reading through the normal LoRa-gateway path."""
-    nid = body.node_id or DEMO_NODE["id"]
+    """'Simulate spike / reset' on the dashboard: one reading through the normal LoRa-gateway path.
+    The default node is the demo node of the disaster on screen (core/demo_specs.py: a flood-prone road)."""
+    from ..services import demo
+    sid, name, (lat, lon) = demo.spec_now(db).sensor
+    nid = body.node_id or sid
     if not db.get(m.SensorNode, nid):
         if body.node_id:
             raise HTTPException(404, "unknown sensor node")
-        db.add(m.SensorNode(id=nid, name=DEMO_NODE["name"], location=point_wkt(DEMO_NODE["lat"], DEMO_NODE["lon"])))
+        db.add(m.SensorNode(id=nid, name=name, location=point_wkt(lat, lon)))
         db.commit()
     return sensor_reading(ReadingIn(node_id=nid, water_cm=body.water_cm, battery_v=3.9, rssi=-92,
                                     secret=settings.sensor_secret), bg, db)

@@ -1,6 +1,6 @@
-// Demo director (key D): drives the live Michaung demo (routers/demo.py) in the order of the story.
-// Only the presenter uses it; the audience sees the dashboard react. Nothing here is part of the
-// product: it stands in for time passing and for 500 phones in Chennai.
+// Demo director (key D): drives the live demo of the past disaster on screen (routers/demo.py) in the
+// order of the story. Only the presenter uses it; the audience sees the dashboard react. Nothing here is
+// part of the product: it stands in for time passing and for 500 phones in the disaster's area.
 import { useEffect, useState } from 'react'
 import { api } from './api'
 import { ConfirmButton, ErrorLine, Icon, useAction } from './ui'
@@ -48,10 +48,10 @@ export default function Director({ open, onClose, refresh, locked }) {
 
   if (!open) return null
   const go = (path, body, label) => run(async () => { const r = await api('POST', path, body); setMsg(label(r)) })
-  const michaung = s?.scenario === 'michaung_2023'
+  const replay = Boolean(s?.scenario && s.scenario !== 'live')
   const em = s?.emergency
   const now = s?.clock?.now
-  const stage = !michaung ? 'Not in the Michaung replay' : !em ? '1 · Warning: declare from the alert card' : !s.reporting ? '2 · Declared: start the phones'
+  const stage = !replay ? 'Pick a past disaster (top right) to start its demo' : !em ? '1 · Warning: declare from the alert card' : !s.reporting ? '2 · Declared: start the phones'
     : !s.zones ? '3 · Phones reporting: skip time, then mark hazard zones' : !s.teams_sim ? '4 · SOS coming in: start rescue teams' : '5 · Rescue under way'
 
   return (
@@ -73,16 +73,16 @@ export default function Director({ open, onClose, refresh, locked }) {
           ))}
           <span className="small muted grow" style={{ textAlign: 'right' }}>{stage.split(' · ')[0]} / 5</span>
           {/* the story's next step, so a minimized director never hides it */}
-          {em && !s.reporting && <button className="btn sm primary" disabled={busy}
-            onClick={() => go('/api/demo/start-reporting', undefined, (r) => `${r.households} households reporting`)}>Phones start reporting</button>}
-          {em && s.reporting && !s.zones && <button className="btn sm primary" disabled={busy}
-            onClick={() => go('/api/demo/zones', undefined, (r) => `${r.added} hazard zones marked`)}>Mark hazard zones</button>}
-          {em && s.reporting && s.zones && !s.teams_sim && <button className="btn sm primary" disabled={busy}
-            onClick={() => go('/api/demo/teams', undefined, (r) => `${r.teams.length} simulated teams on duty`)}>Start rescue teams</button>}
-          {em && s.teams_sim > 0 && <button className="btn sm danger-soft" disabled={busy}
-            onClick={() => go('/api/demo/sos-wave', { n: wave }, (r) => `${r.sos} SOS sent now`)}>SOS wave</button>}
-          {em && s.reporting && <button className="btn sm" disabled={busy}
-            onClick={() => go('/api/demo/sms-burst', undefined, (r) => `${r.sms} SMS on their way`)}>SMS burst</button>}
+          {em && !s.reporting ? <button className="btn sm primary" disabled={busy}
+            onClick={() => go('/api/demo/start-reporting', undefined, (r) => `${r.households} households reporting`)}>Phones start reporting</button> : null}
+          {em && s.reporting && !s.zones ? <button className="btn sm primary" disabled={busy}
+            onClick={() => go('/api/demo/zones', undefined, (r) => `${r.added} hazard zones marked`)}>Mark hazard zones</button> : null}
+          {em && s.reporting && s.zones && !s.teams_sim ? <button className="btn sm primary" disabled={busy}
+            onClick={() => go('/api/demo/teams', undefined, (r) => `${r.teams.length} simulated teams on duty`)}>Start rescue teams</button> : null}
+          {em && s.teams_sim > 0 ? <button className="btn sm danger-soft" disabled={busy}
+            onClick={() => go('/api/demo/sos-wave', { n: wave }, (r) => `${r.sos} SOS sent now`)}>SOS wave</button> : null}
+          {em && s.reporting ? <button className="btn sm" disabled={busy}
+            onClick={() => go('/api/demo/sms-burst', undefined, (r) => `${r.sms} SMS on their way`)}>SMS burst</button> : null}
           {msg && <span className="small muted" style={{ flexBasis: '100%' }}>{msg}</span>}
         </div>
       ) : (
@@ -109,11 +109,11 @@ export default function Director({ open, onClose, refresh, locked }) {
             <div className="dir-step">
               <span className="dir-n">0</span>
               <ConfirmButton className="btn sm" disabled={busy} confirmLabel="Confirm: wipe the demo"
-                             title="Michaung back to 3 Dec 08:00 IST: no emergency, 500 registered people at home, official shelters on standby"
+                             title={`Back to the warning (${ist(s?.warning_at)} IST): no emergency, 500 registered people at home, official shelters on standby`}
                              onConfirm={() => go('/api/demo/reset', undefined, (r) => `Reset: ${r.people} people in ${r.households} households, ${r.shelters_standby} shelters on standby`)}>
                 Reset demo
               </ConfirmButton>
-              <span className="small muted">3 Dec 08:00 IST, warning stage</span>
+              <span className="small muted">{s?.warning_at ? `${ist(s.warning_at)} IST, warning stage` : 'warning stage'}</span>
             </div>
             <div className={`dir-step ${em ? 'done' : ''}`}>
               <span className="dir-n">1</span>
@@ -153,7 +153,7 @@ export default function Director({ open, onClose, refresh, locked }) {
               <span className="dir-n">6</span>
               <button className="btn sm" disabled={busy || !em}
                       onClick={() => go('/api/demo/teams', undefined, (r) => `${r.teams.length} simulated teams on duty (they move by themselves)`)}>Start rescue teams</button>
-              <span className="small muted">{s?.teams_sim ? `${s.teams_sim} simulated on duty` : 'NDRF boats, fire, ambulance, supply'}</span>
+              <span className="small muted">{s?.teams_sim ? `${s.teams_sim} simulated on duty` : (s?.teams_note || 'boats, fire, ambulance, supply')}</span>
             </div>
           </div>
 
@@ -169,7 +169,7 @@ export default function Director({ open, onClose, refresh, locked }) {
           </div>
           {(s?.real_teams || []).length > 0 && (
             <div className="dir-box">
-              <div className="insp-kind">REAL RESCUE PHONE</div>
+              <div className="insp-kind">REAL RESCUE PHONE{s.team_label ? ` · Demo location: ${s.team_label}` : ''}</div>
               {s.real_teams.map((t) => (
                 <div key={t.id} className="row small" style={{ justifyContent: 'space-between' }}>
                   <span>{t.name} · {t.status}</span><span>sign-in code <b className="mono">{t.code}</b></span>
@@ -179,7 +179,7 @@ export default function Director({ open, onClose, refresh, locked }) {
           )}
           {(s?.real_people || []).length > 0 && (
             <div className="dir-box">
-              <div className="insp-kind">REAL CITIZEN PHONES</div>
+              <div className="insp-kind">REAL CITIZEN PHONES{s.victim_label ? ` · Demo location: ${s.victim_label}` : ''}</div>
               {s.real_people.map((p) => (
                 <div key={p.id} className="row small" style={{ justifyContent: 'space-between' }}>
                   <span>{p.name}</span>

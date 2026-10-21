@@ -5,7 +5,9 @@ do people live?
    the same explainable severity model, run on the forecast rain, gusts and river flow).
 2. The peaks are spread onto a fine grid (~1 km, inverse-distance weighting between the points).
 3. Cells at HIGH or above (>= 0.4) are kept, but only where people live (within ~1.5 km of a
-   registered home or a shelter): sea and empty land drop out.
+   registered home or a shelter): sea and empty land drop out. Inside known hazard-prone areas (places
+   that flooded / slid before) a lower forecast is enough (PRONE_FACTOR x the threshold): the coarse
+   weather model cannot see a steep valley or a river bank.
 4. The kept cells are merged into one smoothed polygon: the part holding the most registered people.
 
 The official always reviews it: it is drawn as an editable boundary, never declared by itself.
@@ -19,6 +21,7 @@ from shapely.geometry import MultiPolygon, Point, Polygon, box
 from shapely.ops import unary_union
 
 THRESHOLD = 0.4
+PRONE_FACTOR = 0.7
 CELL_DEG = 0.01
 POPULATED_DEG = 0.0135          # ~1.5 km
 
@@ -55,20 +58,32 @@ def _idw(lat: float, lon: float, pts: Sequence[PointRisk]) -> float:
 
 
 def recommend(pts: Sequence[PointRisk], homes: Sequence[tuple[float, float]], shelters: Sequence[tuple[float, float]],
-              bbox: tuple[float, float, float, float], threshold: float = THRESHOLD) -> Optional[Recommendation]:
-    """bbox = (south, west, north, east). None when nothing reaches the threshold where people live."""
+              bbox: tuple[float, float, float, float], threshold: float = THRESHOLD,
+              prone: Sequence[Polygon] = (), merge: bool = False,
+              min_shelters: int = 0) -> Optional[Recommendation]:
+    """bbox = (south, west, north, east). None when nothing reaches the threshold where people live.
+    `prone`: known hazard-prone areas (lon/lat polygons), kept from PRONE_FACTOR x the threshold.
+    `merge`: a disaster spread along a coast: one boundary around every danger part with people in it.
+    `min_shelters`: grow the boundary to take in the nearest official shelters (people need somewhere to go)."""
     if not pts:
         return None
     s, w, n, e = bbox
     populated = unary_union([Point(lo, la).buffer(POPULATED_DEG) for la, lo in list(homes) + list(shelters)]) \
         if (homes or shelters) else box(w, s, e, n)
+    prone_area = unary_union(list(prone)) if prone else None
+    if prone_area is not None:
+        # the forecast grid is coarse: only look where something can happen (prone areas + populated land)
+        pw, ps, pe, pn = prone_area.buffer(0.03).bounds
+        s, w, n, e = max(s, ps), max(w, pw), min(n, pn), min(e, pe)
     cells = []
     lat = s
     while lat < n:
         lon = w
         while lon < e:
             c = (lat + CELL_DEG / 2, lon + CELL_DEG / 2)
-            if _idw(c[0], c[1], pts) >= threshold:
+            v = _idw(c[0], c[1], pts)
+            if v >= threshold or (prone_area is not None and v >= threshold * PRONE_FACTOR
+                                  and prone_area.contains(Point(c[1], c[0]))):
                 cells.append(box(lon, lat, lon + CELL_DEG, lat + CELL_DEG))
             lon += CELL_DEG
         lat += CELL_DEG
@@ -83,6 +98,16 @@ def recommend(pts: Sequence[PointRisk], homes: Sequence[tuple[float, float]], sh
     def people_in(poly) -> int:
         return sum(1 for la, lo in homes if poly.contains(Point(lo, la)))
     best = max(parts, key=lambda p: (people_in(p), p.area))
+    if merge:
+        with_people = [p for p in parts if people_in(p) > 0]
+        if len(with_people) > 1:
+            best = unary_union(with_people).convex_hull
+    if min_shelters and shelters:
+        inside = sum(1 for la, lo in shelters if best.contains(Point(lo, la)))
+        if inside < min_shelters:
+            c = best.centroid
+            near = sorted(shelters, key=lambda q: (q[0] - c.y) ** 2 + (q[1] - c.x) ** 2)[:min_shelters]
+            best = unary_union([best] + [Point(lo, la).buffer(0.004) for la, lo in near]).convex_hull
     # smooth: close small gaps, then simplify to a few dozen corners an official can drag
     shape = best.buffer(0.006).buffer(-0.004).simplify(0.004)
     if isinstance(shape, MultiPolygon):

@@ -210,7 +210,7 @@ export function SheltersTab({ shelters, scenario, emergency, onDeploy, refresh, 
         <div style={{ borderTopColor: 'var(--green)' }}><b>{sum('checked_in').toLocaleString('en-IN')}</b><span>checked in</span></div>
       </div>
       {scenario?.id === 'michaung_2023' && <p className="muted small" style={{ margin: 0 }}>
-        Demo shelter set for the replay: real schools and halls at approximate locations and capacities, not Chennai's official list.</p>}
+        Demo shelter set for the replay: real schools and halls at approximate locations and capacities, not the district's official list.</p>}
       {emergency && <ShelterOpsCard onPick={(id) => onSelect({ layer: 'shelters', id })} />}
       <div className="row">
         <div className="input row" style={{ gap: 6, padding: '0 8px' }}>
@@ -378,8 +378,9 @@ export function RoadsTab({ risk, roads, scenario, changes, onRoute, highlight, r
       <ErrorLine error={error} />
       <Section title={`Key corridors (${list.length})`} right={<span className="muted small">rain · rivers · elevation · water · history</span>}>
         {list.length === 0 && (
-          <Empty>The 14 AI-rated corridors are Chennai roads, rated in Chennai scenarios (Michaung, Fengal) and in live mode.
-            {scenario?.short ? ` In ${scenario.short}, mark roads with the Mark road tool.` : ''}</Empty>
+          <Empty>AI-rated corridors are key roads of each disaster's area (Chennai, Puducherry - Cuddalore, Wayanad,
+            Dibrugarh, Bhadrak - Chandbali), rated once an emergency is declared over them.
+            {scenario?.short ? ` Any other road: the Mark road tool.` : ''}</Empty>
         )}
         {list.map((c) => {
           const isSel = selected?.layer === 'risk' && selected.id === c.id

@@ -120,6 +120,7 @@ FENGAL = Scenario(
               ("DEMO Govt School, Thiruvandipuram (Cuddalore)", (11.792, 79.695), "607401", 400),
               ("DEMO Marriage Hall, Panruti", (11.776, 79.552), "607106", 350),
               ("DEMO Govt School, Tindivanam", (12.234, 79.655), "604001", 400)),
+    tactical=True,
 )
 
 KERALA = Scenario(
@@ -146,6 +147,7 @@ KERALA = Scenario(
               ("DEMO College Hall, Sulthan Bathery", (11.665, 76.260), "673592", 400),
               ("DEMO Govt School, Manjeri", (11.120, 76.120), "676121", 400)),
     gauges=("chaliyar-mavoor", "periyar-aluva"),
+    tactical=True,
 )
 
 ASSAM = Scenario(
@@ -173,6 +175,7 @@ ASSAM = Scenario(
               ("DEMO Relief Camp, Golaghat", (26.515, 93.960), "785621", 400),
               ("DEMO Relief Camp, Dispur", (26.140, 91.790), "781006", 600)),
     gauges=("brahmaputra-guwahati", "brahmaputra-dibrugarh"),
+    tactical=True,
 )
 
 DANA = Scenario(
@@ -203,6 +206,7 @@ DANA = Scenario(
               ("DEMO Cyclone Shelter, Rajnagar", (20.617, 86.690), "754225", 400),
               ("DEMO Cyclone Shelter, Balasore", (21.494, 86.933), "756001", 600)),
     gauges=("mahanadi-cuttack",),
+    tactical=True,
 )
 
 SCENARIOS: tuple[Scenario, ...] = (LIVE, MICHAUNG, FENGAL, KERALA, ASSAM, DANA)

@@ -20,7 +20,7 @@ class TeamModelsTest {
        {"id": 17, "kind": "cluster", "status": "searching", "priority": 142.5, "lat": 12.9716, "lon": 80.2209,
         "label": "Velachery, 3 people", "households": 2, "reasons": ["SOS pressed", "in a 90% flood zone 3 h"],
         "people": [
-          {"id": 501, "name": "Lakshmi R", "age": 67, "gender": "female", "phone": "9876500001", "blood_group": "B+",
+          {"id": 501, "name": "Meena K", "age": 67, "gender": "female", "phone": "9876500001", "blood_group": "B+",
            "medical_notes": "Diabetic, insulin", "needs": {"elderly": 1, "disabled": 0, "pregnant": 0},
            "fix": {"lat": 12.97161, "lon": 80.22093, "at": "2023-12-04T09:10:00+00:00"}, "battery": 23},
           {"id": 502, "name": "Arun", "age": null, "gender": null, "phone": null, "blood_group": null, "medical_notes": null,
@@ -31,7 +31,7 @@ class TeamModelsTest {
         "dismiss_allowed": false,
         "messages": [
           {"id": 90, "from": "cc", "name": "Command center", "text": "Boat 3, the family is on the roof", "at": "2023-12-04T09:25:00+00:00"},
-          {"id": 91, "from": "citizen", "name": "Lakshmi R", "text": "We can hear a boat", "at": "2023-12-04T09:26:00Z"}
+          {"id": 91, "from": "citizen", "name": "Meena K", "text": "We can hear a boat", "at": "2023-12-04T09:26:00Z"}
         ],
         "updated_at": "2023-12-04T09:26:00+00:00"},
        {"id": 18, "kind": "zone", "status": "assigned", "priority": 80, "lat": 12.95, "lon": 80.21,
@@ -66,7 +66,7 @@ class TeamModelsTest {
         assertEquals(2, t.peopleCount)
 
         val p = t.people[0]
-        assertEquals("Lakshmi R", p.name); assertEquals(67, p.age); assertEquals("B+", p.bloodGroup)
+        assertEquals("Meena K", p.name); assertEquals(67, p.age); assertEquals("B+", p.bloodGroup)
         assertEquals("Diabetic, insulin", p.medicalNotes); assertEquals(listOf("Elderly"), p.needs)
         assertEquals(12.97161, p.fixLat!!, 1e-9); assertEquals(1701681000000L, p.fixAtMs)   // 2023-12-04T09:10Z
         assertEquals(23, p.battery)

@@ -283,7 +283,7 @@ def severity(db: Session = Depends(get_db)):
 
 # ---------- road flood risk ----------
 
-RISK_MAX_CELL_M = 25_000
+RISK_MAX_CELL_M = 40_000       # the Assam grid is 0.5° (Dibrugarh sits ~30 km from its nearest cell)
 
 
 def road_risks(db: Session, now: datetime) -> list[tuple[rr.Corridor, rr.RoadRisk, Optional[dict]]]:
@@ -302,7 +302,7 @@ def road_risks(db: Session, now: datetime) -> list[tuple[rr.Corridor, rr.RoadRis
         if cell is None:                       # no weather grid (live mode): susceptibility only, rated LOW
             out.append((c, rr.assess(c, 0.0, 0.0, readings), None))
             continue
-        # A scenario elsewhere in India (Kerala, Assam, Odisha) has no weather near these Chennai roads.
+        # Roads of another disaster (Chennai roads in the Kerala replay): no weather near them.
         if haversine_m(c.middle, (cell["lat"], cell["lon"])) > RISK_MAX_CELL_M:
             continue
         out.append((c, rr.assess(c, cell["rain_24h_mm"], cell["rain_1h_max_3h_mm"], readings), cell))

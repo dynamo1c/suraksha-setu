@@ -12,7 +12,7 @@ import MapView from './MapView'
 import ReplayDock from './ReplayDock'
 import TopBar from './TopBar'
 import WeatherOverlay, { WeatherSwitcher } from './WeatherOverlay'
-import { api, getKey, inBbox, REGIONS, setKey, useLiveData, useLiveOverview } from './api'
+import { api, getKey, inBbox, setKey, useLiveData, useLiveOverview } from './api'
 import { Directory, OfficialListImport, ShelterPlan } from './Facilities'
 import { FeedTab, RescueTab, RoadsTab, SheltersTab } from './ops'
 import { IntelTab } from './panels'
@@ -91,8 +91,8 @@ export default function App() {
   const [firstMode, setFirstMode] = useState(true)
   useEffect(() => {
     if (!scenario) return
-    // the tactical replay opens on the city where the people are, not the whole storm region
-    const box = scenario.tactical ? REGIONS.find((r) => r[0] === 'chennai')[2] : scenario.bbox
+    // a past disaster opens on its tactical area (where the people are), not the whole storm region
+    const box = scenario.focus || scenario.bbox
     setFocus({ kind: 'bounds', bounds: bounds(box), instant: firstMode, t: Date.now() })
     setFirstMode(false)
     setTab(DEFAULT_TAB[scenario.id] || 'intel')
@@ -172,7 +172,7 @@ export default function App() {
           {!tools.tool && <RegionChips onFly={fly} shelters={chennaiShelters} />}
           <Director open={director} onClose={() => setDirector(false)} refresh={refresh} locked={locked} />
           {!tools.tool && !em && <WarningCard w={warning} onFly={fly}
-                                             onReview={(ring, w) => tools.declareWith(ring, `${w.storm ? `Cyclone ${w.storm.name}` : 'Flood'} - Chennai`)} />}
+                                             onReview={(ring, w) => tools.declareWith(ring, w.declare?.name || `${w.storm ? `Cyclone ${w.storm.name}` : 'Flood'}`, w.declare?.kind)} />}
           <div className="left-stack">
             {isLive && <WeatherSwitcher map={map} grid={live?.grid} outer={live?.grid_outer} layer={weather} setLayer={setWeather}
                                         status={live ? `live ${new Date(live.fetched_at?.weather || live.generated_at).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' })}` : 'loading'} />}

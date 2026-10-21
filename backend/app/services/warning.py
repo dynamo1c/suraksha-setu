@@ -5,15 +5,17 @@ from __future__ import annotations
 from datetime import timedelta
 from typing import Optional
 
+from shapely.geometry import Polygon
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from .. import models as m
 from ..core import boundary as bd
+from ..core import demo_specs as ds
 from ..core import evacuation as ev
 from ..core import scenarios as sc
 from ..core.geo import haversine_m
-from . import clock, engine, evacuation, memo, scenario
+from . import clock, demo, engine, evacuation, memo, scenario
 from .geom import to_latlon
 
 HORIZON_H = 36
@@ -54,7 +56,13 @@ def recommend(db: Session) -> Optional[dict]:
         homes = [h for h in homes if south <= h[0] <= n and w <= h[1] <= e]
         shelters = [to_latlon(x.location) for x in db.scalars(select(m.Shelter).where(m.Shelter.kind == "official")).all()]
         shelters = [h for h in shelters if south <= h[0] <= n and w <= h[1] <= e]
-        r = bd.recommend(pts, homes, shelters, (south, w, n, e))
+        spec = ds.SPECS.get(scenario.current())
+        # a past disaster's documented danger areas (approximate) are its known hazard-prone places
+        prone = [Polygon([(lo, la) for la, lo in demo._blob(z.center[0], z.center[1], z.rx_km, z.ry_km)]).buffer(0.018)
+                 for z in spec.zones] if spec else []
+        r = bd.recommend(pts, homes, shelters, (south, w, n, e), threshold=spec.warn_threshold if spec else bd.THRESHOLD,
+                         prone=prone, merge=bool(spec and spec.merge_parts),
+                         min_shelters=spec.min_shelters if spec and spec.scenario != "michaung_2023" else 0)
         if r is None:
             return None
         worst = max(risks, key=lambda x: x[1].peak)
@@ -89,8 +97,12 @@ def warning(db: Session) -> dict:
     lines.append(f"Up to {rec['max_rain_24h_mm']} mm of rain in 24 h forecast" +
                  (f"; dangerous from {_ist(rec['impact_at'])} IST." if rec["impact_at"] else "."))
     lines += [r[0].upper() + r[1:] for r in rec["reasons"][:2] if "rain" not in r]
+    spec = ds.SPECS.get(scenario.current())
+    if spec and spec.terrain_note and spec.warn_threshold < bd.THRESHOLD:
+        lines.append(f"Terrain: {spec.terrain_note}.")
     lines.append(f"{rec['people']} registered people and {rec['shelters']} official shelters inside the recommended boundary.")
-    level = "RED" if rec["peak"] >= ev.SEVERE else "ORANGE"
+    level = "RED" if rec["peak"] >= ev.SEVERE or (spec and spec.warn_threshold < bd.THRESHOLD) else "ORANGE"
     return {"active": True, "level": level, "title": f"{'Red' if level == 'RED' else 'Orange'} alert: {s.short}",
             "source": "Forecast from the replay archive (ECMWF IFS + GloFAS)" if scenario.region() else "Open-Meteo forecast",
-            "lines": lines, "storm": storm, "recommendation": rec}
+            "lines": lines, "storm": storm, "recommendation": rec,
+            "declare": {"name": spec.declare_name, "kind": spec.declare_kind} if spec else None}

@@ -49,7 +49,10 @@ zones → Start rescue teams → SOS wave, SMS burst). The red alert card sits o
   inside this boundary.
 
 ### 3 · Citizens, routes, high-risk roads
-- Director: **Phones start reporting**. People appear; the teal route network shows how many
+- Director: **Phones start reporting**. After ~6 s every phone in the boundary pops onto the map at once
+  (dots spring in), then the evacuation routes fade in. Switch the replay dock to **60×** for a minute:
+  early leavers glide along their routes to the shelters (the map refreshes every 3 s while the replay
+  runs fast). People appear; the teal route network shows how many
   walk each road. Shelters tab: allocations per shelter (families never split).
 - Roads tab: AI road-risk corridors (rain + low ground + near water + flooded before, every
   reason listed). **Block all high-risk** → the households whose routes crossed them are

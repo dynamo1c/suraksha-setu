@@ -8,6 +8,7 @@ from sqlalchemy.orm import Session
 
 from .. import models as m
 from ..config import settings
+from ..core import demo_specs as ds
 from ..core import scenarios as sc
 from ..db import get_db
 from ..services import clock, live, live_feeds, memo, scenario
@@ -81,8 +82,12 @@ def _scenario_dict(db: Session, s: sc.Scenario) -> dict:
             "bbox": s.bbox, "summary": s.summary, "tactical": s.tactical, "storm": s.storm,
             "default_at": s.default_at or None, "chapters": [list(c) for c in s.chapters],
             "deployable": bool(s.shelters), "emergency_id": em.id if em else None,
-            "ready": s.id == "live" or em is not None or bool(s.hazards),
+            "ready": True,                  # every past disaster opens as a live demo (services/demo.py)
             "gauges": list(s.gauges),
+            # the demo's tactical area (west, south, east, north) and where the real phones pretend to be
+            **({"focus": [ds.SPECS[s.id].bbox[1], ds.SPECS[s.id].bbox[0], ds.SPECS[s.id].bbox[3], ds.SPECS[s.id].bbox[2]],
+                "victim_place": ds.SPECS[s.id].victim_label, "team_place": ds.SPECS[s.id].team_label}
+               if s.id in ds.SPECS else {}),
             # ~70 ms of aggregate SQL per scenario: rebuilt only after a change or every 2 minutes.
             "metrics": memo.cached(f"metrics:{s.id}", 120, lambda: _metrics(db, s)) if s.id != "live" else {}}
 

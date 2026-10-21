@@ -41,6 +41,7 @@ export function useMapTools(refresh) {
   // switched OFF (all start ON), directory buildings picked, relief camps placed.
   const [plan, setPlan] = useState(null)
   const [declName, setDeclName] = useState(null)        // name suggested by the warning card
+  const [declKind, setDeclKind] = useState(null)        // ... and its kind (cyclone / flood / landslide)
   const action = useAction(refresh)
 
   const setTool = (t) => {
@@ -211,17 +212,18 @@ export function useMapTools(refresh) {
   const planning = tool === 'emergency' && declStep !== 'area'
 
   // The warning card's recommended boundary, loaded as editable corners of a new emergency.
-  const declareWith = (ring, name) => {
+  const declareWith = (ring, name, kind) => {
     setTool(null)
     const pts = ring.map(([lat, lon]) => ({ lat, lon }))
     if (pts.length > 1 && pts[0].lat === pts.at(-1).lat && pts[0].lon === pts.at(-1).lon) pts.pop()
     setDrawMode('corners')
     setDeclName(name || null)
+    setDeclKind(kind || null)
     setToolState('emergency')
     setPoints(pts)
   }
 
-  return { tool, setTool, declareWith, declName, sosCircle, refresh, onMapClick, draft, road, setRoad, points, setPoints, routes, setRoutes, routeLines, action,
+  return { tool, setTool, declareWith, declName, declKind, sosCircle, refresh, onMapClick, draft, road, setRoad, points, setPoints, routes, setRoutes, routeLines, action,
     declStep, goStep, plan, setPlan, planning,
     drawMode, setDrawMode: (d) => { setDrawMode(d); if (d === 'freehand' || drawMode === 'corridor' || d === 'corridor') setPoints([]) },
     width, setWidth, ring, editor, editZone, editBoundary, startEdit, startBoundaryEdit, facility, setFacility, done, setDone,
@@ -526,7 +528,7 @@ function chosen(plan) {
 function DeclareForm({ t }) {
   const em = t.editBoundary
   const [name, setName] = useState(t.declName || 'Cyclone - Chennai')
-  const [kind, setKind] = useState('cyclone')
+  const [kind, setKind] = useState(t.declKind || 'cyclone')
   const ok = t.ring.length >= 3
   if (em) {
     const save = () => t.action.run(async () => {

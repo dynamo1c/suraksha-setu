@@ -160,6 +160,9 @@ export function useLiveData(everyMs = 5000, key = '') {
     // With the live socket open, changes arrive as events: the poll is only a backstop (and keeps the
     // replay clock moving on screen), so it slows down; without it, poll every `everyMs`.
     let timer = setInterval(() => refresh.current(), everyMs)
+    // A replay running faster than real time: refresh every 3 s, so walking people and moving teams
+    // glide continuously on the map instead of jumping a quarter of an hour at a time.
+    const fast = setInterval(() => { if ((lastClock?.speed || 1) > 1) refresh.current() }, 3000)
     const pace = (ms) => { clearInterval(timer); timer = setInterval(() => refresh.current(), ms) }
 
     let ws
@@ -192,6 +195,7 @@ export function useLiveData(everyMs = 5000, key = '') {
     open()
     return () => {
       clearInterval(timer)
+      clearInterval(fast)
       clearTimeout(retry)
       clearTimeout(burst)
       if (ws) {

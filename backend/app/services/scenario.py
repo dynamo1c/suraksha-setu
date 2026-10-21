@@ -16,6 +16,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from .. import models as m
+from ..core import demo_specs as ds
 from ..core import scenarios as sc
 from . import clock
 from .geom import polygon_wkt
@@ -125,14 +126,31 @@ def select_scenario(db: Session, sid: str) -> dict:
         raise HTTPException(404, "unknown scenario")
     st = _state(db)
     target_em = None
-    if sid != "live":
-        target_em = scenario_emergency(db, sid)
-        if target_em is None and not s.hazards:
-            raise HTTPException(409, f"{s.short} is not seeded yet: run scripts/seed_demo.py")
     _remember_clock(st)
     if _current == "live":
         live_em = db.scalars(select(m.Emergency).where(m.Emergency.active.is_(True))).first()
         st["live_emergency"] = live_em.id if live_em is not None else None
+    if sid in ds.SPECS:
+        # Every past disaster is a live demo (services/demo.py). Its simulated world not loaded: open it
+        # fresh at its warning stage. Loaded but nothing declared yet: back to that warning stage.
+        from . import demo
+        if demo.loaded(db) != sid:
+            _save(db, st)
+            r = demo.reset(db, sid)
+            return {"current": sid, "clock": r["clock"], "emergency_id": None}
+        target_em = db.scalars(select(m.Emergency).where(m.Emergency.scenario == sid, m.Emergency.ended_at.is_(None))
+                               .order_by(m.Emergency.declared_at.desc())).first()
+        if target_em is None:
+            _save(db, st)
+            saved = st["clocks"].get(sid)
+            at = datetime.fromisoformat(saved["at"].replace("Z", "+00:00")) if saved else ds.SPECS[sid].warning_at
+            enter_without_emergency(db, sid, at)
+            db.commit()
+            return {"current": sid, "clock": clock.status(), "emergency_id": None}
+    elif sid != "live":
+        target_em = scenario_emergency(db, sid)
+        if target_em is None and not s.hazards:
+            raise HTTPException(409, f"{s.short} is not seeded yet: run scripts/seed_demo.py")
 
     for em in db.scalars(select(m.Emergency).where(m.Emergency.active.is_(True))).all():
         em.active = False                      # paused, not ended: no ended_at
