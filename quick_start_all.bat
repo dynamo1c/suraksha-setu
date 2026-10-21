@@ -26,9 +26,4 @@ echo [3/3] Launching Dashboard Dev Server on http://localhost:5173 ...
 echo (Keep this window open while using the dashboard)
 echo.
 
-cd dashboard
-:loop
-call npm run dev
-echo [Dashboard exited. Restarting in 2 seconds...]
-timeout /t 2 /nobreak >nul
-goto loop
+call "%~dp0launch_dashboard.bat"
